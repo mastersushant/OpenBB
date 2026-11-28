@@ -46,6 +46,9 @@
     "paper_approval_terminal_only", "consent_required", "sidecar_unreachable",
     "token_unprovisioned", "token_mismatch", "origin_mismatch", "request_failed",
     "worker_unavailable", "sidecar_timeout",
+    // Whole-request hydrate failures (HTTP 503 from POST /metrics/hydrate).
+    "metric_store_unconfigured", "metric_store_unavailable",
+    "projection_key_unconfigured", "projection_key_in_repo",
   ];
   var BY_STATUS = { 403: "consent_required", 502: "sidecar_unreachable", 503: "token_unprovisioned" };
   var POLL_MIN_MS = 2000;
@@ -236,20 +239,36 @@
 
   // Private values go only into this card's `[data-hfp-private]` cells, as text.
   // They never reach storage, the composer, message text, events or the console.
-  function hydrateMetrics(client, cells) {
-    if (!client || !client.hydrate || !cells.length) { return Promise.resolve(); }
+  function showCell(cell, shown) {
+    cell.node.textContent = shown.text;
+    cell.node.setAttribute("data-hfp-state", shown.state);
+  }
+
+  // One hydrate request per handle set. `state` outlives re-renders of the same card
+  // (a poll tick rebuilds its cells): an unchanged set reuses the shown values.
+  function hydrateMetrics(client, cells, state) {
+    if (!cells.length) { state.key = ""; state.shown = null; state.cells = []; return Promise.resolve(); }
+    var key = cells.map(function (c) { return c.handle; }).join(",");
+    state.cells = cells;
+    if (state.key === key) {
+      if (state.shown) { cells.forEach(function (c, i) { showCell(c, state.shown[i]); }); }
+      return Promise.resolve();
+    }
+    state.key = key;
+    state.shown = null;
+    if (!client || !client.hydrate) { return Promise.resolve(); }
     return client.hydrate(cells.map(function (c) { return c.handle; })).then(function (res) {
+      if (state.key !== key) { return; }
       var results = res.ok && res.data && Array.isArray(res.data.results) ? res.data.results : null;
-      cells.forEach(function (c, i) {
+      state.shown = cells.map(function (c, i) {
         var r = results ? results[i] : null;
         if (r && r.status === "ok" && r.field === c.field) {
-          c.node.textContent = String(r.value);
-          c.node.setAttribute("data-hfp-state", "ok");
-        } else {
-          c.node.textContent = metricCode(r ? r.code : res.code);
-          c.node.setAttribute("data-hfp-state", "denied");
+          return { text: String(r.value), state: "ok" };
         }
+        return { text: metricCode(r ? r.code : res.code), state: "denied" };
       });
+      // The cells may have been rebuilt while the request was in flight.
+      state.cells.forEach(function (c, i) { showCell(c, state.shown[i]); });
     });
   }
 
@@ -270,6 +289,13 @@
     return cells;
   }
 
+  var METRIC_STATE = typeof WeakMap === "function" ? new WeakMap() : null;
+  function metricState(target) {
+    var st = METRIC_STATE ? METRIC_STATE.get(target) : null;
+    if (!st) { st = { key: "", shown: null, cells: [] }; if (METRIC_STATE) { METRIC_STATE.set(target, st); } }
+    return st;
+  }
+
   function renderRun(doc, target, card, client) {
     target.textContent = "";
     var box = el(doc, "div", "hfp-card hfp-run");
@@ -287,7 +313,7 @@
     var cells = renderMetrics(doc, box, card);
     box.appendChild(el(doc, "div", "hfp-note", "paper_approval_terminal_only"));
     target.appendChild(box);
-    return hydrateMetrics(client, cells);
+    return hydrateMetrics(client, cells, metricState(target));
   }
 
   // A second marker of a card already on the page: a pointer, no request.

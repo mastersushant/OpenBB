@@ -537,3 +537,68 @@ test("a card entry with a malformed handle gets no private cell and no request",
   assert.deepEqual(findAll(target, (n) => n.attrs && "data-hfp-private" in n.attrs), []);
   assert.equal(fetch.count("POST", "/metrics/hydrate"), 0);
 });
+
+test("re-rendering a card with an unchanged handle set keeps the value and never re-hydrates", async () => {
+  const fetch = routeFetch({
+    "POST /metrics/hydrate": [{
+      status: 200,
+      body: { results: [{ status: "ok", run_id: RUN, artifact_id: ART, field: "total_value", value: SENTINEL }] },
+    }],
+  });
+  const client = H.createClient(fetch);
+  const doc = richDoc();
+  const target = doc.createElement("div");
+  const card = metricRunCard().body;
+  const cellOf = () => findAll(target, (n) => n.attrs && "data-hfp-private" in n.attrs)[0];
+  await H.renderRun(doc, target, card, client);
+  assert.equal(cellOf().textContent, SENTINEL);
+  // Three more poll ticks while the run is not terminal, one before the first settles.
+  await H.renderRun(doc, target, { ...card, outcome: "running" }, client);
+  assert.equal(cellOf().textContent, SENTINEL, "value is kept, not reset to '-'");
+  await H.renderRun(doc, target, { ...card, outcome: "running" }, client);
+  await flush();
+  assert.equal(cellOf().textContent, SENTINEL);
+  assert.equal(fetch.count("POST", "/metrics/hydrate"), 1);
+  // A changed handle set hydrates again.
+  const other = "mt1." + RUN + "." + ART + ".total_value.1999999999." + "f".repeat(64);
+  await H.renderRun(doc, target, { ...card, metrics: [{ ...card.metrics[0], handle: other }] }, client);
+  assert.equal(fetch.count("POST", "/metrics/hydrate"), 2);
+});
+
+test("a re-render while hydration is in flight shows the value once it settles", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const fetch = (url, init) => {
+    fetch.calls.push({ url, init });
+    return gate.then(() => ({
+      status: 200,
+      json: () => Promise.resolve({ results: [{ status: "ok", run_id: RUN, artifact_id: ART, field: "total_value", value: SENTINEL }] }),
+    }));
+  };
+  fetch.calls = [];
+  const client = H.createClient(fetch);
+  const doc = richDoc();
+  const target = doc.createElement("div");
+  const card = metricRunCard().body;
+  const first = H.renderRun(doc, target, card, client);
+  const second = H.renderRun(doc, target, card, client);
+  release();
+  await Promise.all([first, second]);
+  await flush();
+  const [cell] = findAll(target, (n) => n.attrs && "data-hfp-private" in n.attrs);
+  assert.equal(cell.textContent, SENTINEL);
+  assert.equal(fetch.calls.length, 1);
+});
+
+test("whole-request hydrate failure codes are shown, not collapsed to request_failed", async () => {
+  for (const code of ["metric_store_unconfigured", "metric_store_unavailable", "projection_key_unconfigured", "projection_key_in_repo"]) {
+    assert.ok(H.KNOWN_CODES.includes(code), code);
+    assert.equal(H.codeFor(503, { error: code }), code);
+    const fetch = routeFetch({ "POST /metrics/hydrate": [{ status: 503, body: { error: code } }] });
+    const doc = richDoc();
+    const target = doc.createElement("div");
+    await H.renderRun(doc, target, metricRunCard().body, H.createClient(fetch));
+    const [cell] = findAll(target, (n) => n.attrs && "data-hfp-private" in n.attrs);
+    assert.equal(cell.textContent, code);
+  }
+});
