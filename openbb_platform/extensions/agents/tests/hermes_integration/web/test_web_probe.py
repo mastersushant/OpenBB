@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
+import types
 
 import pytest
-from openbb_agents.hermes_integration.web import web_probe
+from openbb_agents.hermes_integration.web import journey, web_probe
 
 
 def test_web_probe_security_reports_every_rejection(capsys):
@@ -75,6 +78,32 @@ def test_web_probe_reconnect(capsys):
         ["succeeded"],
     )
     assert report["agent_modules"] == [] and report["provider_calls"] == 0
+
+
+def test_reconnect_ignores_agent_modules_loaded_before_the_run(capsys, monkeypatch):
+    """A stand-in already in sys.modules (a shared pytest process) is not this run's."""
+    pytest.importorskip("openbb_portfolio_intel")
+    monkeypatch.setitem(sys.modules, "openai", types.ModuleType("openai"))
+    assert web_probe.main(["--scenario", "reconnect", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["agent_modules"] == []
+
+
+def test_reconnect_reports_agent_modules_imported_during_the_run(capsys, monkeypatch):
+    """An agent module first imported while the run executes is still reported."""
+    pytest.importorskip("openbb_portfolio_intel")
+    real = journey.synthetic_stack
+
+    @contextlib.contextmanager
+    def loading_stack(*args, **kwargs):
+        with real(*args, **kwargs) as stack:
+            monkeypatch.setitem(sys.modules, "run_agent", types.ModuleType("run_agent"))
+            yield stack
+
+    monkeypatch.delitem(sys.modules, "run_agent", raising=False)
+    monkeypatch.setattr(journey, "synthetic_stack", loading_stack)
+    assert web_probe.main(["--scenario", "reconnect", "--format", "json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["agent_modules"] == ["run_agent"] and report["ok"] is False
 
 
 def test_web_journey_live_refuses_without_owner_config(capsys, tmp_path):

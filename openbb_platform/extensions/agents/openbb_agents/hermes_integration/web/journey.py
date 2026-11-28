@@ -53,6 +53,11 @@ _SEAMS = ("_nport_rows", "_search_ticker", "_profile_sector")
 _AGENT_MODULES = ("litellm", "openai", "run_agent", "hermes_cli")
 
 
+def _new_agent_modules(before: frozenset[str]) -> list[str]:
+    """Agent modules this run imported; modules loaded earlier are not its doing."""
+    return [m for m in _AGENT_MODULES if m in sys.modules and m not in before]
+
+
 @dataclass
 class SyntheticStack:  # pylint: disable=too-many-instance-attributes
     """One temp journey stack; every part shares ``store`` and ``jobs_db``."""
@@ -279,6 +284,7 @@ def _token_file(root: Path) -> Iterator[tuple[str, Path]]:
 
 def run_reconnect() -> dict[str, Any]:  # pylint: disable=too-many-locals
     """Approve and start, restart the sidecar mid-run, read the same run back."""
+    modules_before = frozenset(sys.modules)
     with tempfile.TemporaryDirectory(
         prefix="hfp-reconnect-", ignore_cleanup_errors=True
     ) as tmp:
@@ -329,7 +335,7 @@ def run_reconnect() -> dict[str, Any]:  # pylint: disable=too-many-locals
         "runs": len(runs),
         "jobs": len(jobs),
         "job_status": [s for (s,) in jobs],
-        "agent_modules": [m for m in _AGENT_MODULES if m in sys.modules],
+        "agent_modules": _new_agent_modules(modules_before),
         "provider_calls": len(calls),
     }
     report["ok"] = (
