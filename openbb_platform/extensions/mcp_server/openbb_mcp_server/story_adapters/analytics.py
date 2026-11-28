@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
@@ -98,12 +99,15 @@ def _nport_rows(symbol: str) -> list[dict[str, Any]]:
         if "No N-Port records" in message or "not found" in message.lower():
             raise NportUnavailable(f"{symbol}: not an N-PORT filer") from exc
         raise
+    metadata = (getattr(result, "extra", None) or {}).get("results_metadata") or {}
+    period = metadata.get("period_ending") if isinstance(metadata, dict) else None
     return [
         {
             "name": row.name,
             "weight": float(row.weight or 0.0),
             "cusip": row.cusip,
             "asset_category": row.asset_category,
+            "period_ending": str(period) if period else None,
         }
         for row in result.results
     ]
@@ -244,6 +248,13 @@ class OpaquePosition(BaseModel):
     reason: str
 
 
+class FundAsOf(BaseModel):
+    """A looked-through fund's N-PORT reporting period (``null`` if unknown)."""
+
+    symbol: str
+    period_ending: date | None
+
+
 class EffectivePositionsResponse(BaseModel):
     """Effective positions, heaviest first."""
 
@@ -251,6 +262,10 @@ class EffectivePositionsResponse(BaseModel):
     coverage: float
     non_nport: list[str]
     opaque: list[OpaquePosition]
+    nport_as_of: list[FundAsOf] = Field(
+        default_factory=list,
+        description="N-PORT period of each fund looked through (#1348).",
+    )
 
 
 class SectorWeight(BaseModel):
@@ -355,22 +370,42 @@ def _fetch_holdings(symbol: str) -> list[dict[str, Any]]:
         ) from exc
 
 
-def _holdings_once() -> Any:
-    """Return a per-request N-PORT fetcher that fetches each fund once."""
-    fetched: dict[str, list[dict[str, Any]] | NportUnavailable] = {}
+def _period(rows: list[dict[str, Any]]) -> date | None:
+    """Return the one N-PORT period the rows agree on, else ``None``."""
+    periods = {row.get("period_ending") for row in rows} - {None, ""}
+    if len(periods) != 1:
+        return None
+    try:
+        return date.fromisoformat(str(periods.pop())[:10])
+    except ValueError:
+        return None
 
-    def holdings(symbol: str) -> list[dict[str, Any]]:
-        if symbol not in fetched:
+
+class _Holdings:
+    """Per-request N-PORT fetcher: each fund once, with its period."""
+
+    def __init__(self) -> None:
+        self._fetched: dict[str, list[dict[str, Any]] | NportUnavailable] = {}
+        self.periods: dict[str, date | None] = {}
+
+    def __call__(self, symbol: str) -> list[dict[str, Any]]:
+        if symbol not in self._fetched:
             try:
-                fetched[symbol] = _fetch_holdings(symbol)
+                rows = _fetch_holdings(symbol)
             except NportUnavailable as exc:
-                fetched[symbol] = exc
-        result = fetched[symbol]
+                self._fetched[symbol] = exc
+            else:
+                self._fetched[symbol] = rows
+                self.periods[symbol] = _period(rows)
+        result = self._fetched[symbol]
         if isinstance(result, NportUnavailable):
             raise result
         return result
 
-    return holdings
+
+def _holdings_once() -> _Holdings:
+    """Return a per-request N-PORT fetcher that fetches each fund once."""
+    return _Holdings()
 
 
 def build_router() -> APIRouter:
@@ -393,9 +428,10 @@ def build_router() -> APIRouter:
         becomes one ``TAIL_<ETF>`` row), bond funds become one
         ``BOND_<ETF>`` row, and commodity trusts or non-filers stay opaque.
         """
+        holdings = _holdings_once()
         result = effective_positions(
             request.positions(),
-            _holdings_once(),
+            holdings,
             top_n_per_etf=request.top_n_per_etf,
             **request.classes(),
         )
@@ -405,6 +441,10 @@ def build_router() -> APIRouter:
             coverage=sum(result.effective.values()),
             non_nport=result.non_nport,
             opaque=[OpaquePosition(symbol=s, reason=r) for s, r in result.opaque],
+            nport_as_of=[
+                FundAsOf(symbol=s, period_ending=p)
+                for s, p in sorted(holdings.periods.items())
+            ],
         )
 
     @router.post(
@@ -498,5 +538,10 @@ def compose_story_analytics_app(source_app: FastAPI) -> FastAPI:
     composed.middleware_stack = None
     composed.router.routes = list(source_app.router.routes)
     composed.include_router(build_router())
+    from openbb_mcp_server.story_adapters import (  # pylint: disable=import-outside-toplevel
+        xray_evidence,
+    )
+
+    composed.include_router(xray_evidence.build_router())
     composed.openapi_schema = None
     return composed

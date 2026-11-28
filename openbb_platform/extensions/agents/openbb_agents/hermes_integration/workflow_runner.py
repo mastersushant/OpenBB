@@ -8,7 +8,8 @@ A rejected workflow never reaches the invoker.
 
 Notebooks, kernels and ``notebook_guide`` are not part of this path; the
 ``--forbid-notebooks`` CLI flag proves it with an audit hook (``notebook_guard``).
-Only the synthetic pure-math workflow is wired (CLAUDE.md Lead decision Q5).
+Only the synthetic workflows are wired (CLAUDE.md Lead decision Q5); the
+look-through x-ray (#1348) reads providers only through the adapters' seams.
 
 Resume (#1341): ``--resume RUN_ID`` reloads the run, refuses it when the
 admitted workflow digest differs from the run's (``blocked``: start a new run),
@@ -81,6 +82,32 @@ SYNTHETIC_BASKET: tuple[tuple[str, float], ...] = (
     ("SYN-GLD", 0.20),
 )
 SYNTHETIC_COMMODITY_TRUSTS: tuple[str, ...] = ("SYN-GLD",)
+# Look-through x-ray (#1348): one N-PORT fund, one non-filer, one trust and two
+# single names. Return series are scaled rows 2-5 of the Sylvester Hadamard H8
+# (zero mean, orthogonal); SYN-NOFILE's series ends a week early, so it is
+# excluded from risk attribution, never forward-filled (plan.md section 2).
+XRAY_AS_OF = "2026-11-27"
+XRAY_BASKET: tuple[tuple[str, float], ...] = (
+    ("SYN-ETF", 0.40),
+    ("SYN-A", 0.25),
+    ("SYN-B", 0.05),
+    ("SYN-GLD", 0.15),
+    ("SYN-NOFILE", 0.15),
+)
+XRAY_EQUITY_ETFS: tuple[str, ...] = ("SYN-ETF", "SYN-NOFILE")
+_H8_ROWS: Mapping[str, tuple[int, ...]] = {
+    "r1": (1, -1, 1, -1, 1, -1, 1, -1),
+    "r2": (1, 1, -1, -1, 1, 1, -1, -1),
+    "r3": (1, -1, -1, 1, 1, -1, -1, 1),
+    "r4": (1, 1, 1, 1, -1, -1, -1, -1),
+}
+XRAY_RETURNS: tuple[tuple[str, float, str, str], ...] = (
+    ("SYN-ETF", 0.010, "r1", XRAY_AS_OF),
+    ("SYN-A", 0.016, "r2", XRAY_AS_OF),
+    ("SYN-B", 0.060, "r3", XRAY_AS_OF),
+    ("SYN-GLD", 0.020, "r4", XRAY_AS_OF),
+    ("SYN-NOFILE", 0.010, "r1", "2026-11-20"),
+)
 _CHECKPOINT_TOOL = "story_run_checkpoint"
 _CREATE_TOOL = "story_run_create"
 _GET_TOOL = "story_run_get"
@@ -90,6 +117,11 @@ _PURE_TOOLS = frozenset(
         "story_basket_effective_positions",
         "story_concentration",
         "story_construction_targets",
+        "story_risk_contribution",
+        # Explicit as_of makes the calendar read reproducible; a recomputed
+        # calendar that changed fails resume (resume_output_mismatch).
+        "story_catalyst_calendar",
+        "story_xray_evidence",
     }
 )
 _OUTCOME_TOOL = "story_run_outcome"
@@ -184,6 +216,17 @@ def _ordered(manifest: WorkflowManifest) -> list[Any]:
 
 def synthetic_inputs(workflow_id: str) -> dict[str, Any]:
     """Return the fixed synthetic inputs of a shipped workflow."""
+    if workflow_id == "synthetic.lookthrough_xray":
+        return {
+            "as_of": XRAY_AS_OF,
+            "basket": [{"symbol": s, "weight": w} for s, w in XRAY_BASKET],
+            "equity_etfs": list(XRAY_EQUITY_ETFS),
+            "commodity_trusts": list(SYNTHETIC_COMMODITY_TRUSTS),
+            "returns": [
+                {"symbol": s, "as_of": d, "values": [k * v for v in _H8_ROWS[r]]}
+                for s, k, r, d in XRAY_RETURNS
+            ],
+        }
     if workflow_id == "synthetic.basket_xray":
         return {
             "basket": [{"symbol": s, "weight": w} for s, w in SYNTHETIC_BASKET],
@@ -211,10 +254,40 @@ def _weights(ctx: Mapping[str, Any]) -> dict[str, float]:
 
 
 def _effective_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    args = {
         "basket": [dict(p) for p in ctx["inputs"]["basket"]],
         "commodity_trusts": list(ctx["inputs"]["commodity_trusts"]),
     }
+    if "equity_etfs" in ctx["inputs"]:
+        args["equity_etfs"] = list(ctx["inputs"]["equity_etfs"])
+    return args
+
+
+def _risk_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    inputs = ctx["inputs"]
+    return {
+        "as_of": inputs["as_of"],
+        "weights": [dict(p) for p in inputs["basket"]],
+        "returns": [dict(s) for s in inputs["returns"]],
+    }
+
+
+def _catalyst_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    inputs = ctx["inputs"]
+    return {
+        "as_of": inputs["as_of"],
+        "symbols": [p["symbol"] for p in inputs["basket"]],
+    }
+
+
+def _xray_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the four upstream outputs keyed by the stage's input names."""
+    outputs = ctx.get("outputs") or {}
+    named = {i.name: outputs.get(i.from_stage) for i in ctx["stage"].inputs}
+    missing = sorted(name for name, output in named.items() if output is None)
+    if missing:
+        raise LookupError(f"no upstream output for {', '.join(missing)}")
+    return {"as_of": ctx["inputs"]["as_of"], **named}
 
 
 def _concentration_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -226,6 +299,20 @@ def _construction_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _TARGET_COLUMNS = ("name", "current", "target", "band_lo", "band_hi", "status")
+_RISK_COLUMNS = (
+    "symbol",
+    "weight",
+    "series_as_of",
+    "component_var",
+    "share",
+    "excluded",
+)
+_EVENT_COLUMNS = ("symbol", "date", "event_type")
+
+
+def _joined(items: Sequence[Mapping[str, Any]], *keys: str) -> str:
+    """One cell for a list: ``a@b`` items joined by ``; `` (empty when none)."""
+    return "; ".join("@".join(str(i.get(k)) for k in keys) for i in items)
 
 
 def evidence_table(output: Mapping[str, Any]) -> dict[str, Any]:
@@ -236,6 +323,24 @@ def evidence_table(output: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(output.get("targets"), list):
         rows = [[t[c] for c in _TARGET_COLUMNS] for t in output["targets"]]
         return {"columns": list(_TARGET_COLUMNS), "rows": rows}
+    if isinstance(output.get("contributions"), list):
+        rows = [[c.get(k) for k in _RISK_COLUMNS] for c in output["contributions"]]
+        return {"columns": list(_RISK_COLUMNS), "rows": rows}
+    if isinstance(output.get("events"), list):
+        rows = [[e.get(k) for k in _EVENT_COLUMNS] for e in output["events"]]
+        return {"columns": list(_EVENT_COLUMNS), "rows": rows}
+    if isinstance(output.get("sections"), list):
+        rows = [
+            [
+                s.get("section"),
+                s.get("coverage"),
+                _joined(s.get("sources") or [], "source", "as_of"),
+                _joined(s.get("limitations") or [], "code", "subject"),
+            ]
+            for s in output["sections"]
+        ]
+        columns = ["section", "coverage", "sources", "limitations"]
+        return {"columns": columns, "rows": rows}
     rows = [
         [key, value]
         for key, value in sorted(output.items())
@@ -273,6 +378,9 @@ _ARGUMENTS: Mapping[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
     "story_artifact_table": _table_args,
     "story_concentration": _concentration_args,
     "story_construction_targets": _construction_args,
+    "story_risk_contribution": _risk_args,
+    "story_catalyst_calendar": _catalyst_args,
+    "story_xray_evidence": _xray_args,
     _CHECKPOINT_TOOL: _checkpoint_args,
 }
 

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "2d273df3a0b61f7db124ede48bc263d3a2a76e6599102c3e0490f4e03121362d"
+    "sha256": "12274bc387379a2d4845fca738864a98b8b8b5a145ab495bf6010d1c640d050f"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -228,7 +228,10 @@
         "/api/v1/story/analytics/basket/effective_positions",
         "/api/v1/story/analytics/basket/sector_view",
         "/api/v1/story/analytics/concentration",
-        "/api/v1/story/analytics/construction"
+        "/api/v1/story/analytics/construction",
+        "/api/v1/story/analytics/risk_contribution",
+        "/api/v1/story/analytics/catalysts",
+        "/api/v1/story/analytics/xray_evidence"
       ],
       "disposition": "direct",
       "access_class": "provider_read",
@@ -778,13 +781,18 @@
           "story_basket_effective_positions",
           "story_basket_sector_view",
           "story_concentration",
-          "story_construction_targets"
+          "story_construction_targets",
+          "story_risk_contribution",
+          "story_catalyst_calendar",
+          "story_xray_evidence"
         ],
-        "rationale": "Server-side basket look-through, sector roll-up, concentration and construction for Portfolio read and ops profiles.",
+        "rationale": "Server-side basket look-through, sector roll-up, concentration, construction, risk attribution, catalysts and x-ray evidence for Portfolio read and ops profiles.",
         "verification_level": "policy_reviewed_runtime_inventory",
         "verification_evidence": [
           "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/analytics.py",
-          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_analytics.py"
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_analytics.py",
+          "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/xray_evidence.py",
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_xray_evidence.py"
         ]
       },
       "platform-story-registry": {
