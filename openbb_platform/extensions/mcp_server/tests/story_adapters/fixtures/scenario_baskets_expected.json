@@ -71,5 +71,27 @@
         "kill_shot": [0.1, 0.08, -0.02]
       }
     }
+  },
+  "sell_all_energy": {
+    "_comment": "Second hand-derived case (plan.md section 3): the base trades plus selling all 375 SYN-CCC. Scenario value 85,000: tech 50,000 = 10/17, energy 0, bonds 35,000 = 7/17. Energy follows Brinson-Fachler w_p = 0, r_p = r_b (non-blocking zero_weight_group note). Exact fractions: HHI 99/289, active .496/17, allocation .326/17, selection .008, interaction .034/17 = .002.",
+    "extra_trades": [{"symbol": "SYN-CCC", "delta_shares": -375}],
+    "whatif_verdict": "diversified",
+    "notes": [{"code": "zero_weight_group", "subject": "scenario_group:energy"}],
+    "comparisons": {
+      "whatif": {
+        "hhi": [0.345, 0.34256055363321797, -0.0024394463667820067],
+        "effective_n": [2.898550724637681, 2.919191919191919, 0.020641194554238032],
+        "weight:SYN-AAA": [0.5, 0.29411764705882354, -0.20588235294117646],
+        "weight:SYN-BBB": [0.25, 0.29411764705882354, 0.04411764705882353],
+        "weight:SYN-CCC": [0.15, 0.0, -0.15],
+        "weight:SYN-DDD": [0.1, 0.4117647058823529, 0.31176470588235294]
+      },
+      "attribution": {
+        "active_return": [0.039, 0.029176470588235293, -0.009823529411764707],
+        "allocation": [0.026, 0.019176470588235295, -0.006823529411764706],
+        "selection": [0.008, 0.008, 0.0],
+        "interaction": [0.005, 0.002, -0.003]
+      }
+    }
   }
 }

@@ -19,8 +19,7 @@ basket row) are 422s naming the problem.
 from __future__ import annotations
 
 import copy
-import math
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 import pandas as pd
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
@@ -32,29 +31,21 @@ from openbb_portfolio_intel.analytics.trade_preview import (
 )
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 
+# The shared field types live in the ``_fields`` leaf module (#1351), so
+# ``scenario_evidence`` never imports this module; the names stay importable
+# from here.
+from openbb_mcp_server.story_adapters import scenario_evidence
+from openbb_mcp_server.story_adapters._fields import (
+    _FINITE,
+    _PRICE,
+    _SYMBOL,
+    _WEIGHT,
+    Trade,
+    _json_safe,
+)
+
 MAX_ROWS = 200
 MAX_TRADES = 100
-_SYMBOL = Annotated[
-    str, Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9.\-^=]+$")
-]
-
-
-def _json_safe(value: Any) -> Any:
-    """Replace NaN or infinity with text that is not a number.
-
-    The float check then rejects it with that text as the error's input, so
-    the 422 response stays valid JSON.
-    """
-    if isinstance(value, float) and not math.isfinite(value):
-        return f"non-finite number ({value})"
-    return value
-
-
-_FINITE = Annotated[float, BeforeValidator(_json_safe), Field(allow_inf_nan=False)]
-_WEIGHT = Annotated[
-    float, BeforeValidator(_json_safe), Field(ge=0, le=1, allow_inf_nan=False)
-]
-_PRICE = Annotated[float, BeforeValidator(_json_safe), Field(gt=0, allow_inf_nan=False)]
 
 
 class _Strict(BaseModel):
@@ -92,15 +83,6 @@ class BasketRow(_Strict):
 
     symbol: _SYMBOL
     weight: _WEIGHT
-
-
-class Trade(_Strict):
-    """A share trade; negative sells."""
-
-    symbol: _SYMBOL
-    delta_shares: Annotated[
-        float, BeforeValidator(_json_safe), Field(allow_inf_nan=False, ge=-1e9, le=1e9)
-    ]
 
 
 def _unique_symbols(rows: list[BasketRow]) -> list[BasketRow]:
@@ -294,10 +276,6 @@ def compose_attribution_app(source_app: FastAPI) -> FastAPI:
     composed.middleware_stack = None
     composed.router.routes = list(source_app.router.routes)
     composed.include_router(build_router())
-    from openbb_mcp_server.story_adapters import (  # pylint: disable=import-outside-toplevel
-        scenario_evidence,
-    )
-
     composed.include_router(scenario_evidence.build_router())
     composed.openapi_schema = None
     return composed

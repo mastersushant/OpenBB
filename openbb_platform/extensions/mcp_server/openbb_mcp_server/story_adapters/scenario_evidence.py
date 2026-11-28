@@ -11,7 +11,13 @@ no trades) and once for the scenario, and returns the comparison:
 - ``attribution``: ``brinson.oracle.brinson_reference`` of the baseline and
   scenario portfolios against one explicit benchmark. Group weights are the
   sum of the engine's symbol weights, group returns their weight-weighted
-  mean of the caller's symbol returns.
+  mean of the caller's symbol returns. Groups come from ``holdings``: a
+  trade buying a new symbol needs a 0-weight holding with its group,
+  otherwise attribution is blocked with ``fixture_gap`` ``group:<symbol>``.
+  A benchmark group the portfolio does not hold follows the standard
+  Brinson-Fachler convention (``w_p = 0``, ``r_p = r_b``: no selection or
+  interaction, allocation computed) and is reported as a non-blocking
+  ``zero_weight_group`` note.
 - ``analyst_basket``: ``basket_lookthrough.concentration`` of the current
   holdings and of the analyst basket.
 
@@ -19,7 +25,8 @@ Every section records its sources (mode, provider, as-of and, for a
 simulation source, the #1358 backend selection). A fixture gap or a
 provenance mismatch blocks that section with closed-vocabulary codes and no
 values; the other sections are still computed (``status`` ``partial``).
-Nothing is filled, renormalized or invented. Pure computation: no provider
+Holdings, basket and benchmark weights must be unique and sum to 1; nothing
+is filled, renormalized or invented. Pure computation: no provider
 calls, no files.
 """
 
@@ -35,9 +42,9 @@ from openbb_core.app.service.auth_service import AuthService
 from openbb_portfolio_intel.analytics.basket_lookthrough import concentration
 from openbb_portfolio_intel.analytics.brinson.oracle import brinson_reference
 from openbb_portfolio_intel.analytics.trade_preview import whatif_weight_diff
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from openbb_mcp_server.story_adapters.attribution import (
+from openbb_mcp_server.story_adapters._fields import (
     _FINITE,
     _PRICE,
     _SYMBOL,
@@ -48,7 +55,7 @@ from openbb_mcp_server.story_adapters.attribution import (
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["APPROVED_PROVIDERS", "BLOCK_CODES", "build_router"]
+__all__ = ["APPROVED_PROVIDERS", "BLOCK_CODES", "NOTE_CODES", "build_router"]
 
 MAX_ROWS = 200
 MAX_TRADES = 100
@@ -64,6 +71,11 @@ BlockCode = Literal[
     "upstream_blocked",
 ]
 BLOCK_CODES: tuple[str, ...] = get_args(BlockCode)
+# Notes never block and never carry values.
+NoteCode = Literal["zero_weight_group"]
+NOTE_CODES: tuple[str, ...] = get_args(NoteCode)
+# Holdings, basket and benchmark weights must sum to 1 within float error.
+_WEIGHT_SUM_ATOL = 1e-9
 Mode = Literal["synthetic", "fixture", "live"]
 SectionName = Literal["whatif", "attribution", "analyst_basket"]
 _SECTIONS: tuple[SectionName, ...] = get_args(SectionName)
@@ -142,24 +154,12 @@ class BasketWeight(_Strict):
     weight: _WEIGHT
 
 
-def _unique_holdings(rows: list[Holding]) -> list[Holding]:
-    symbols = [row.symbol for row in rows]
-    duplicated = sorted({s for s in symbols if symbols.count(s) > 1})
-    if duplicated:
-        raise ValueError(f"duplicate holding symbols: {', '.join(duplicated)}")
-    return rows
-
-
 class ScenarioEvidenceRequest(_Strict):
     """Holdings, the scenario's trades, benchmark, basket and sources."""
 
     as_of: date
     mode: Mode
-    holdings: Annotated[
-        list[Holding],
-        Field(min_length=1, max_length=MAX_ROWS),
-        AfterValidator(_unique_holdings),
-    ]
+    holdings: Annotated[list[Holding], Field(min_length=1, max_length=MAX_ROWS)]
     prices: dict[_SYMBOL, _PRICE] = Field(default_factory=dict, max_length=MAX_ROWS)
     trades: list[Trade] = Field(default_factory=list, max_length=MAX_TRADES)
     account_size: Annotated[
@@ -183,13 +183,21 @@ class Block(BaseModel):
     subject: str
 
 
+class Note(BaseModel):
+    """A non-blocking remark about how a section was computed."""
+
+    code: NoteCode
+    subject: str
+
+
 class SectionEvidence(BaseModel):
-    """One section's status, provenance and blocks."""
+    """One section's status, provenance, blocks and notes."""
 
     section: SectionName
     status: Literal["ok", "blocked"]
     sources: list[Source]
     blocks: list[Block]
+    notes: list[Note] = Field(default_factory=list)
     verdict: str | None = None
     benchmark: str | None = None
 
@@ -213,6 +221,18 @@ class ScenarioEvidenceResponse(BaseModel):
     sections: list[SectionEvidence]
     comparisons: list[Comparison]
     blocks: list[Block]
+    notes: list[Note] = Field(default_factory=list)
+
+
+def _duplicates(names: list[str]) -> list[str]:
+    return sorted({n for n in names if names.count(n) > 1})
+
+
+def _weights_ok(rows: list[tuple[str, float]]) -> bool:
+    """Return whether the names are unique and the weights sum to 1."""
+    total = sum(weight for _, weight in rows)
+    unique = not _duplicates([name for name, _ in rows])
+    return unique and abs(total - 1.0) <= _WEIGHT_SUM_ATOL
 
 
 def _provenance_blocks(
@@ -270,7 +290,9 @@ def _unprocessable(exc: ValueError) -> HTTPException:
 
 
 def _whatif(
-    request: ScenarioEvidenceRequest, blocks: list[Block]
+    request: ScenarioEvidenceRequest,
+    baseline: dict[str, float],
+    blocks: list[Block],
 ) -> tuple[Any, Any, list[Comparison]]:
     """Do-nothing and scenario weight diffs, or ``None`` when blocked."""
     needed = [h.symbol for h in request.holdings] + [t.symbol for t in request.trades]
@@ -279,7 +301,7 @@ def _whatif(
             blocks.append(Block(code="fixture_gap", subject=f"price:{symbol}"))
     if blocks:
         return None, None, []
-    basket = [{"symbol": h.symbol, "weight": h.weight} for h in request.holdings]
+    basket = [{"symbol": s, "weight": w} for s, w in baseline.items()]
     trades = [t.model_dump() for t in request.trades]
     try:
         base = whatif_weight_diff(
@@ -311,25 +333,31 @@ def _group_frame(
     groups: dict[str, str],
     returns: dict[str, float],
     benchmark: Benchmark,
-) -> pd.DataFrame:
-    """Brinson input: per-group weight sums and weight-weighted returns."""
+) -> tuple[pd.DataFrame, list[str]]:
+    """Brinson input: per-group weight sums and weight-weighted returns.
+
+    A benchmark group with no portfolio weight gets ``w_p = 0`` and
+    ``r_p = r_b`` (standard Brinson-Fachler: its selection and interaction
+    are 0, its allocation is computed); those groups are returned so the
+    caller can note them.
+    """
     w_p: dict[str, float] = {}
     r_sum: dict[str, float] = {}
     for symbol, weight in weights.items():
         group = groups[symbol]
         w_p[group] = w_p.get(group, 0.0) + weight
         r_sum[group] = r_sum.get(group, 0.0) + weight * returns[symbol]
-    return pd.DataFrame(
-        [
-            {
-                "w_p": w_p[g.group],
-                "w_b": g.weight,
-                "r_p": r_sum[g.group] / w_p[g.group],
-                "r_b": g.period_return,
-            }
-            for g in benchmark.groups
-        ]
-    )
+    rows = []
+    zero_weight: list[str] = []
+    for g in benchmark.groups:
+        held = w_p.get(g.group, 0.0)
+        if held > 0:
+            r_p = r_sum[g.group] / held
+        else:
+            r_p = g.period_return
+            zero_weight.append(g.group)
+        rows.append({"w_p": held, "w_b": g.weight, "r_p": r_p, "r_b": g.period_return})
+    return pd.DataFrame(rows), zero_weight
 
 
 def _held_groups(weights: dict[str, float], groups: dict[str, str]) -> set[str]:
@@ -340,48 +368,62 @@ def _attribution(
     request: ScenarioEvidenceRequest,
     whatif: tuple[Any, Any],
     blocks: list[Block],
+    notes: list[Note],
 ) -> list[Comparison]:
     """Brinson effects of the baseline and scenario portfolios."""
     base, scen = whatif
     groups = {h.symbol: h.group for h in request.holdings if h.group is not None}
     returns = {r.symbol: r.period_return for r in request.symbol_returns}
     benchmark = request.benchmark
+    duplicated_returns = _duplicates([r.symbol for r in request.symbol_returns])
     if benchmark is None:
         blocks.append(Block(code="fixture_gap", subject="benchmark"))
+    else:
+        bench_rows = [(g.group, g.weight) for g in benchmark.groups]
+        if _duplicates([group for group, _ in bench_rows]):
+            blocks.append(Block(code="fixture_gap", subject="benchmark_groups"))
+        elif not _weights_ok(bench_rows):
+            blocks.append(Block(code="fixture_gap", subject="benchmark_weights"))
     symbols = {h.symbol for h in request.holdings} | {t.symbol for t in request.trades}
-    for symbol in sorted(symbols):
-        if symbol not in groups:
+    for symbol in sorted(symbols | set(duplicated_returns)):
+        if symbol in symbols and symbol not in groups:
             blocks.append(Block(code="fixture_gap", subject=f"group:{symbol}"))
-        if symbol not in returns:
+        if symbol not in returns or symbol in duplicated_returns:
             blocks.append(Block(code="fixture_gap", subject=f"return:{symbol}"))
     if base is None:
         blocks.append(Block(code="upstream_blocked", subject="whatif"))
     if blocks or benchmark is None:
         return []
     bench_groups = {g.group for g in benchmark.groups}
+    held: dict[str, dict[str, float]] = {}
+    unbenchmarked: set[str] = set()
     for label, weights in (
         ("baseline", base.weights_after),
         ("scenario", scen.weights_after),
     ):
-        held = _held_groups(weights, groups)
-        for group in sorted(held - bench_groups):
-            blocks.append(Block(code="fixture_gap", subject=f"benchmark_group:{group}"))
-        # A benchmark group the portfolio does not hold has no portfolio return.
-        for group in sorted(bench_groups - held):
-            blocks.append(Block(code="fixture_gap", subject=f"{label}_group:{group}"))
+        held[label] = {s: w for s, w in weights.items() if w > 0}
+        if not held[label]:
+            blocks.append(Block(code="fixture_gap", subject=f"{label}_portfolio"))
+        unbenchmarked |= _held_groups(weights, groups) - bench_groups
+    # A held group the benchmark lacks has no benchmark weight or return.
+    blocks.extend(
+        Block(code="fixture_gap", subject=f"benchmark_group:{group}")
+        for group in sorted(unbenchmarked)
+    )
     if blocks:
         return []
-    held_base = {s: w for s, w in base.weights_after.items() if w > 0}
-    held_scen = {s: w for s, w in scen.weights_after.items() if w > 0}
+    effects: dict[str, dict[str, float]] = {}
     try:
-        effects_base = brinson_reference(
-            _group_frame(held_base, groups, returns, benchmark)
-        ).as_dict()
-        effects_scen = brinson_reference(
-            _group_frame(held_scen, groups, returns, benchmark)
-        ).as_dict()
+        for label, weights in held.items():
+            frame, zero_weight = _group_frame(weights, groups, returns, benchmark)
+            effects[label] = brinson_reference(frame).as_dict()
+            notes.extend(
+                Note(code="zero_weight_group", subject=f"{label}_group:{group}")
+                for group in zero_weight
+            )
     except ValueError as exc:
         raise _unprocessable(exc) from exc
+    effects_base, effects_scen = effects["baseline"], effects["scenario"]
     metrics: list[tuple[str, float | None, float | None]] = [
         (name, effects_base[name], effects_scen[name])
         for name in ("active_return", "allocation", "selection", "interaction")
@@ -390,17 +432,19 @@ def _attribution(
 
 
 def _analyst_basket(
-    request: ScenarioEvidenceRequest, blocks: list[Block]
+    request: ScenarioEvidenceRequest,
+    baseline: dict[str, float],
+    blocks: list[Block],
 ) -> list[Comparison]:
     """Concentration of the current holdings and of the analyst basket."""
     if not request.analyst_basket:
         blocks.append(Block(code="fixture_gap", subject="analyst_basket"))
+    elif not _weights_ok([(b.symbol, b.weight) for b in request.analyst_basket]):
+        blocks.append(Block(code="fixture_gap", subject="basket_weights"))
     if blocks:
         return []
     drop = request.kill_shot_drop
-    base = concentration(
-        {h.symbol: h.weight for h in request.holdings}, kill_shot_drop=drop
-    )
+    base = concentration(baseline, kill_shot_drop=drop)
     scen = concentration(
         {b.symbol: b.weight for b in request.analyst_basket}, kill_shot_drop=drop
     )
@@ -417,16 +461,26 @@ def scenario_evidence(request: ScenarioEvidenceRequest) -> ScenarioEvidenceRespo
         name: [s for s in request.sources if s.section == name] for name in _SECTIONS
     }
     blocks = {name: _provenance_blocks(request, by_section[name]) for name in _SECTIONS}
-    base, scen, whatif_rows = _whatif(request, blocks["whatif"])
+    notes: dict[str, list[Note]] = {name: [] for name in _SECTIONS}
+    # One do-nothing baseline for what-if and analyst basket; both sections
+    # block (never renormalize) when the holdings are not a valid portfolio.
+    baseline = {h.symbol: h.weight for h in request.holdings}
+    if not _weights_ok([(h.symbol, h.weight) for h in request.holdings]):
+        for name in ("whatif", "analyst_basket"):
+            blocks[name].append(Block(code="fixture_gap", subject="holdings_weights"))
+    base, scen, whatif_rows = _whatif(request, baseline, blocks["whatif"])
     comparisons = whatif_rows
-    comparisons += _attribution(request, (base, scen), blocks["attribution"])
-    comparisons += _analyst_basket(request, blocks["analyst_basket"])
+    comparisons += _attribution(
+        request, (base, scen), blocks["attribution"], notes["attribution"]
+    )
+    comparisons += _analyst_basket(request, baseline, blocks["analyst_basket"])
     sections = [
         SectionEvidence(
             section=name,
             status="blocked" if blocks[name] else "ok",
             sources=by_section[name],
             blocks=blocks[name],
+            notes=notes[name],
             verdict=scen.verdict if name == "whatif" and scen is not None else None,
             benchmark=(
                 request.benchmark.name
@@ -438,11 +492,16 @@ def scenario_evidence(request: ScenarioEvidenceRequest) -> ScenarioEvidenceRespo
     ]
     blocked = [s.section for s in sections if s.status == "blocked"]
     if blocked:
+        # Codes and counts only: subjects can name tickers.
+        counts: dict[str, int] = {}
+        for name in blocked:
+            for b in blocks[name]:
+                counts[b.code] = counts.get(b.code, 0) + 1
         logger.warning(
             "scenario evidence blocked %d of %d sections: %s",
             len(blocked),
             len(sections),
-            ", ".join(f"{b.code}@{b.subject}" for n in blocked for b in blocks[n]),
+            ", ".join(f"{code}={n}" for code, n in sorted(counts.items())),
         )
     overall: Literal["complete", "partial", "blocked"] = (
         "complete"
@@ -456,6 +515,7 @@ def scenario_evidence(request: ScenarioEvidenceRequest) -> ScenarioEvidenceRespo
         sections=sections,
         comparisons=comparisons,
         blocks=[b for name in _SECTIONS for b in blocks[name]],
+        notes=[n for name in _SECTIONS for n in notes[name]],
     )
 
 
@@ -480,6 +540,8 @@ def build_router() -> APIRouter:
         scenario and the delta. A section with a fixture gap or a provider,
         mode, as-of or backend mismatch is ``blocked`` with codes and no
         values; status is then ``partial`` (or ``blocked`` if all are).
+        Groups come from ``holdings``: a trade buying a new symbol needs a
+        0-weight holding with its group, otherwise ``fixture_gap group:X``.
         """
         return scenario_evidence(request)
 

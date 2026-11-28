@@ -24,6 +24,27 @@ Synthetic data only. No live DB, no live FMP/SEC call in tests, no notebook runt
   lead (don't file issues). Controlled Hermes replay via the #1342/#1348 in-process journey pattern with counted
   fixture seams and zero egress. Real-UI rendering is an owner LIVE step (exact steps in the plan).
 - Reverse-verify every load-bearing test (CLAUDE.md Testing Rules 7/11).
+- Fix round (2026-11-28), F1: the shared input types (`_FINITE`, `_PRICE`, `_SYMBOL`, `_WEIGHT`, `Trade`,
+  `_json_safe`) live in the leaf module `story_adapters/_fields.py`, imported by both `attribution` and
+  `scenario_evidence` (no import cycle, pylint R0401 clean); `attribution` keeps importing them so existing imports
+  and the input-schema pins are unchanged.
+- Zero-weight benchmark group: standard Brinson-Fachler convention. A benchmark group with no portfolio weight gets
+  `w_p = 0`, `r_p := r_b` (its selection and interaction are 0, allocation is computed, R_p unaffected) and a
+  NON-blocking note from a separate closed vocabulary (`notes: [{code: "zero_weight_group", subject:
+  "<baseline|scenario>_group:<g>"}]`; notes never block and never carry values). Still BLOCKED (`fixture_gap`): a
+  portfolio with no held weight at all (`<baseline|scenario>_portfolio`) and a held group missing from the benchmark
+  (`benchmark_group:<g>`).
+- F2: holdings and analyst-basket weights must be unique and sum to 1 (abs tol 1e-9), never renormalized; otherwise
+  `fixture_gap` `holdings_weights` (blocks `whatif` and `analyst_basket`; attribution is then `upstream_blocked`)
+  or `basket_weights` (blocks `analyst_basket`). Duplicate holdings are now a block, not a 422. `whatif` and
+  `analyst_basket` use the same do-nothing baseline weights.
+- F3: duplicate `symbol_returns` block attribution (`fixture_gap` `return:<symbol>`); benchmark groups must be
+  unique (`benchmark_groups`) with weights summing to 1 (`benchmark_weights`); either violation blocks only the
+  attribution section (no 422).
+- F4: groups come from `holdings`; a trade buying a new symbol needs a 0-weight holding with its group, otherwise
+  `fixture_gap group:<symbol>` (stated in the tool docstring).
+- F5: the blocked-run WARNING logs codes and counts only (`fixture_gap=1, upstream_blocked=1`), never subjects or
+  tickers.
 
 ## 1. Capability mapping (T01)
 
@@ -92,6 +113,22 @@ Brinson-Fachler (alloc = (w_p−w_b)(r_b−R_b), sel = w_b(r_p−r_b), inter = (
   **0.0085**; selection .004−.004+.004 = **0.004**; interaction .001+.001−.0005 = **0.0015**.
 - Δ: active −0.025, allocation −0.0175, selection −0.004, interaction −0.0035.
 
+Second case, `sell_all_energy` (base trades plus SYN-CCC −375 sh, −15,000): scenario value 85,000 = AAA 25,000 +
+BBB 25,000 + DDD 1,750 sh × 20 = 35,000. Weights AAA 5/17, BBB 5/17, CCC 0, DDD 7/17; HHI = (25+25+49)/289 = 99/289
+= 0.342561, eff-N 289/99 = 2.919192, ΔHHI −0.002439 (`diversified`). Groups: tech 10/17 @ .09, energy 0 (Brinson-
+Fachler zero-weight convention: r_p := r_b = −.02, note `scenario_group:energy`), bonds 7/17 @ .02.
+- R_p = (10×.09 + 7×.02)/17 = 1.04/17 = **0.0611765**; active = (1.04 − .544)/17 = .496/17 = **0.0291765**.
+- Allocation: tech (10/17 − .4)(.08 − .032) = (3.2/17)(.048) = .1536/17; energy (0 − .2)(−.02 − .032) = **+.0104**
+  = .1768/17; bonds (7/17 − .4)(.01 − .032) = (.2/17)(−.022) = −.0044/17; total .326/17 = **0.0191765**.
+- Selection: tech .4(.09 − .08) = .004; energy .2 × 0 = 0; bonds .4(.02 − .01) = .004; total **0.008**.
+- Interaction: tech (3.2/17)(.01) = .032/17; energy 0; bonds (.2/17)(.01) = .002/17; total .034/17 = **0.002**.
+- Check: (.326 + .136 + .034)/17 = .496/17. Baseline unchanged (§3 above); Δ active −0.0098235, allocation
+  −0.0068235, selection 0, interaction −0.003. Asserted with tolerance 1e-9.
+
+Baseline zero-weight case (test only): holdings AAA .60 tech, CCC 0 energy, DDD .40 bonds; R_p = .072 + .008 = .08,
+active .048, allocation .0096 + .0104 + 0 = .02, selection .016 + 0 + .004 = .02, interaction .008; note
+`baseline_group:energy`.
+
 Analyst basket: SYN-ETF-A .40, SYN-ETF-B .20, SYN-ETF-C .20, SYN-ETF-D .10, SYN-ETF-E .10 (kill-shot drop 20%).
 Baseline = current holdings: HHI 0.345, top1 0.50, kill_shot 0.10; basket: HHI .16+.04+.04+.01+.01 = **0.26**,
 eff-N 3.846154, top1 0.40, kill_shot 0.08; Δ HHI −0.085, Δ top1 −0.10, Δ kill_shot −0.02.
@@ -135,8 +172,8 @@ eff-N 3.846154, top1 0.40, kill_shot 0.08; Δ HHI −0.085, Δ top1 −0.10, Δ 
   is one row with null values). `synthetic.basket_xray` / `synthetic.lookthrough_xray` untouched.
 - Journey `web/scenario_journey.py` reuses `journey.synthetic_stack` unchanged (refusing counted seams): outcome
   `succeeded`, 3 stages, 2 artifacts (table + job record) sha-matched, `provider_calls == {}`, egress refused 0.
-- Group with no portfolio holding (e.g. a scenario that sells all energy) has no portfolio return: blocked as
-  `fixture_gap` `scenario_group:<g>` / `baseline_group:<g>` rather than assuming r_p = r_b.
+- Group with no portfolio holding (e.g. a scenario that sells all energy): superseded by the fix-round lead
+  decision; Brinson-Fachler `w_p = 0`, `r_p := r_b` with a non-blocking `zero_weight_group` note.
 
 ## Reverse verification (Testing Rules 7/11, 2026-11-28)
 
@@ -154,3 +191,20 @@ Each mutation applied to production code, the named test run, the file restored;
 | `upstream_blocked` not emitted | `…[missing_price]` | fails |
 | Runner drops the `comparisons` table branch | `test_comparison_table_shows_blocked_sections_without_values` | fails |
 | Runner synthetic inputs drift (tech benchmark 0.40 → 0.45) | `test_runner_inputs_equal_the_fixture_inputs` | fails |
+
+Fix round (2026-11-28), same procedure, all twelve failed under the mutation and passed when restored:
+
+| Mutation | Guarding test | Result |
+|---|---|---|
+| Zero-weight group r_p = 0 instead of r_b | `test_scenario_selling_a_whole_group_uses_zero_weight_convention` | fails |
+| `zero_weight_group` notes dropped | `test_baseline_zero_weight_group_is_a_note_not_a_block` | fails |
+| Empty scenario portfolio not blocked | `…[scenario_sells_everything]` | fails |
+| Held group missing from benchmark not blocked | `…[held_group_not_in_benchmark]` | fails |
+| Basket weights not validated | `…[basket_weights_not_one]` | fails |
+| Weight check ignores duplicates | `…[duplicate_basket_symbol]`, `test_holdings_must_be_a_portfolio[duplicate_symbol]` | fails |
+| Holdings weights not validated | `test_holdings_must_be_a_portfolio` | fails |
+| Duplicate `symbol_returns` not blocked | `…[duplicate_symbol_return]` | fails |
+| Duplicate benchmark groups not distinguished | `…[duplicate_benchmark_group]` | fails |
+| Benchmark weight sum not validated | `…[benchmark_weights_not_one]` | fails |
+| WARNING logs subjects again | `test_blocked_warning_logs_codes_and_counts_only` | fails |
+| Analyst-basket baseline differs from what-if baseline | `test_whatif_and_analyst_basket_share_the_do_nothing_baseline` | fails |

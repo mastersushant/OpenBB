@@ -27,6 +27,7 @@ FIXTURE = json.loads(
     )
 )
 INPUTS, EXPECTED = FIXTURE["inputs"], FIXTURE["expected"]
+SELL_ALL_ENERGY = FIXTURE["sell_all_energy"]
 LOGGER = "openbb_mcp_server.story_adapters.scenario_evidence"
 LEGACY = {
     "backend": "legacy",
@@ -81,6 +82,85 @@ def test_comparisons_equal_hand_derived_fixture(client):
     sections = _sections(body)
     assert sections["whatif"]["verdict"] == EXPECTED["whatif_verdict"]
     assert sections["attribution"]["benchmark"] == "SYN-BENCH"
+    assert body["notes"] == []
+
+
+def test_scenario_selling_a_whole_group_uses_zero_weight_convention(client):
+    """Second hand derivation: a benchmark group the scenario no longer holds.
+
+    Brinson-Fachler with w_p = 0, r_p = r_b for energy: no block, a note, and
+    the effects of plan section 3 (exact fractions of 17).
+    """
+    case = SELL_ALL_ENERGY
+    body = _post(client, _mutated(trades=INPUTS["trades"] + case["extra_trades"]))
+    assert body["status"] == "complete"
+    assert body["blocks"] == []
+    assert body["notes"] == case["notes"]
+    sections = _sections(body)
+    assert sections["attribution"]["status"] == "ok"
+    assert sections["attribution"]["notes"] == case["notes"]
+    assert sections["whatif"]["notes"] == sections["analyst_basket"]["notes"] == []
+    assert sections["whatif"]["verdict"] == case["whatif_verdict"]
+    got = _by_section(body)
+    expected = {**EXPECTED["comparisons"], **case["comparisons"]}
+    assert set(got) == set(expected)
+    for section, metrics in expected.items():
+        assert set(got[section]) == set(metrics), section
+        for metric, triple in metrics.items():
+            assert got[section][metric] == pytest.approx(triple, abs=1e-9), (
+                section,
+                metric,
+            )
+
+
+def test_existing_brinson_tool_agrees_with_the_zero_weight_convention(client):
+    """The #2315 tool, fed the hand groups (energy w_p 0, r_p = r_b), agrees."""
+    groups = [
+        {"group": "tech", "w_p": 10 / 17, "w_b": 0.4, "r_p": 0.09, "r_b": 0.08},
+        {"group": "energy", "w_p": 0.0, "w_b": 0.2, "r_p": -0.02, "r_b": -0.02},
+        {"group": "bonds", "w_p": 7 / 17, "w_b": 0.4, "r_p": 0.02, "r_b": 0.01},
+    ]
+    brinson = client.post(
+        "/api/v1/story/analytics/brinson", json={"groups": groups}
+    ).json()
+    scen = SELL_ALL_ENERGY["comparisons"]["attribution"]
+    for name in ("active_return", "allocation", "selection", "interaction"):
+        assert brinson[name] == pytest.approx(scen[name][1], abs=1e-9), name
+
+
+def test_baseline_zero_weight_group_is_a_note_not_a_block(client):
+    """A baseline that holds no energy: note ``baseline_group:energy``.
+
+    Hand derivation: baseline tech .60 @ .12, energy 0 (r_p = r_b = -.02),
+    bonds .40 @ .02; R_p = .08, R_b = .032. Allocation .0096 + .0104 + 0 =
+    .02; selection .016 + 0 + .004 = .02; interaction .008 + 0 + 0 = .008;
+    active .048. The scenario buys SYN-CCC through its 0-weight holding.
+    """
+    body = _post(
+        client,
+        _mutated(
+            holdings=[
+                {"symbol": "SYN-AAA", "weight": 0.6, "group": "tech"},
+                {"symbol": "SYN-CCC", "weight": 0.0, "group": "energy"},
+                {"symbol": "SYN-DDD", "weight": 0.4, "group": "bonds"},
+            ],
+            trades=[{"symbol": "SYN-CCC", "delta_shares": 250}],
+        ),
+    )
+    assert body["status"] == "complete", body["blocks"]
+    note = {"code": "zero_weight_group", "subject": "baseline_group:energy"}
+    assert body["notes"] == [note]
+    assert _sections(body)["attribution"]["notes"] == [note]
+    baseline = {k: v[0] for k, v in _by_section(body)["attribution"].items()}
+    assert baseline == pytest.approx(
+        {
+            "active_return": 0.048,
+            "allocation": 0.02,
+            "selection": 0.02,
+            "interaction": 0.008,
+        },
+        abs=1e-9,
+    )
 
 
 def test_every_section_keeps_do_nothing_baseline(client):
@@ -142,10 +222,23 @@ def _source(section, **changes):
     return body
 
 
-def _sell_all_energy():
+def _sell_everything():
     return _mutated(
-        trades=INPUTS["trades"] + [{"symbol": "SYN-CCC", "delta_shares": -375}]
+        trades=[
+            {"symbol": "SYN-AAA", "delta_shares": -500},
+            {"symbol": "SYN-BBB", "delta_shares": -500},
+            {"symbol": "SYN-CCC", "delta_shares": -375},
+            {"symbol": "SYN-DDD", "delta_shares": -500},
+        ]
     )
+
+
+def _benchmark(groups):
+    return _mutated(benchmark={"name": "SYN-BENCH", "groups": groups})
+
+
+def _basket(rows):
+    return _mutated(analyst_basket=[{"symbol": s, "weight": w} for s, w in rows])
 
 
 def _missing_return():
@@ -194,9 +287,70 @@ BLOCKING = {
         _missing_return(),
         {"attribution": [("fixture_gap", "return:SYN-BBB")]},
     ),
-    "scenario_leaves_benchmark_group": (
-        _sell_all_energy(),
-        {"attribution": [("fixture_gap", "scenario_group:energy")]},
+    "scenario_sells_everything": (
+        _sell_everything(),
+        {"attribution": [("fixture_gap", "scenario_portfolio")]},
+    ),
+    "held_group_not_in_benchmark": (
+        _benchmark(
+            [
+                {"group": "tech", "weight": 0.4, "period_return": 0.08},
+                {"group": "energy", "weight": 0.6, "period_return": -0.02},
+            ]
+        ),
+        {"attribution": [("fixture_gap", "benchmark_group:bonds")]},
+    ),
+    "duplicate_symbol_return": (
+        _mutated(
+            symbol_returns=INPUTS["symbol_returns"]
+            + [{"symbol": "SYN-AAA", "period_return": 0.12}]
+        ),
+        {"attribution": [("fixture_gap", "return:SYN-AAA")]},
+    ),
+    "duplicate_benchmark_group": (
+        _benchmark(
+            [
+                {"group": "tech", "weight": 0.4, "period_return": 0.08},
+                {"group": "energy", "weight": 0.2, "period_return": -0.02},
+                {"group": "bonds", "weight": 0.2, "period_return": 0.01},
+                {"group": "bonds", "weight": 0.2, "period_return": 0.01},
+            ]
+        ),
+        {"attribution": [("fixture_gap", "benchmark_groups")]},
+    ),
+    "benchmark_weights_not_one": (
+        _benchmark(
+            [
+                {"group": "tech", "weight": 0.5, "period_return": 0.08},
+                {"group": "energy", "weight": 0.2, "period_return": -0.02},
+                {"group": "bonds", "weight": 0.4, "period_return": 0.01},
+            ]
+        ),
+        {"attribution": [("fixture_gap", "benchmark_weights")]},
+    ),
+    "basket_weights_not_one": (
+        _basket(
+            [
+                ("SYN-ETF-A", 0.4),
+                ("SYN-ETF-B", 0.2),
+                ("SYN-ETF-C", 0.2),
+                ("SYN-ETF-D", 0.1),
+                ("SYN-ETF-E", 0.2),
+            ]
+        ),
+        {"analyst_basket": [("fixture_gap", "basket_weights")]},
+    ),
+    "duplicate_basket_symbol": (
+        _basket(
+            [
+                ("SYN-ETF-A", 0.4),
+                ("SYN-ETF-B", 0.2),
+                ("SYN-ETF-C", 0.2),
+                ("SYN-ETF-D", 0.1),
+                ("SYN-ETF-D", 0.1),
+            ]
+        ),
+        {"analyst_basket": [("fixture_gap", "basket_weights")]},
     ),
     "yfinance_provider": (
         _source("whatif", provider="yfinance"),
@@ -238,7 +392,7 @@ BLOCKING = {
 }
 
 
-CHANGES_WHATIF = {"scenario_leaves_benchmark_group"}
+CHANGES_WHATIF = {"scenario_sells_everything"}
 
 
 @pytest.mark.parametrize("case", sorted(BLOCKING))
@@ -266,6 +420,48 @@ def test_gap_or_mismatch_blocks_only_the_affected_section(client, case):
         c for name in sorted(expected, key=list(sections).index) for c in expected[name]
     ]
     assert {b["code"] for b in body["blocks"]} <= set(scenario_evidence.BLOCK_CODES)
+    assert body["notes"] == []
+
+
+@pytest.mark.parametrize(
+    "holdings",
+    [
+        pytest.param(
+            [
+                {**h, "weight": 0.2} if h["symbol"] == "SYN-DDD" else h
+                for h in INPUTS["holdings"]
+            ],
+            id="sum_not_one",
+        ),
+        pytest.param(
+            [h for h in INPUTS["holdings"] if h["symbol"] != "SYN-BBB"]
+            + [{"symbol": "SYN-AAA", "weight": 0.25, "group": "tech"}],
+            id="duplicate_symbol",
+        ),
+    ],
+)
+def test_holdings_must_be_a_portfolio(client, holdings):
+    """Holdings are the one do-nothing baseline: never renormalized."""
+    body = _post(client, _mutated(holdings=holdings))
+    assert body["status"] == "blocked"
+    assert body["comparisons"] == []
+    codes = {
+        name: [(b["code"], b["subject"]) for b in section["blocks"]]
+        for name, section in _sections(body).items()
+    }
+    assert codes == {
+        "whatif": [("fixture_gap", "holdings_weights")],
+        "attribution": [("upstream_blocked", "whatif")],
+        "analyst_basket": [("fixture_gap", "holdings_weights")],
+    }
+
+
+def test_whatif_and_analyst_basket_share_the_do_nothing_baseline(client):
+    """Both sections' baseline concentration is the same holdings' HHI."""
+    got = _by_section(_post(client, INPUTS))
+    assert got["whatif"]["hhi"][0] == pytest.approx(
+        got["analyst_basket"]["hhi"][0], abs=1e-12
+    )
 
 
 def test_legacy_backend_selection_is_recorded_not_blocked(client):
@@ -307,6 +503,19 @@ def test_all_sections_blocked_is_blocked_and_loud(client, caplog):
         if "scenario evidence blocked 3 of 3" in r.getMessage()
     ]
     assert len(warnings) == 1
+    assert warnings[0].getMessage().endswith(": fixture_gap=3, upstream_blocked=1")
+
+
+def test_blocked_warning_logs_codes_and_counts_only(client, caplog):
+    """The WARNING never names subjects (tickers, sources)."""
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        _post(client, _missing_price())
+    messages = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert messages == [
+        "scenario evidence blocked 2 of 3 sections: "
+        "fixture_gap=1, upstream_blocked=1"
+    ]
+    assert "SYN-" not in messages[0]
 
 
 def test_complete_run_logs_no_warning(client, caplog):
@@ -321,13 +530,14 @@ def test_block_vocabulary_is_closed():
     with pytest.raises(ValidationError):
         scenario_evidence.Block(code="made_up", subject="x")
     assert len(scenario_evidence.BLOCK_CODES) == 8
+    with pytest.raises(ValidationError):
+        scenario_evidence.Note(code="fixture_gap", subject="x")
+    assert scenario_evidence.NOTE_CODES == ("zero_weight_group",)
 
 
 def test_invalid_inputs_are_422(client):
-    """Unknown fields, duplicate holdings and a short trade are named 422s."""
+    """Unknown fields and a short trade are named 422s."""
     assert client.post(URL, json=_mutated(extra=1)).status_code == 422
-    dup = _mutated(holdings=INPUTS["holdings"] + [INPUTS["holdings"][0]])
-    assert client.post(URL, json=dup).status_code == 422
     short = _mutated(trades=[{"symbol": "SYN-AAA", "delta_shares": -501}])
     response = client.post(URL, json=short)
     assert response.status_code == 422
