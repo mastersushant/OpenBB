@@ -90,7 +90,11 @@ def hydrate(
             results.append(_denied(exc.code))
             continue
         if claim.run_id not in owned:
-            owned[claim.run_id] = backend.owned_artifacts(claim.run_id)
+            try:
+                owned[claim.run_id] = backend.owned_artifacts(claim.run_id)
+            except PrivateMetricError as exc:
+                results.append(_denied(exc.code))
+                continue
         artifacts = owned[claim.run_id]
         if artifacts is None:
             results.append(_denied("run_not_found"))

@@ -34,6 +34,8 @@ from openbb_mcp_server.story_adapters.registry import (
 from openbb_mcp_server.story_adapters.run_outcome import RunOutcome, read_submissions
 from openbb_mcp_server.story_adapters.story_job_kinds import SubmissionLedger
 
+from .private_metrics import PrivateMetricError
+
 # A job queued this long with no worker heartbeat as recent is ``worker_unavailable``.
 QUEUE_TIMEOUT = timedelta(seconds=60)
 
@@ -125,7 +127,11 @@ class StoryBackend:
         ]
 
     def owned_artifacts(self, run_id: str) -> set[str] | None:
-        """Artifact IDs of one owned run, ``None`` when the run is not this principal's."""
+        """Artifact IDs of one owned run, ``None`` when the run is not this principal's.
+
+        Raises :class:`PrivateMetricError` (``metric_store_unavailable``) when the
+        artifact store cannot be read.
+        """
         if self._runs.get(self.principal, run_id) is None:
             return None
         try:
@@ -133,7 +139,10 @@ class StoryBackend:
                 item.ref.artifact_id
                 for item in self._artifacts.list(self.principal, run_id=run_id)
             }
-        except (sqlite3.Error, ValueError):
+        except sqlite3.Error as exc:
+            # Fail closed with a distinct code, not an empty set (artifact_missing).
+            raise PrivateMetricError("metric_store_unavailable") from exc
+        except ValueError:
             return set()
 
     def run(self, run_id: str) -> RunFacts | None:

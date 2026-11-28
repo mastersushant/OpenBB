@@ -7,6 +7,7 @@ Synthetic sentinel values only, over the real stores (see ``metric_stack``).
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from pathlib import Path
 
@@ -16,6 +17,7 @@ pytest.importorskip("openbb_portfolio_intel")
 
 from openbb_agents.hermes_integration import projection  # noqa: E402
 from openbb_agents.hermes_integration.web import metric_tokens  # noqa: E402
+from openbb_mcp_server.story_adapters.artifacts import ArtifactStore  # noqa: E402
 from openbb_agents.hermes_integration.web.private_metrics import (  # noqa: E402
     STORE_ENV,
     PrivateMetricError,
@@ -290,3 +292,16 @@ def test_no_mcp_route_reads_private_metrics():
         )
     ]
     assert offenders == []
+
+
+def test_hydrate_artifact_store_failure_is_distinct_and_fails_closed(
+    stack, monkeypatch
+):
+    """An unreadable artifact store is not `artifact_missing`, and shows no value."""
+    handle = stack["side"].get(f"/runs/{stack['run_id']}").json()["metrics"][0]["handle"]
+
+    def broken(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(ArtifactStore, "list", broken)
+    assert _hydrate_codes(stack["side"], [handle]) == ["metric_store_unavailable"]
