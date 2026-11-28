@@ -29,6 +29,17 @@ metric references), `plan.md` §3.1 (Workspace `/query` cutover) and §4 (output
   the multi-lora `external/hermes-webui` checkout, read-only). If the Workspace frontend lives in a submodule, do NOT
   modify the submodule; keep changes to this repo's backend and document what the frontend needs.
 - Reverse-verify each load-bearing test (CLAUDE.md Testing Rules 7/11) and report evidence.
+- Fix round (lead, 2026-11-28): F1 `web/journey.py` reports only agent modules newly imported during the run
+  (`sys.modules` snapshot diff), so a shared pytest process that already holds `openai` stays green.
+- F2: `hfp.js` hydrates only when a card's metric handle set changed since its last render; unchanged sets keep
+  the shown values and never re-post `/metrics/hydrate`.
+- F3: whole-request hydrate codes (`metric_store_unconfigured`, `metric_store_unavailable`,
+  `projection_key_unconfigured`, `projection_key_in_repo`) are in the JS `KNOWN` set.
+- F4: portfolio tests get an autouse fixture clearing `OPENBB_WORKSPACE_QUERY_PROFILE`; the #1343 delegation tests set it.
+- F5: `owned_artifacts` raises `metric_store_unavailable` on `sqlite3.Error` (per-handle denial) instead of an empty
+  set that read as `artifact_missing`; still fails closed.
+- L1 (security): preflight `webui_profile` reports `query_profile_env=hfp`, what it verified, and no longer claims
+  delegation is disabled in the backend, which it cannot see.
 
 Answers to the plan's open questions (lead, 2026-11-28, final):
 
@@ -137,8 +148,8 @@ Workspace-side authenticated loopback hydration path exists, exact values render
 
 1. Export `OPENBB_WORKSPACE_QUERY_PROFILE=hfp` in the shell that runs HFP preflight AND launches the Workspace
    backend (`portfolio/launch.py` or the widget backend; preflight cannot see the backend process, so this is the
-   owner's check). Preflight `webui_profile` must read `…query_delegation=disabled`; without the variable it reports
-   `workspace_query_profile_not_hfp`. Start the Workspace backend from that shell; in Workspace confirm the agent list no
+   owner's check). Preflight `webui_profile` must read `…query_profile_env=hfp`; without the variable it reports
+   `workspace_query_profile_not_hfp`. Preflight verifies only its own env. Start the Workspace backend from that shell; in Workspace confirm the agent list no
    longer shows "Portfolio Copilot (local proxy)" and dashboards still load; send a handcrafted `POST /query`
    (curl, loopback) → 503 `query_delegation_disabled` and no `copilot-api` traffic.
 2. Start WebUI + sidecar per #1342 §3.3 with `HFP_PROJECTION_ID_KEY` and `HFP_PRIVATE_METRIC_STORE` set; seed a
@@ -147,6 +158,10 @@ Workspace-side authenticated loopback hydration path exists, exact values render
    `<webui-state>` session files and LiteLLM logs scanned with `projection --scan-stdin` → `hits=0`.
 3. Replay a captured hydrate handle after 5 min → `token_expired`; edit one character → `token_invalid`; call the
    sidecar port directly from a page on another origin → `origin_rejected`.
+4. Confirm the Workspace backend was launched from an env with `OPENBB_WORKSPACE_QUERY_PROFILE=hfp`: `GET /agents.json`
+   returns `{}` and `POST /query` returns 503 `query_delegation_disabled` (preflight cannot attest this).
+5. In the Hermes WebUI fork, confirm copy, export, edit and regenerate of a message never carry hydrated private
+   values into message text (security review H3); only the `[[metric:...]]` ref may appear.
 
 ## 7. Tests and gates
 

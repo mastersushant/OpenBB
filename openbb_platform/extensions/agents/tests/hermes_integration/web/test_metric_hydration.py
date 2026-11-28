@@ -17,13 +17,13 @@ pytest.importorskip("openbb_portfolio_intel")
 
 from openbb_agents.hermes_integration import projection  # noqa: E402
 from openbb_agents.hermes_integration.web import metric_tokens  # noqa: E402
-from openbb_mcp_server.story_adapters.artifacts import ArtifactStore  # noqa: E402
 from openbb_agents.hermes_integration.web.private_metrics import (  # noqa: E402
     STORE_ENV,
     PrivateMetricError,
     PrivateMetricStore,
     resolve_store_path,
 )
+from openbb_mcp_server.story_adapters.artifacts import ArtifactStore  # noqa: E402
 
 from . import metric_stack  # noqa: E402
 from .metric_stack import FIELD, OTHER, PRINCIPAL, SENTINEL  # noqa: E402
@@ -298,7 +298,9 @@ def test_hydrate_artifact_store_failure_is_distinct_and_fails_closed(
     stack, monkeypatch
 ):
     """An unreadable artifact store is not `artifact_missing`, and shows no value."""
-    handle = stack["side"].get(f"/runs/{stack['run_id']}").json()["metrics"][0]["handle"]
+    handle = (
+        stack["side"].get(f"/runs/{stack['run_id']}").json()["metrics"][0]["handle"]
+    )
 
     def broken(*_a, **_k):
         raise sqlite3.OperationalError("database is locked")
