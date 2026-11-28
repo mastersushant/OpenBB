@@ -93,10 +93,55 @@ Output carries no prices, stops, targets or tickets.
 `data.sec.gov/api/xbrl/companyfacts` (`cik`, `entityName`, `facts.{dei,us-gaap}.<tag>.units.<unit>[{start,end,val,accn,fy,fp,form,filed}]`)
 plus a vendor snapshot; expected statuses in `filing_reconcile_expected.json` with the arithmetic in §7.
 
-## 6. Owner LIVE steps
+## 6. Owner LIVE steps (public ticker, real data; after the wiring in the Handoff lands)
 
-See §8 (written when the code lands).
+1. With `.venv_portfolio`, fmp_cached credentials configured and `OPENBB_ANALYSIS_DIR` pointing at `Analysis/`, start the
+   portfolio-ops MCP server (as in #1342 L6a).
+2. Call `story_filing_evidence {"symbol": "MSFT", "as_of": "<last trading day>"}`; expect `available: true`, one cover
+   fact, annual facts with accession numbers. Then `story_vendor_reconciliation` with that output; record the eight
+   statuses and every limitation code. Only then call `story_single_name_analysis {"symbol": "MSFT"}`,
+   `story_phase_evidence` on its response and `story_reconcile_memo`.
+3. Expect 15 scorecard rows, differences only for discrepancy/diagnostic checks, no price/stop/target fields. Repeat for
+   one multi-class issuer (e.g. `GOOGL`): `cover_shares` must read `unknown` / `share_class_ambiguous`.
+4. Record exit codes and any status that looks wrong against the 10-K by hand; do not edit fmp_cached data.
 
-## 7. Derivations
+## 7. Derivations (fixture `tests/story_adapters/fixtures/filing_reconcile_synthetic.json`)
 
-(written with the fixtures)
+Tolerance 1% of the larger magnitude.
+1. cover: filing 100,000,000 (10-Q cover 2026-10-20) vs vendor 35,000,000 → |65M| > 1M → discrepancy.
+2. float: vendor float 40M > vendor shares 35M → discrepancy.
+3. preferred: SE 2024 500M = vendor 500M; 2025 vendor 650M vs 600M → discrepancy; 600M + 50M temp equity = 650M →
+   `preferred_in_common@2025-12-31`.
+4. COGS: 2024 300M = 300M; 2025 380M vs 400M (5%) → discrepancy. Vendor 2023 has no filing COGS → `period_not_matched`.
+5. cash: 2024 80M = 80M; 2025 10-K 90M, 10-K/A (filed later) 92M → filing 92M (`restated`, prior 90M) = vendor 92M → match.
+6. fair value: warrant tag present (20M); op. income 2024 100M = 100M, 2025 vendor 140M vs 120M → discrepancy.
+7. diluted: vendor 99M in 2023/2024/2025 (run of 3 → `repeated_shares`); filing 95M/97M/99M; 2023 95 vs 99 (4.2%) →
+   discrepancy. Variant: filing 99M ×3 → all match and filing repeats → diagnostic. Truncated filing → diagnostic.
+8. estimates: latest 10-K fy 2025 → FY2026 not in [2024, 2025] → diagnostic `estimate_period_missing`.
+Memo: differences = cover(p1,p4) + float(p1,p4) + preferred(p4) + COGS(p2) + fair value(p2) + diluted(p4) + estimates(p1,p7)
+= 10 rows; p7 did not run (stopped at p4) → `abstained`. Gates p1–p3 PASS, p4 FAIL, p5–p7 UNKNOWN; 8 + 7 = 15 rows.
+
+## 8. Implementation notes and reverse verification (2026-11-28)
+
+`story_adapters/filing_reconcile.py` (pure functions + seams `_company_facts`, `_vendor_snapshot` + `build_router()`),
+`tests/story_adapters/test_filing_reconcile.py` (11 tests, through FastAPI `TestClient`, counted seams).
+Mutations, each observed failing then restored: latest-filed→first-filed (2 fail); share classes not gated (1);
+matched==0 → match (1); missing tag not unknown (1); legitimate repeat → match (1); no abstention (1); first-row as-of
+(1); estimate target fy (2); truncation detection off (1); preferred always n/a (3); tolerance 10% (2).
+Diluted shares with a truncated filing reads `diagnostic` (vendor repeat unverified), per §2 row 7.
+
+## Handoff (2026-11-28, context budget)
+
+Done: T01 (phase evidence over the existing bridge), T02 (filing adapter + eight checks), T03 (scorecard, differences,
+abstention) as pure tools with tests. **Not done** (next agent, follow #1348 exactly):
+1. `compose_story_analytics_app` (`story_adapters/analytics.py`): `composed.include_router(filing_reconcile.build_router())`.
+2. Policy assets: four POST paths (`/api/v1/story/analytics/filing/{evidence,reconciliation,phases,memo}`) and
+   operation ids in rule `story-basket-analytics` of `assets/capability_policy.json` (+ module/test source paths,
+   rationale), four rows in `capability_policy_operations.csv` (`portfolio-venv-core-in-process,POST,<path>,activatable,<op>,False,`),
+   recompute the CSV sha in the json, four `platform-story-analytics` members, four pins in
+   `tests/story_adapters/contract_schema_pins.json` (`tool_input_schema_sha256`).
+3. Workflow `hermes_integration/workflows/synthetic.filing_reconcile.workflow.json`: `filing` → `reconcile` →
+   `analysis` (`story_single_name_analysis`, depends_on `reconcile`) → `phases` → `memo` → tables → checkpoint; runner
+   `_ARGUMENTS` for the four tools; ordering test (no stage consuming `analysis` precedes `reconcile`; `reconcile` has no
+   transitive dependency on `analysis`). The `analysis` stage needs a fixture-backed pipeline seam in tests.
+4. CI lint gates (pylint/mypy/codespell) on `filing_reconcile.py` not yet run; black/ruff clean.
