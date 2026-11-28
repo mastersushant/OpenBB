@@ -1,0 +1,97 @@
+{
+  "_comment": "HFP-P12 (#1351) hand-derived scenario fixture. Expected values are derived by hand in specs/gh-1351-hfp-scenario-baskets/plan.md section 3, never by running the code under test. Synthetic SYN-* tickers only.",
+  "as_of": "2026-10-30",
+  "inputs": {
+    "as_of": "2026-10-30",
+    "mode": "synthetic",
+    "account_size": 100000.0,
+    "holdings": [
+      {"symbol": "SYN-AAA", "weight": 0.5, "group": "tech"},
+      {"symbol": "SYN-BBB", "weight": 0.25, "group": "tech"},
+      {"symbol": "SYN-CCC", "weight": 0.15, "group": "energy"},
+      {"symbol": "SYN-DDD", "weight": 0.1, "group": "bonds"}
+    ],
+    "prices": {"SYN-AAA": 100.0, "SYN-BBB": 50.0, "SYN-CCC": 40.0, "SYN-DDD": 20.0},
+    "trades": [
+      {"symbol": "SYN-AAA", "delta_shares": -250},
+      {"symbol": "SYN-DDD", "delta_shares": 1250}
+    ],
+    "symbol_returns": [
+      {"symbol": "SYN-AAA", "period_return": 0.12},
+      {"symbol": "SYN-BBB", "period_return": 0.06},
+      {"symbol": "SYN-CCC", "period_return": -0.04},
+      {"symbol": "SYN-DDD", "period_return": 0.02}
+    ],
+    "benchmark": {
+      "name": "SYN-BENCH",
+      "groups": [
+        {"group": "tech", "weight": 0.4, "period_return": 0.08},
+        {"group": "energy", "weight": 0.2, "period_return": -0.02},
+        {"group": "bonds", "weight": 0.4, "period_return": 0.01}
+      ]
+    },
+    "analyst_basket": [
+      {"symbol": "SYN-ETF-A", "weight": 0.4},
+      {"symbol": "SYN-ETF-B", "weight": 0.2},
+      {"symbol": "SYN-ETF-C", "weight": 0.2},
+      {"symbol": "SYN-ETF-D", "weight": 0.1},
+      {"symbol": "SYN-ETF-E", "weight": 0.1}
+    ],
+    "kill_shot_drop": 0.2,
+    "sources": [
+      {"section": "whatif", "source": "prices", "kind": "market", "mode": "synthetic", "provider": "synthetic", "as_of": "2026-10-30"},
+      {"section": "attribution", "source": "returns", "kind": "market", "mode": "synthetic", "provider": "synthetic", "as_of": "2026-10-30"},
+      {"section": "attribution", "source": "benchmark:SYN-BENCH", "kind": "reference", "mode": "synthetic", "provider": "synthetic", "as_of": "2026-10-30"},
+      {"section": "analyst_basket", "source": "basket", "kind": "reference", "mode": "synthetic", "provider": "synthetic", "as_of": "2026-10-30"}
+    ]
+  },
+  "expected": {
+    "status": "complete",
+    "whatif_verdict": "diversified",
+    "comparisons": {
+      "whatif": {
+        "hhi": [0.345, 0.27, -0.075],
+        "effective_n": [2.898550724637681, 3.7037037037037037, 0.8051529790660226],
+        "weight:SYN-AAA": [0.5, 0.25, -0.25],
+        "weight:SYN-BBB": [0.25, 0.25, 0.0],
+        "weight:SYN-CCC": [0.15, 0.15, 0.0],
+        "weight:SYN-DDD": [0.1, 0.35, 0.25]
+      },
+      "attribution": {
+        "active_return": [0.039, 0.014, -0.025],
+        "allocation": [0.026, 0.0085, -0.0175],
+        "selection": [0.008, 0.004, -0.004],
+        "interaction": [0.005, 0.0015, -0.0035]
+      },
+      "analyst_basket": {
+        "hhi": [0.345, 0.26, -0.085],
+        "effective_n": [2.898550724637681, 3.8461538461538463, 0.9476031215161782],
+        "top1": [0.5, 0.4, -0.1],
+        "top5": [1.0, 1.0, 0.0],
+        "kill_shot": [0.1, 0.08, -0.02]
+      }
+    }
+  },
+  "sell_all_energy": {
+    "_comment": "Second hand-derived case (plan.md section 3): the base trades plus selling all 375 SYN-CCC. Scenario value 85,000: tech 50,000 = 10/17, energy 0, bonds 35,000 = 7/17. Energy follows Brinson-Fachler w_p = 0, r_p = r_b (non-blocking zero_weight_group note). Exact fractions: HHI 99/289, active .496/17, allocation .326/17, selection .008, interaction .034/17 = .002.",
+    "extra_trades": [{"symbol": "SYN-CCC", "delta_shares": -375}],
+    "whatif_verdict": "diversified",
+    "notes": [{"code": "zero_weight_group", "subject": "scenario_group:energy"}],
+    "comparisons": {
+      "whatif": {
+        "hhi": [0.345, 0.34256055363321797, -0.0024394463667820067],
+        "effective_n": [2.898550724637681, 2.919191919191919, 0.020641194554238032],
+        "weight:SYN-AAA": [0.5, 0.29411764705882354, -0.20588235294117646],
+        "weight:SYN-BBB": [0.25, 0.29411764705882354, 0.04411764705882353],
+        "weight:SYN-CCC": [0.15, 0.0, -0.15],
+        "weight:SYN-DDD": [0.1, 0.4117647058823529, 0.31176470588235294]
+      },
+      "attribution": {
+        "active_return": [0.039, 0.029176470588235293, -0.009823529411764707],
+        "allocation": [0.026, 0.019176470588235295, -0.006823529411764706],
+        "selection": [0.008, 0.008, 0.0],
+        "interaction": [0.005, 0.002, -0.003]
+      }
+    }
+  }
+}
