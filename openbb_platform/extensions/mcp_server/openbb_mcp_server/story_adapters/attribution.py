@@ -294,5 +294,10 @@ def compose_attribution_app(source_app: FastAPI) -> FastAPI:
     composed.middleware_stack = None
     composed.router.routes = list(source_app.router.routes)
     composed.include_router(build_router())
+    from openbb_mcp_server.story_adapters import (  # pylint: disable=import-outside-toplevel
+        scenario_evidence,
+    )
+
+    composed.include_router(scenario_evidence.build_router())
     composed.openapi_schema = None
     return composed

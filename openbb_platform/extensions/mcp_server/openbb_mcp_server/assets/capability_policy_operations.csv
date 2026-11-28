@@ -524,6 +524,7 @@ portfolio-venv-core-in-process,POST,/api/v1/story/analytics/single_name,activata
 portfolio-venv-core-in-process,POST,/api/v1/story/analytics/brinson,activatable,story_brinson_attribution,False,
 portfolio-venv-core-in-process,POST,/api/v1/story/analytics/whatif_diff,activatable,story_whatif_diff,False,
 portfolio-venv-core-in-process,POST,/api/v1/story/analytics/candidate_trades,activatable,story_candidate_trades,False,
+portfolio-venv-core-in-process,POST,/api/v1/story/analytics/scenario_evidence,activatable,story_scenario_evidence,False,
 portfolio-venv-core-in-process,POST,/api/v1/story/techtrade/market_weather,activatable,story_market_weather,False,
 portfolio-venv-core-in-process,POST,/api/v1/story/techtrade/institutional,activatable,story_institutional_summary,False,
 portfolio-venv-core-in-process,POST,/api/v1/story/techtrade/actionable_plans,activatable,story_actionable_plans,False,

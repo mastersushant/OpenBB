@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "12274bc387379a2d4845fca738864a98b8b8b5a145ab495bf6010d1c640d050f"
+    "sha256": "4e3c2a3bafff57fde94a9bf411dc6fbb735e9faf31c01392d920779191fb4aa8"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -253,7 +253,8 @@
       "paths": [
         "/api/v1/story/analytics/brinson",
         "/api/v1/story/analytics/whatif_diff",
-        "/api/v1/story/analytics/candidate_trades"
+        "/api/v1/story/analytics/candidate_trades",
+        "/api/v1/story/analytics/scenario_evidence"
       ],
       "disposition": "direct",
       "access_class": "provider_read",
@@ -758,13 +759,16 @@
         "members": [
           "story_brinson_attribution",
           "story_whatif_diff",
-          "story_candidate_trades"
+          "story_candidate_trades",
+          "story_scenario_evidence"
         ],
-        "rationale": "Brinson attribution, what-if weight diffs and candidate trades for Portfolio read and ops profiles.",
+        "rationale": "Brinson attribution, what-if weight diffs, candidate trades and scenario versus do-nothing evidence for Portfolio read and ops profiles.",
         "verification_level": "policy_reviewed_runtime_inventory",
         "verification_evidence": [
           "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/attribution.py",
-          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_attribution.py"
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_attribution.py",
+          "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/scenario_evidence.py",
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_scenario_evidence.py"
         ]
       },
       "platform-story-single-name": {
