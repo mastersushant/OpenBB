@@ -1,0 +1,244 @@
+{
+ "_note": "Synthetic, shaped like data.sec.gov/api/xbrl/companyfacts; derivations in specs/gh-1350-hfp-filing-reconcile/plan.md section 7",
+ "companyfacts": {
+  "cik": 1,
+  "entityName": "Synthetic Filer Inc",
+  "facts": {
+   "dei": {
+    "EntityCommonStockSharesOutstanding": {
+     "units": {
+      "shares": [
+       {
+        "end": "2026-10-20",
+        "val": 100000000,
+        "accn": "0000000001-26-000030",
+        "fy": 2026,
+        "fp": "Q3",
+        "form": "10-Q",
+        "filed": "2026-10-28"
+       }
+      ]
+     }
+    }
+   },
+   "us-gaap": {
+    "StockholdersEquity": {
+     "units": {
+      "USD": [
+       {
+        "end": "2024-12-31",
+        "val": 500000000,
+        "accn": "0000000001-25-000010",
+        "fy": 2024,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2025-02-14"
+       },
+       {
+        "end": "2025-12-31",
+        "val": 600000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       }
+      ]
+     }
+    },
+    "TemporaryEquityCarryingAmountAttributableToParent": {
+     "units": {
+      "USD": [
+       {
+        "end": "2024-12-31",
+        "val": 50000000,
+        "accn": "0000000001-25-000010",
+        "fy": 2024,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2025-02-14"
+       },
+       {
+        "end": "2025-12-31",
+        "val": 50000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       }
+      ]
+     }
+    },
+    "CostOfRevenue": {
+     "units": {
+      "USD": [
+       {
+        "start": "2024-01-01",
+        "end": "2024-12-31",
+        "val": 300000000,
+        "accn": "0000000001-25-000010",
+        "fy": 2024,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2025-02-14"
+       },
+       {
+        "start": "2025-01-01",
+        "end": "2025-12-31",
+        "val": 400000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       }
+      ]
+     }
+    },
+    "CashAndCashEquivalentsAtCarryingValue": {
+     "units": {
+      "USD": [
+       {
+        "end": "2024-12-31",
+        "val": 80000000,
+        "accn": "0000000001-25-000010",
+        "fy": 2024,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2025-02-14"
+       },
+       {
+        "end": "2025-12-31",
+        "val": 90000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       },
+       {
+        "end": "2025-12-31",
+        "val": 92000000,
+        "accn": "0000000001-26-000020",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K/A",
+        "filed": "2026-04-01"
+       }
+      ]
+     }
+    },
+    "FairValueAdjustmentOfWarrants": {
+     "units": {
+      "USD": [
+       {
+        "start": "2025-01-01",
+        "end": "2025-12-31",
+        "val": 20000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       }
+      ]
+     }
+    },
+    "OperatingIncomeLoss": {
+     "units": {
+      "USD": [
+       {
+        "start": "2024-01-01",
+        "end": "2024-12-31",
+        "val": 100000000,
+        "accn": "0000000001-25-000010",
+        "fy": 2024,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2025-02-14"
+       },
+       {
+        "start": "2025-01-01",
+        "end": "2025-12-31",
+        "val": 120000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       }
+      ]
+     }
+    },
+    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+     "units": {
+      "shares": [
+       {
+        "start": "2023-01-01",
+        "end": "2023-12-31",
+        "val": 95000000,
+        "accn": "0000000001-24-000010",
+        "fy": 2023,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2024-02-14"
+       },
+       {
+        "start": "2024-01-01",
+        "end": "2024-12-31",
+        "val": 97000000,
+        "accn": "0000000001-25-000010",
+        "fy": 2024,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2025-02-14"
+       },
+       {
+        "start": "2025-01-01",
+        "end": "2025-12-31",
+        "val": 99000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ "vendor": {
+  "shares_outstanding": 35000000,
+  "shares_date": "2026-11-27",
+  "float_shares": 40000000,
+  "annual": [
+   {
+    "period_ending": "2023-12-31",
+    "weighted_average_diluted_shares_outstanding": 99000000
+   },
+   {
+    "period_ending": "2024-12-31",
+    "total_common_equity": 500000000,
+    "cash_and_cash_equivalents": 80000000,
+    "cost_of_revenue": 300000000,
+    "operating_income": 100000000,
+    "weighted_average_diluted_shares_outstanding": 99000000
+   },
+   {
+    "period_ending": "2025-12-31",
+    "total_common_equity": 650000000,
+    "cash_and_cash_equivalents": 92000000,
+    "cost_of_revenue": 380000000,
+    "operating_income": 140000000,
+    "weighted_average_diluted_shares_outstanding": 99000000
+   }
+  ],
+  "estimate_fiscal_years": [
+   2024,
+   2025
+  ]
+ }
+}
