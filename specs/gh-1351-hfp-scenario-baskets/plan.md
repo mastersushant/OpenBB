@@ -137,3 +137,20 @@ eff-N 3.846154, top1 0.40, kill_shot 0.08; Δ HHI −0.085, Δ top1 −0.10, Δ 
   `succeeded`, 3 stages, 2 artifacts (table + job record) sha-matched, `provider_calls == {}`, egress refused 0.
 - Group with no portfolio holding (e.g. a scenario that sells all energy) has no portfolio return: blocked as
   `fixture_gap` `scenario_group:<g>` / `baseline_group:<g>` rather than assuming r_p = r_b.
+
+## Reverse verification (Testing Rules 7/11, 2026-11-28)
+
+Each mutation applied to production code, the named test run, the file restored; all ten failed as required.
+
+| Mutation | Guarding test | Result |
+|---|---|---|
+| Baseline what-if runs with the scenario trades | `test_comparisons_equal_hand_derived_fixture` | fails |
+| `mismatched_as_of` not emitted | `test_gap_or_mismatch_…[mismatched_as_of]` | fails |
+| Provider approval check removed | `…[yfinance_provider]` | fails |
+| `nautilus` treated as qualified | `…[simulation_on_nautilus]` | fails |
+| Group return as unweighted mean | `test_comparisons_equal_hand_derived_fixture` | fails |
+| Missing benchmark not blocked | `…[missing_benchmark]` | fails |
+| No WARNING on blocked run | `test_all_sections_blocked_is_blocked_and_loud` | fails |
+| `upstream_blocked` not emitted | `…[missing_price]` | fails |
+| Runner drops the `comparisons` table branch | `test_comparison_table_shows_blocked_sections_without_values` | fails |
+| Runner synthetic inputs drift (tech benchmark 0.40 → 0.45) | `test_runner_inputs_equal_the_fixture_inputs` | fails |
