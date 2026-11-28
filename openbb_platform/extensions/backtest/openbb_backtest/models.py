@@ -222,6 +222,24 @@ class PerformanceMetrics(Data):
     alpha: float | None = Field(default=None, description="Annualized alpha.")
 
 
+class BackendSelection(Data):
+    """The backend chosen for one consumer capability, and why (#1358).
+
+    Recorded on every routed result so a reader can tell which backend
+    produced it, which consumer and capability asked, and which reviewed
+    cutover policy (by sha256) made the decision.
+    """
+
+    backend: BackendName = Field(description="Backend that ran.")
+    source: BackendSource = Field(description="param, config or policy default.")
+    consumer: str = Field(description="Consumer id, e.g. backtest.run.")
+    capability: str = Field(description="Capability, e.g. run or validate.")
+    policy_sha256: str = Field(description="sha256 of the cutover policy applied.")
+    rollback: bool = Field(
+        default=False, description="Whether the capability is rolled back to legacy."
+    )
+
+
 class RunProvenance(Data):
     """How a result was produced: backend, its source and, for nautilus, bindings.
 
@@ -267,6 +285,9 @@ class RunProvenance(Data):
         default=None, description="Exact minus booked cash, when recorded."
     )
     warnings: list[str] = Field(default_factory=list, description="Run warnings.")
+    selection: BackendSelection | None = Field(
+        default=None, description="Consumer/capability backend selection (#1358)."
+    )
 
 
 class BacktestResult(Data):
@@ -355,6 +376,9 @@ class SweepResult(Data):
     experiment: ExperimentSummary | None = Field(
         default=None, description="Trial accounting (nautilus backend only)."
     )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
 
 class ReconciliationReport(Data):
@@ -375,6 +399,9 @@ class ReconciliationReport(Data):
     )
     modeled_differences: list[str] = Field(
         default_factory=list, description="Documented modelling differences."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
     )
 
 
@@ -488,6 +515,9 @@ class ValidationReport(Data):
     experiment: ExperimentSummary | None = Field(
         default=None, description="Trial accounting (nautilus backend only)."
     )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
     @field_validator("pbo")
     @classmethod
@@ -553,6 +583,9 @@ class TearSheet(Data):
     )
     benchmark_relative: BenchmarkStats | None = Field(
         default=None, description="Benchmark-relative stats, if a benchmark was given."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
     )
 
 

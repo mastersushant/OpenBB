@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "description": "Reviewed backend cutover policy (#1358). Operator-controlled: change only by a reviewed commit, which must also update the sha256 pin in tests/unit/test_cutover.py. A rollback sets rollback=true (legacy default, nautilus refused).",
+  "entries": [
+    {
+      "consumer": "backtest.run",
+      "capability": "run",
+      "nautilus": "opt_in",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Nautilus opt-in; not qualified until #1355 T01-L and #1356 T03-L pass on the native runtime."
+    },
+    {
+      "consumer": "backtest.sweep",
+      "capability": "sweep",
+      "nautilus": "opt_in",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Nautilus opt-in; not qualified until #1357 T03-L."
+    },
+    {
+      "consumer": "backtest.validate",
+      "capability": "validate",
+      "nautilus": "opt_in",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Nautilus opt-in; not qualified until #1357 T03-L."
+    },
+    {
+      "consumer": "backtest.tearsheet",
+      "capability": "tearsheet",
+      "nautilus": "opt_in",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Nautilus opt-in; not qualified until #1355 T01-L and #1356 T03-L pass on the native runtime."
+    },
+    {
+      "consumer": "backtest.reconcile",
+      "capability": "reconcile",
+      "nautilus": "opt_in",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Diagnostic only; agreement is never a gate."
+    },
+    {
+      "consumer": "story.backtest",
+      "capability": "run",
+      "nautilus": "opt_in",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Nautilus opt-in; not qualified until #1355 T01-L and #1356 T03-L pass on the native runtime."
+    },
+    {
+      "consumer": "techtrade.validate_plan",
+      "capability": "validate",
+      "nautilus": "unavailable",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "techtrade_confluence is not a reviewed strategy (#1356 D7)."
+    },
+    {
+      "consumer": "techtrade.tune",
+      "capability": "validate",
+      "nautilus": "unavailable",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "techtrade_confluence is not a reviewed strategy (#1356 D7)."
+    },
+    {
+      "consumer": "story.paper.techtrade",
+      "capability": "paper_fill",
+      "nautilus": "unavailable",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Paper books stay legacy; a Nautilus paper capability needs separate approved scope."
+    },
+    {
+      "consumer": "story.paper.portfolio",
+      "capability": "paper_fill",
+      "nautilus": "unavailable",
+      "default": "legacy",
+      "qualified": false,
+      "evidence": [],
+      "rollback": false,
+      "note": "Paper books stay legacy; a Nautilus paper capability needs separate approved scope."
+    }
+  ]
+}

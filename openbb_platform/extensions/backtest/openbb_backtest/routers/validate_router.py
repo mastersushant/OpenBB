@@ -47,6 +47,7 @@ from openbb_backtest.interfaces import (
     Strategy,
 )  # noqa: F401, E402
 from openbb_backtest.models import (
+    BackendSelection,
     BacktestConfig,
     FoldResult,
     PerformanceMetrics,
@@ -55,9 +56,9 @@ from openbb_backtest.models import (
 )
 from openbb_backtest.router_helpers import (
     build_feed,
-    resolve_backend,
     resolve_engine,
     resolve_provider,
+    select_backend,
 )
 
 logger = logging.getLogger(__name__)
@@ -359,6 +360,7 @@ def _tearsheet_nautilus(
     rolling_window: int,
     export: bool,
     strategy_params: dict[str, Any] | None,
+    selection: BackendSelection,
 ) -> TearSheet:
     """Tear sheet from one nautilus run via the shared ``execute_run`` path."""
     # pylint: disable=import-outside-toplevel
@@ -370,6 +372,7 @@ def _tearsheet_nautilus(
         engine=engine,
         strategy_params=strategy_params,
         nautilus=_nautilus_options(),
+        selection=selection,
     )
     returns = to_returns(result.equity_curve)
     sheet = build_tearsheet(
@@ -459,11 +462,13 @@ async def validate(  # pylint: disable=too-many-arguments,too-many-positional-ar
     from openbb_backtest.validation import build_validation_report
 
     _check_method(method)
-    if resolve_backend(None, config)[0] == "nautilus":
+    selection = select_backend(None, config, "validate")
+    if selection.backend == "nautilus":
+        nautilus_report = _validate_nautilus(
+            config, method, thresholds, strategy_params, param_grid, external_trials
+        )
         return OBBject(
-            results=_validate_nautilus(
-                config, method, thresholds, strategy_params, param_grid, external_trials
-            )
+            results=nautilus_report.model_copy(update={"backend_selection": selection})
         )
     if param_grid is not None or external_trials:
         raise ValueError(
@@ -495,7 +500,7 @@ async def validate(  # pylint: disable=too-many-arguments,too-many-positional-ar
         min_backtest_length_years=outcome.min_backtest_length_years,
         thresholds=thresholds,
     )
-    return OBBject(results=report)
+    return OBBject(results=report.model_copy(update={"backend_selection": selection}))
 
 
 @router.command(
@@ -562,11 +567,13 @@ async def tearsheet(
     """
     from openbb_backtest.analytics import build_tearsheet, to_returns
 
-    if resolve_backend(None, config)[0] == "nautilus":
+    selection = select_backend(None, config, "tearsheet")
+    if selection.backend == "nautilus":
+        nautilus_sheet = _tearsheet_nautilus(
+            config, engine, rolling_window, export, strategy_params, selection
+        )
         return OBBject(
-            results=_tearsheet_nautilus(
-                config, engine, rolling_window, export, strategy_params
-            )
+            results=nautilus_sheet.model_copy(update={"backend_selection": selection})
         )
     provider_name = resolve_provider(provider)
     strategy: Strategy = _strategy_factory(config.strategy)(**(strategy_params or {}))
@@ -594,4 +601,4 @@ async def tearsheet(
     if export:
         html_path = _export_html(returns, title=f"{config.strategy} Tear Sheet")
         sheet = sheet.model_copy(update={"html_path": html_path})
-    return OBBject(results=sheet)
+    return OBBject(results=sheet.model_copy(update={"backend_selection": selection}))
