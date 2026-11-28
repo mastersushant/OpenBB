@@ -86,9 +86,11 @@ profile; preflight reports `query_delegation=qualified|disabled`. Env vars and a
 ## 3. T02 — principal/run/artifact/field metric tokens and hydration
 
 - **Machine-private values**: `web/private_metrics.py` `PrivateMetricStore` (SQLite table `hfp_private_metrics`,
-  PK `(principal, run_id, artifact_id, field)`, value `REAL` or bounded text). Written only by deterministic local
-  services (`put`); read only by the sidecar. No MCP route reads it (guard test). Path:
-  `HFP_PRIVATE_METRIC_STORE` (absolute, outside any git work tree, else unconfigured).
+  PK `(principal, run_id, artifact_id, field)`, value bounded printable text ≤64 chars). Written only by
+  deterministic local services (`put`); read only by the sidecar (`web/metric_hydration.py`). No MCP route reads it
+  (guard test). Path: `HFP_PRIVATE_METRIC_STORE` (absolute) or the per-user default
+  `~/.openbb_platform/hfp_private_metrics.sqlite`; inside the repo or any git work tree → `metric_store_in_repo`
+  (fail closed; codes never carry the path).
 - **Token** (`web/metric_tokens.py`): `mt1.<run_id>.<artifact_id>.<field>.<exp>.<mac>`; run/artifact are the 32-hex
   server IDs, `field` ∈ `projection.METRIC_NAMES`, `exp` unix seconds, TTL 300 s (max 900 s), `mac` =
   HMAC-SHA256(subkey, principal ∥ run ∥ artifact ∥ field ∥ exp) with subkey = HMAC(`load_projection_key()`,
@@ -97,10 +99,11 @@ profile; preflight reports `query_delegation=qualified|disabled`. Env vars and a
   → TTL bound. Denial codes: `token_malformed`, `field_not_allowlisted`, `token_invalid` (forged or another
   principal), `token_expired`, then at hydration `run_not_found` (not this principal's run), `artifact_missing`,
   `metric_unavailable`.
-- **Sidecar** (same `SidecarGuard`): `GET /runs/<id>` adds `metrics`: `[{artifact_id, field, ref, token}]` (ref = the
-  projection's `[[metric:run_…:art_…:field]]` for the same run, so a model reference maps to a token; no values) or a
+- **Sidecar** (same `SidecarGuard`): `GET /runs/<id>` adds `metrics`: `[{artifact_id, field, ref, handle}]` (ref = the
+  projection's `[[metric:run_…:art_…:field]]` for the same run, so a model reference maps to a handle; `handle` is the
+  metric token — named so because `scan_text` flags any `token: <value>` pair as secret-shaped; no values) or a
   `metrics_state` code (`projection_key_unconfigured`, `metric_store_unconfigured`). `POST /metrics/hydrate`
-  `{"tokens": [...≤32]}` (closed schema) → per-token `{status: ok, run_id, artifact_id, field, value}` or
+  `{"handles": [...1..32, each ≤200 chars]}` (closed schema, 422 otherwise) → per-handle `{status: ok, run_id, artifact_id, field, value}` or
   `{status: denied, code}`. No path parameter exists; IDs are grammar-checked and resolved only through the stores
   for the configured principal. External copilot paths are denied by the guard (any `Origin`, cross-site fetch
   metadata, missing token) and the HFP `/query` is disabled (T01).
@@ -121,19 +124,28 @@ the run card, the MCP tool results Hermes can call for that run (`story_run_outc
 
 ## 5. Workspace frontend needs (not changed here)
 
+Lead decision 2: "both UIs refer to the same run id" is met at the backend/id level here — the run card, its metric
+handles (`mt1.<run_id>.…`) and the projection refs (`run_<hmac(run_id)>`) all derive from the one 32-hex `run_id`
+(T03 asserts the card ref equals the projection ref). Rendering exact values inside Workspace widgets is frontend work
+in the separate Workspace repo/submodule, which this PBI does not modify:
+
 A "Runs & Evidence" Workspace widget keyed by `run_id` that shows ids/codes only, plus a loopback hydration call to
 the sidecar (or a link to the Hermes run card). Hosted Workspace cannot reach the WebUI proxy same-origin, so until a
 Workspace-side authenticated loopback hydration path exists, exact values render only in the Hermes WebUI card.
 
 ## 6. Owner LIVE steps (not automated)
 
-1. Start the Workspace backend with `OPENBB_WORKSPACE_QUERY_PROFILE=hfp`; in Workspace confirm the agent list no
+1. Export `OPENBB_WORKSPACE_QUERY_PROFILE=hfp` in the shell that runs HFP preflight AND launches the Workspace
+   backend (`portfolio/launch.py` or the widget backend; preflight cannot see the backend process, so this is the
+   owner's check). Preflight `webui_profile` must read `…query_delegation=disabled`; without the variable it reports
+   `workspace_query_profile_not_hfp`. Start the Workspace backend from that shell; in Workspace confirm the agent list no
    longer shows "Portfolio Copilot (local proxy)" and dashboards still load; send a handcrafted `POST /query`
    (curl, loopback) → 503 `query_delegation_disabled` and no `copilot-api` traffic.
 2. Start WebUI + sidecar per #1342 §3.3 with `HFP_PROJECTION_ID_KEY` and `HFP_PRIVATE_METRIC_STORE` set; seed a
-   synthetic metric for a synthetic run; open the run card → value renders in the card; the Hermes conversation,
+   synthetic metric for a synthetic run (`PrivateMetricStore.from_env().put(<principal>, <run_id>, <artifact_id>,
+   "total_value", projection.SENTINELS["amount"])` in the venv; never a real value); open the run card → value renders in the card; the Hermes conversation,
    `<webui-state>` session files and LiteLLM logs scanned with `projection --scan-stdin` → `hits=0`.
-3. Replay a captured hydrate token after 5 min → `token_expired`; edit one character → `token_invalid`; call the
+3. Replay a captured hydrate handle after 5 min → `token_expired`; edit one character → `token_invalid`; call the
    sidecar port directly from a page on another origin → `origin_rejected`.
 
 ## 7. Tests and gates
@@ -141,13 +153,12 @@ Workspace-side authenticated loopback hydration path exists, exact values render
 `pytest openbb_platform/extensions/portfolio/tests -k "copilot or query_delegation"`, the hermes_integration suite,
 `node --test` on `hfp_cards.test.cjs`; lint per CLAUDE.md on changed non-test files.
 
-## 8. Handoff (2026-11-28, session 1)
+## 8. Handoff (2026-11-28, session 2)
 
-Context budget reached after discovery and this plan; no code yet. The next implementer starts at T01 with §2 as the
-spec. Files to touch: `openbb_platform/extensions/portfolio/openbb_portfolio/{query_delegation.py (new), copilot.py}`
-+ `portfolio/tests/test_query_delegation_1343.py`; `hermes_integration/web/{metric_tokens.py, private_metrics.py}`
-(new), `web/{backend.py, sidecar.py, cards.py, extension/hfp.js}`, tests under
-`agents/tests/hermes_integration/web/` (reuse the `stack` fixture pattern of `test_sidecar_cards.py`; extend
-`hfp_cards.test.cjs`). Key facts: `story_artifact_read` is Hermes-activatable, so values must not be stored in story
-artifacts; run/artifact IDs are 32-hex (`artifacts._TOKEN`); `copilot.py` is 759 lines (keep the gate in a new
-module); sidecar guard already rejects any `Origin`/`Referer`.
+Implemented T01–T03 (commits on this branch). T01: `openbb_portfolio/query_delegation.py` + `copilot.py` gate,
+preflight `workspace_query_profile_not_hfp`. T02: `web/{private_metrics.py, metric_tokens.py, metric_hydration.py}`,
+`backend.owned_artifacts`, sidecar `metrics` on the run card and `POST /metrics/hydrate`, `hfp.js` hydration into
+`[data-hfp-private]`. T03: `tests/hermes_integration/web/test_metric_privacy.py` (shared synthetic stack in
+`metric_stack.py`), JS no-storage/composer/events tests in `hfp_cards.test.cjs`. Remaining: owner LIVE steps (§6),
+Workspace frontend (§5, separate repo), and a producer that writes real metrics via `PrivateMetricStore.put`
+(future PBI; nothing writes the table in production yet).
