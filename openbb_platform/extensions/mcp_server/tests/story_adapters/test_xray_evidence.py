@@ -135,9 +135,9 @@ def test_effective_positions_and_nport_period_match_fixture(client, seams):
     ranked = [[p["key"], pytest.approx(p["weight"])] for p in body["positions"]]
     assert ranked == EXPECTED["effective"]["positions"]
     assert body["non_nport"] == EXPECTED["effective"]["non_nport"]
-    assert sorted(o["symbol"] for o in body["opaque"]) == EXPECTED["effective"][
-        "opaque"
-    ]
+    assert (
+        sorted(o["symbol"] for o in body["opaque"]) == EXPECTED["effective"]["opaque"]
+    )
     assert [[f["symbol"], f["period_ending"]] for f in body["nport_as_of"]] == (
         EXPECTED["effective"]["nport_as_of"]
     )
@@ -210,6 +210,37 @@ def test_risk_with_nothing_covered_warns(client, caplog):
     assert body["value_at_risk"] is None
     assert all(r["share"] is None for r in body["contributions"])
     assert [r for r in caplog.records if "no attributable risk" in r.getMessage()]
+
+
+def test_flat_covered_series_read_missing_returns_not_complete(client, caplog):
+    """Constant covered series: no VaR, a section limitation, never complete."""
+    effective = {
+        "positions": [{"key": "SYN-A", "weight": 0.6}, {"key": "SYN-B", "weight": 0.4}],
+        "non_nport": [],
+        "opaque": [],
+    }
+    flat = [
+        {"symbol": s, "as_of": AS_OF, "values": [0.01] * 5} for s in ("SYN-A", "SYN-B")
+    ]
+    weights = [{"symbol": "SYN-A", "weight": 0.6}, {"symbol": "SYN-B", "weight": 0.4}]
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        risk = _post(
+            client,
+            "risk_contribution",
+            {"as_of": AS_OF, "weights": weights, "returns": flat},
+        )
+    assert risk["value_at_risk"] is None
+    assert all(r["share"] is None for r in risk["contributions"])
+    assert [r for r in caplog.records if "no attributable risk" in r.getMessage()]
+    catalysts = {
+        "as_of": AS_OF,
+        "coverage": 1.0,
+        "feeds": [{"kind": "earnings", "status": "read"}],
+    }
+    body = _evidence(client, effective, {"hhi": 0.52}, risk, catalysts).json()
+    assert body["status"] == "partial"
+    got = {(x["code"], x["section"]) for x in body["limitations"]}
+    assert got == {("missing_returns", "risk_attribution")}
 
 
 def test_catalysts_match_fixture_and_absent_feed_is_not_an_empty_feed(client, seams):

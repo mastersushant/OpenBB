@@ -373,6 +373,12 @@ def risk_contribution(request: RiskContributionRequest) -> RiskContributionRespo
                     part = float(by_symbol[row["symbol"]])
                     row["component_var"] = part
                     row["share"] = part / value_at_risk
+        else:
+            # Flat covered series: nothing attributable, so say so loudly.
+            flat = {p.symbol for p, _ in covered}
+            for row in rows:
+                if row["symbol"] in flat:
+                    row["excluded"] = "missing_returns"
     if not covered or not volatility:
         logger.warning(
             "risk_contribution: no attributable risk from a %d-holding basket "
