@@ -195,7 +195,8 @@ def test_no_sidecar_route_starts_a_workflow_or_approves_paper(stack):
         for method in getattr(route, "methods", ())
     }
     posts = {path for method, path in routes if method == "POST"}
-    assert posts == {"/plans/{plan_id}/approve"}
+    # #1343 adds only the read-only private value hydration POST.
+    assert posts == {"/plans/{plan_id}/approve", "/metrics/hydrate"}
     plan = _preview(stack)
     for path in (f"/plans/{plan['plan_id']}/start", "/paper/approve"):
         assert stack["side"].post(path, json={}).status_code in (404, 405)

@@ -337,6 +337,11 @@ _WEBUI_INSTALL_ENV = (
     "HERMES_WEBUI_PLUGINS_DIR",
 )
 _IN_PROCESS_ADAPTER = "legacy-direct"
+# Workspace backend query profile (#1343): an HFP deployment must run the
+# Workspace backend with its external-copilot ``/query`` disabled. Preflight
+# sees only its own env, so the owner launches the backend from the same env.
+_WORKSPACE_QUERY_PROFILE_ENV = "OPENBB_WORKSPACE_QUERY_PROFILE"
+_WORKSPACE_QUERY_PROFILE_HFP = "hfp"
 
 
 def _webui_env_problems(env: Mapping[str, str]) -> list[tuple[FailedLayer, str]]:
@@ -368,6 +373,9 @@ def _webui_env_problems(env: Mapping[str, str]) -> list[tuple[FailedLayer, str]]
         problems.append((FailedLayer.CONFIG, "state_dir_unset"))
     if env.get("HERMES_WEBUI_EXTENSION_MANIFEST", "").strip() != web_bundle.MANIFEST:
         problems.append((FailedLayer.CONFIG, "extension_manifest_not_manifest_json"))
+    workspace_profile = env.get(_WORKSPACE_QUERY_PROFILE_ENV, "").strip().casefold()
+    if workspace_profile != _WORKSPACE_QUERY_PROFILE_HFP:
+        problems.append((FailedLayer.CONFIG, "workspace_query_profile_not_hfp"))
     return problems
 
 
@@ -414,7 +422,10 @@ def _check_webui_profile(pin: WebProfilePin, env: Mapping[str, str]) -> Componen
         name="webui_profile",
         level=HealthLevel.ADMITTED,
         presence=presence,
-        detail="webui_profile_admitted: in_process,loopback,bundle_pinned",
+        detail=(
+            "webui_profile_admitted: in_process,loopback,bundle_pinned,"
+            "query_profile_env=hfp"
+        ),
     )
 
 

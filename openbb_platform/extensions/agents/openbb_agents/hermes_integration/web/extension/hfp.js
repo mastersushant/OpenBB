@@ -46,6 +46,9 @@
     "paper_approval_terminal_only", "consent_required", "sidecar_unreachable",
     "token_unprovisioned", "token_mismatch", "origin_mismatch", "request_failed",
     "worker_unavailable", "sidecar_timeout",
+    // Whole-request hydrate failures (HTTP 503 from POST /metrics/hydrate).
+    "metric_store_unconfigured", "metric_store_unavailable",
+    "projection_key_unconfigured", "projection_key_in_repo",
   ];
   var BY_STATUS = { 403: "consent_required", 502: "sidecar_unreachable", 503: "token_unprovisioned" };
   var POLL_MIN_MS = 2000;
@@ -53,6 +56,14 @@
   // Codes after which polling stops: the run does not exist for this session.
   var FINAL = { run_unavailable: 1 };
   var LAST_RUN = "last_run_id";
+  // Private metric hydration (#1343): handles are short-lived metric tokens.
+  var HANDLE = /^mt1\.[0-9a-f]{32}\.[0-9a-f]{32}\.[a-z]+(?:_[a-z]+)*\.[0-9]{1,12}\.[0-9a-f]{64}$/;
+  var MAX_HANDLES = 32;
+  var METRIC_CODES = [
+    "token_malformed", "field_not_allowlisted", "token_invalid", "token_expired",
+    "run_not_found", "artifact_missing", "metric_unavailable", "metric_store_unconfigured",
+    "metric_store_unavailable", "projection_key_unconfigured", "projection_key_in_repo",
+  ];
 
   function proxyPath(path) {
     if (typeof path !== "string" || path.charAt(0) !== "/" || path.indexOf("//") !== -1) {
@@ -98,6 +109,14 @@
         return call("GET", "/runs/" + runId);
       },
       getWorkflows: function () { return call("GET", "/workflows"); },
+      // Exact private values for this card's handles; nothing is cached or stored.
+      hydrate: function (handles) {
+        var list = (handles || []).filter(function (h) { return typeof h === "string" && HANDLE.test(h); });
+        if (!list.length || list.length > MAX_HANDLES) {
+          return Promise.resolve({ ok: false, code: "token_malformed" });
+        }
+        return call("POST", "/metrics/hydrate", { handles: list });
+      },
       // One request per plan while it is in flight: a double click sends once.
       // A settled request is forgotten, so a later Approve sends again.
       approve: function (card) {
@@ -214,7 +233,70 @@
     target.appendChild(box);
   }
 
-  function renderRun(doc, target, card) {
+  function metricCode(code) {
+    return METRIC_CODES.indexOf(code) !== -1 ? code : "request_failed";
+  }
+
+  // Private values go only into this card's `[data-hfp-private]` cells, as text.
+  // They never reach storage, the composer, message text, events or the console.
+  function showCell(cell, shown) {
+    cell.node.textContent = shown.text;
+    cell.node.setAttribute("data-hfp-state", shown.state);
+  }
+
+  // One hydrate request per handle set. `state` outlives re-renders of the same card
+  // (a poll tick rebuilds its cells): an unchanged set reuses the shown values.
+  function hydrateMetrics(client, cells, state) {
+    if (!cells.length) { state.key = ""; state.shown = null; state.cells = []; return Promise.resolve(); }
+    var key = cells.map(function (c) { return c.handle; }).join(",");
+    state.cells = cells;
+    if (state.key === key) {
+      if (state.shown) { cells.forEach(function (c, i) { showCell(c, state.shown[i]); }); }
+      return Promise.resolve();
+    }
+    state.key = key;
+    state.shown = null;
+    if (!client || !client.hydrate) { return Promise.resolve(); }
+    return client.hydrate(cells.map(function (c) { return c.handle; })).then(function (res) {
+      if (state.key !== key) { return; }
+      var results = res.ok && res.data && Array.isArray(res.data.results) ? res.data.results : null;
+      state.shown = cells.map(function (c, i) {
+        var r = results ? results[i] : null;
+        if (r && r.status === "ok" && r.field === c.field) {
+          return { text: String(r.value), state: "ok" };
+        }
+        return { text: metricCode(r ? r.code : res.code), state: "denied" };
+      });
+      // The cells may have been rebuilt while the request was in flight.
+      state.cells.forEach(function (c, i) { showCell(c, state.shown[i]); });
+    });
+  }
+
+  function renderMetrics(doc, box, card) {
+    var cells = [];
+    if (card.metrics_state) { box.appendChild(row(doc, "metrics", metricCode(card.metrics_state))); }
+    (card.metrics || []).slice(0, MAX_HANDLES).forEach(function (m) {
+      if (!m || !HANDLE.test(m.handle)) { return; }
+      var r = el(doc, "div", "hfp-row hfp-metric");
+      r.appendChild(el(doc, "span", "hfp-label", "metric " + m.field));
+      var cell = el(doc, "code", "hfp-value", "-");
+      cell.setAttribute("data-hfp-private", "");
+      cell.setAttribute("data-hfp-ref", String(m.ref || ""));
+      r.appendChild(cell);
+      box.appendChild(r);
+      cells.push({ node: cell, handle: m.handle, field: m.field });
+    });
+    return cells;
+  }
+
+  var METRIC_STATE = typeof WeakMap === "function" ? new WeakMap() : null;
+  function metricState(target) {
+    var st = METRIC_STATE ? METRIC_STATE.get(target) : null;
+    if (!st) { st = { key: "", shown: null, cells: [] }; if (METRIC_STATE) { METRIC_STATE.set(target, st); } }
+    return st;
+  }
+
+  function renderRun(doc, target, card, client) {
     target.textContent = "";
     var box = el(doc, "div", "hfp-card hfp-run");
     box.setAttribute("data-hfp-run", card.run_id);
@@ -228,8 +310,10 @@
     (card.artifacts || []).forEach(function (a) {
       box.appendChild(row(doc, "artifact " + a.artifact_id, a.kind + " " + String(a.sha256).slice(0, 12)));
     });
+    var cells = renderMetrics(doc, box, card);
     box.appendChild(el(doc, "div", "hfp-note", "paper_approval_terminal_only"));
     target.appendChild(box);
+    return hydrateMetrics(client, cells, metricState(target));
   }
 
   // A second marker of a card already on the page: a pointer, no request.
@@ -258,7 +342,7 @@
       if (o.onTerminal) { o.onTerminal(res); }
     };
     return pollRun(client, runId, function (res) {
-      if (res.ok) { renderRun(doc, target, res.data); } else { renderError(doc, target, res.code); }
+      if (res.ok) { renderRun(doc, target, res.data, client); } else { renderError(doc, target, res.code); }
     }, poll);
   }
 
@@ -452,6 +536,8 @@
     findMarkers: findMarkers,
     mountPlan: mountPlan,
     mountRun: mountRun,
+    renderRun: renderRun,
+    METRIC_CODES: METRIC_CODES,
     renderWorkflows: renderWorkflows,
     autoMount: autoMount,
   };
