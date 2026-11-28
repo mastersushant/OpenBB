@@ -179,10 +179,12 @@ def test_webui_profile_requires_workspace_query_profile_hfp(web_env, value):
     assert comp.detail.count(",") == 0, "only the workspace problem is reported"
 
 
-def test_webui_profile_admitted_reports_query_delegation_disabled(web_env):
+def test_webui_profile_admitted_reports_only_what_it_verified(web_env):
+    """Preflight sees its own env, not the Workspace backend's: it must not claim more."""
     profile_path, env, _ = web_env
     comp = _component(profile_path, env, "webui_profile")
-    assert "query_delegation=disabled" in comp.detail
+    assert "query_profile_env=hfp" in comp.detail
+    assert "disabled" not in comp.detail
 
 
 def test_webui_profile_requires_extension_dir_outside_git_and_pinned(web_env, tmp_path):

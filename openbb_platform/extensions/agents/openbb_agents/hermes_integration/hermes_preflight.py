@@ -424,7 +424,7 @@ def _check_webui_profile(pin: WebProfilePin, env: Mapping[str, str]) -> Componen
         presence=presence,
         detail=(
             "webui_profile_admitted: in_process,loopback,bundle_pinned,"
-            "query_delegation=disabled"
+            "query_profile_env=hfp"
         ),
     )
 
