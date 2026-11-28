@@ -114,3 +114,13 @@ router cases in the same file (spy: legacy never called on a fail-closed nautilu
 ## 5. Open questions for the lead
 - Q1: wiring the paper adapters to record `sim_backend` once a Nautilus paper capability exists (needs separate scope).
 - Q2: who may edit `cutover_policy.json` (CODEOWNERS-style rule) — today the sha pin + review is the control.
+
+## 6. Implementation evidence (this dispatch)
+- Tests: `backtest/tests/unit/test_cutover.py` (31), `techtrade/tests/unit/test_cutover_consumers.py` (4),
+  `mcp_server/tests/story_adapters/test_jobs_cutover.py` (4); backtest unit + worker suites, techtrade unit, mcp_server
+  unit green except failures that also fail on `origin/portfolio` code (env: fmp_cached registrations, `openbb_agents` absent,
+  techtrade bear golden x4, mysql snapshot x2).
+- Reverse verification: 14 production mutations (rollback refusal, unavailable refusal, env override, evidence/qualified/paper
+  validators, consumer scope ignored, silent legacy fallback, selection not recorded, innermost scope, bridge/tune/story scopes
+  removed, nautilus selection dropped) each made its guarding tests fail; all restored.
+- The story duplicate-delivery test characterises the existing `SubmissionLedger` (#1341); it is not mutation-guarded here.
