@@ -32,7 +32,9 @@ from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import ConfigDict, Field
 
 from openbb_fmp_cached.models.search_endpoints import _SearchFetcherBase
-from openbb_fmp_cached.models.single_param_endpoints import _SymbolQueryParams
+from openbb_fmp_cached.models.single_param_endpoints import (
+    _SymbolLimitPeriodQueryParams,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +101,7 @@ _AS_REPORTED_ALIASES = {
 
 
 class FMPCachedIncomeStatementAsReportedFetcher(
-    Fetcher[_SymbolQueryParams, list[FMPCachedAsReportedData]],
+    Fetcher[_SymbolLimitPeriodQueryParams, list[FMPCachedAsReportedData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/income-statement-as-reported`` (#1146)."""
@@ -110,31 +112,31 @@ class FMPCachedIncomeStatementAsReportedFetcher(
     _query_field = "symbol"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SymbolLimitPeriodQueryParams:
         """Coerce raw params dict into typed symbol-query object."""
-        return _SymbolQueryParams(**params)
+        return _SymbolLimitPeriodQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolQueryParams,
+        query: _SymbolLimitPeriodQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedIncomeStatementAsReportedFetcher._fetch(
-            query.symbol, credentials
+        return await FMPCachedIncomeStatementAsReportedFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _SymbolQueryParams, data: list, **kwargs: Any
+        query: _SymbolLimitPeriodQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedAsReportedData]:
         """Map raw rows to typed as-reported data."""
         return FMPCachedIncomeStatementAsReportedFetcher._transform(data)
 
 
 class FMPCachedBalanceSheetAsReportedFetcher(
-    Fetcher[_SymbolQueryParams, list[FMPCachedAsReportedData]],
+    Fetcher[_SymbolLimitPeriodQueryParams, list[FMPCachedAsReportedData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/balance-sheet-statement-as-reported`` (#1147)."""
@@ -145,31 +147,31 @@ class FMPCachedBalanceSheetAsReportedFetcher(
     _query_field = "symbol"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SymbolLimitPeriodQueryParams:
         """Coerce raw params dict into typed symbol-query object."""
-        return _SymbolQueryParams(**params)
+        return _SymbolLimitPeriodQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolQueryParams,
+        query: _SymbolLimitPeriodQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedBalanceSheetAsReportedFetcher._fetch(
-            query.symbol, credentials
+        return await FMPCachedBalanceSheetAsReportedFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _SymbolQueryParams, data: list, **kwargs: Any
+        query: _SymbolLimitPeriodQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedAsReportedData]:
         """Map raw rows to typed as-reported data."""
         return FMPCachedBalanceSheetAsReportedFetcher._transform(data)
 
 
 class FMPCachedCashFlowAsReportedFetcher(
-    Fetcher[_SymbolQueryParams, list[FMPCachedAsReportedData]],
+    Fetcher[_SymbolLimitPeriodQueryParams, list[FMPCachedAsReportedData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/cash-flow-statement-as-reported`` (#1148)."""
@@ -180,31 +182,29 @@ class FMPCachedCashFlowAsReportedFetcher(
     _query_field = "symbol"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SymbolLimitPeriodQueryParams:
         """Coerce raw params dict into typed symbol-query object."""
-        return _SymbolQueryParams(**params)
+        return _SymbolLimitPeriodQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolQueryParams,
+        query: _SymbolLimitPeriodQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedCashFlowAsReportedFetcher._fetch(
-            query.symbol, credentials
-        )
+        return await FMPCachedCashFlowAsReportedFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SymbolQueryParams, data: list, **kwargs: Any
+        query: _SymbolLimitPeriodQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedAsReportedData]:
         """Map raw rows to typed as-reported data."""
         return FMPCachedCashFlowAsReportedFetcher._transform(data)
 
 
 class FMPCachedFinancialStatementFullAsReportedFetcher(
-    Fetcher[_SymbolQueryParams, list[FMPCachedAsReportedData]],
+    Fetcher[_SymbolLimitPeriodQueryParams, list[FMPCachedAsReportedData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/financial-statement-full-as-reported`` (#1149)."""
@@ -215,24 +215,24 @@ class FMPCachedFinancialStatementFullAsReportedFetcher(
     _query_field = "symbol"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SymbolLimitPeriodQueryParams:
         """Coerce raw params dict into typed symbol-query object."""
-        return _SymbolQueryParams(**params)
+        return _SymbolLimitPeriodQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolQueryParams,
+        query: _SymbolLimitPeriodQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedFinancialStatementFullAsReportedFetcher._fetch(
-            query.symbol, credentials
+        return await FMPCachedFinancialStatementFullAsReportedFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _SymbolQueryParams, data: list, **kwargs: Any
+        query: _SymbolLimitPeriodQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedAsReportedData]:
         """Map raw rows to typed as-reported data."""
         return FMPCachedFinancialStatementFullAsReportedFetcher._transform(data)
@@ -286,10 +286,13 @@ class FMPCachedFinancialReportsJsonFetcher(
         payload = resp.json()
         # FMP returns a single dict object for this endpoint, not a list.
         # Wrap it so downstream transform_data sees a list of 1 row.
-        if isinstance(payload, dict):
-            return [payload]
-        if isinstance(payload, list):
-            return payload
+        rows = [payload] if isinstance(payload, dict) else payload
+        if isinstance(rows, list):
+            sent = {k: v for k, v in params.items() if k != "apikey"}
+            await FMPCachedFinancialReportsJsonFetcher._store_answer(
+                sent, rows, resp.content
+            )
+            return rows
         raise RuntimeError(
             f"financial-reports-json: unexpected response shape: "
             f"{type(payload).__name__}"

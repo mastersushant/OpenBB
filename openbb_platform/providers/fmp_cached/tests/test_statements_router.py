@@ -41,19 +41,19 @@ MODELS = {
     "ProfileCik": ("profile_cik", ("cik",)),
     "IncomeStatementAsReported": (
         "income_statement_as_reported",
-        ("symbol",),
+        ("symbol", "limit", "period"),
     ),
     "BalanceSheetStatementAsReported": (
         "balance_sheet_statement_as_reported",
-        ("symbol",),
+        ("symbol", "limit", "period"),
     ),
     "CashFlowStatementAsReported": (
         "cash_flow_statement_as_reported",
-        ("symbol",),
+        ("symbol", "limit", "period"),
     ),
     "FinancialStatementFullAsReported": (
         "financial_statement_full_as_reported",
-        ("symbol",),
+        ("symbol", "limit", "period"),
     ),
     "FinancialReportsJson": (
         "financial_reports_json",
@@ -213,7 +213,8 @@ async def test_cached_entitlement_error_never_falls_back_to_fmp():
             FMPFinancialScoresFetcher,
             "aextract_data",
             new=AsyncMock(),
-        ) as fallback,pytest.raises(httpx.HTTPStatusError)
+        ) as fallback,
+        pytest.raises(httpx.HTTPStatusError),
     ):
         await fetcher.aextract_data(
             query,

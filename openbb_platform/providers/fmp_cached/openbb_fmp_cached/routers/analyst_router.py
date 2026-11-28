@@ -34,22 +34,27 @@ async def _dispatch(
     )
 
 
-async def _reject_unknown(request: Request) -> None:
-    unknown = set(request.query_params) - {"provider", "symbol"}
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Unknown query arguments: {', '.join(sorted(unknown))}",
-        )
+def _reject_unknown(arguments: frozenset[str]):
+    async def dependency(request: Request) -> None:
+        unknown = set(request.query_params) - {"provider"} - arguments
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown query arguments: {', '.join(sorted(unknown))}",
+            )
+
+    return dependency
 
 
-def _command(model: str, description: str):
+def _command(
+    model: str, description: str, arguments: frozenset[str] = frozenset({"symbol"})
+):
     def decorator(func):
         func.__doc__ = description
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown)],
+            dependencies=[Depends(_reject_unknown(arguments))],
             examples=[APIEx(parameters={"provider": "fmp_cached", "symbol": "AAPL"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -83,7 +88,11 @@ async def ratings_snapshot(
     return await _dispatch(**locals())
 
 
-@_command("RatingsHistorical", "Get historical ratings.")
+@_command(
+    "RatingsHistorical",
+    "Get historical ratings.",
+    frozenset({"symbol", "limit"}),
+)
 async def ratings_historical(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -113,7 +122,11 @@ async def grades(
     return await _dispatch(**locals())
 
 
-@_command("GradesHistorical", "Get historical analyst grade counts.")
+@_command(
+    "GradesHistorical",
+    "Get historical analyst grade counts.",
+    frozenset({"symbol", "limit"}),
+)
 async def grades_historical(
     cc: CommandContext,
     provider_choices: ProviderChoices,

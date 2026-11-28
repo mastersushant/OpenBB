@@ -48,6 +48,8 @@ from openbb_fmp_cached.models.available_directories import _resolve_api_key
 logger = logging.getLogger(__name__)
 
 _FMP_STABLE_BASE = "https://financialmodelingprep.com/stable"
+#: Window fields the ``fmp`` provider declares; they reach us as extras.
+_UNDECLARED_REST_NAMES = {"from_date": "from", "to_date": "to"}
 
 
 # ---------------------------------------------------------------------------
@@ -61,10 +63,51 @@ class _SearchQueryParams(QueryParams):
     query: str = Field(description="Free-form search query.")
 
 
+class _DateRangeQueryParams(QueryParams):
+    """Optional ``from``/``to`` window (ISO dates) of date-ranged endpoints.
+
+    Declare these only on models the ``fmp`` provider does not already give a
+    ``from_date``/``to_date`` window: when both providers declare the field the
+    merged REST parameter becomes ``from_date`` instead of ``from``, which would
+    break existing ``fmp`` callers. On the shared models the values arrive as
+    undeclared extras and ``_fetch_query`` still forwards them as ``from``/``to``.
+    """
+
+    from_date: str | None = Field(
+        default=None, alias="from", description="Range start YYYY-MM-DD."
+    )
+    to_date: str | None = Field(
+        default=None, alias="to", description="Range end YYYY-MM-DD."
+    )
+
+
+class _PageLimitQueryParams(QueryParams):
+    """Optional ``page`` (0-based) and ``limit`` of paged feeds."""
+
+    page: int | None = Field(default=None, ge=0, description="Page (0-based).")
+    limit: int | None = Field(
+        default=None, ge=1, description="Maximum number of rows per page."
+    )
+
+
+class _SearchLimitQueryParams(_SearchQueryParams):
+    """``query=`` search with the optional ``limit`` and ``exchange`` filters."""
+
+    limit: int | None = Field(
+        default=None, ge=1, description="Maximum number of results."
+    )
+    exchange: str | None = Field(
+        default=None, description="Restrict results to one exchange (e.g. 'NASDAQ')."
+    )
+
+
 class _SearchCikQueryParams(QueryParams):
     """CIK search takes ``cik=`` (not ``query=``) per FMP's spec."""
 
     cik: str = Field(description="SEC CIK (any zero-stripping tolerated).")
+    limit: int | None = Field(
+        default=None, ge=1, description="Maximum number of results."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +173,13 @@ class _SearchFetcherBase:
     - ``_path``: FMP endpoint path (e.g. 'search-symbol')
     - ``_data_cls``: the Data class to hydrate
     - ``_alias_map``: raw-JSON-field → model-field renames
-    - ``_query_field``: 'query' (default) or 'cik' for search-cik
+    - ``_query_field``: the FMP name of the primary parameter ('query' by
+      default, 'cik' for search-cik, ''/'unused' when the endpoint has none)
+
+    Every other field of the query model is an FMP parameter too (``limit``,
+    ``page``, ``from``/``to``, ``period``, filters) and is sent under its
+    alias when it is set. Each successful answer is stored raw, see
+    ``openbb_fmp_cached.utils.raw_response_store`` (#1306).
     """
 
     _path: str = ""
@@ -139,15 +188,22 @@ class _SearchFetcherBase:
     _query_field: str = "query"
 
     @classmethod
-    async def _fetch(cls, query: str, credentials: dict[str, str] | None) -> list[dict]:
+    async def _fetch(
+        cls, query: str, credentials: dict[str, str] | None, **extra: Any
+    ) -> list[dict]:
         import httpx
 
         from openbb_fmp_cached.utils.security import raise_for_status_redacted
 
         api_key = _resolve_api_key(credentials)
-        params = {cls._query_field: query, "apikey": api_key}
+        sent: dict[str, Any] = {}
+        if cls._query_field not in ("", "unused"):
+            sent[cls._query_field] = query
+        sent.update({k: v for k, v in extra.items() if v is not None})
         async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.get(f"{_FMP_STABLE_BASE}/{cls._path}", params=params)
+            resp = await client.get(
+                f"{_FMP_STABLE_BASE}/{cls._path}", params={**sent, "apikey": api_key}
+            )
         raise_for_status_redacted(resp)
         payload = resp.json()
         if not isinstance(payload, list):
@@ -155,7 +211,42 @@ class _SearchFetcherBase:
                 f"{cls._path}: unexpected response shape from FMP: "
                 f"{type(payload).__name__}"
             )
+        await cls._store_answer(sent, payload, resp.content)
         return payload
+
+    @classmethod
+    async def _store_answer(
+        cls, sent: dict[str, Any], rows: list[Any], body: bytes
+    ) -> None:
+        """Keep the raw answer; the answer is already in hand, so a write only logs."""
+        import asyncio
+
+        from openbb_fmp_cached.utils.raw_response_store import persist_raw_response
+
+        await asyncio.to_thread(persist_raw_response, cls._path, sent, rows, body=body)
+
+    @classmethod
+    async def _fetch_query(
+        cls, query: QueryParams, credentials: dict[str, str] | None
+    ) -> list[dict]:
+        """Fetch with every field of ``query``: the primary one plus the extras."""
+        declared = {
+            (field.alias or name) for name, field in type(query).model_fields.items()
+        }
+        params = {
+            key: value
+            for key, value in query.model_dump(
+                mode="json", by_alias=True, exclude_none=True
+            ).items()
+            if key in declared
+        }
+        # Undeclared ``from_date``/``to_date`` (see ``_DateRangeQueryParams``).
+        for name, rest_name in _UNDECLARED_REST_NAMES.items():
+            value = (query.model_extra or {}).get(name)
+            if value is not None and rest_name not in params:
+                params[rest_name] = str(value)
+        primary = params.pop(cls._query_field, "")
+        return await cls._fetch(str(primary), credentials, **params)
 
     @classmethod
     def _transform(cls, rows: list[dict]) -> list[Data]:
@@ -180,7 +271,7 @@ _CUSIP_ALIASES = {"companyName": "company_name", "marketCap": "market_cap"}
 
 
 class FMPCachedSearchSymbolFetcher(
-    Fetcher[_SearchQueryParams, list[FMPCachedSearchResultData]],
+    Fetcher[_SearchLimitQueryParams, list[FMPCachedSearchResultData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/search-symbol`` (#1038)."""
@@ -190,29 +281,29 @@ class FMPCachedSearchSymbolFetcher(
     _alias_map = _SHARED_SEARCH_ALIASES
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SearchQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SearchLimitQueryParams:
         """Coerce raw params dict into the typed query object."""
-        return _SearchQueryParams(**params)
+        return _SearchLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SearchQueryParams,
+        query: _SearchLimitQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for search-symbol."""
-        return await FMPCachedSearchSymbolFetcher._fetch(query.query, credentials)
+        return await FMPCachedSearchSymbolFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SearchQueryParams, data: list, **kwargs: Any
+        query: _SearchLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedSearchResultData]:
         """Map raw rows to typed search-result data."""
         return FMPCachedSearchSymbolFetcher._transform(data)
 
 
 class FMPCachedSearchNameFetcher(
-    Fetcher[_SearchQueryParams, list[FMPCachedSearchResultData]],
+    Fetcher[_SearchLimitQueryParams, list[FMPCachedSearchResultData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/search-name`` (#1039)."""
@@ -222,22 +313,22 @@ class FMPCachedSearchNameFetcher(
     _alias_map = _SHARED_SEARCH_ALIASES
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SearchQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SearchLimitQueryParams:
         """Coerce raw params dict into the typed query object."""
-        return _SearchQueryParams(**params)
+        return _SearchLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SearchQueryParams,
+        query: _SearchLimitQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for search-name."""
-        return await FMPCachedSearchNameFetcher._fetch(query.query, credentials)
+        return await FMPCachedSearchNameFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SearchQueryParams, data: list, **kwargs: Any
+        query: _SearchLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedSearchResultData]:
         """Map raw rows to typed search-result data."""
         return FMPCachedSearchNameFetcher._transform(data)
@@ -266,7 +357,7 @@ class FMPCachedSearchCikFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for search-cik."""
-        return await FMPCachedSearchCikFetcher._fetch(query.cik, credentials)
+        return await FMPCachedSearchCikFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -298,7 +389,7 @@ class FMPCachedSearchCusipFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for search-cusip."""
-        return await FMPCachedSearchCusipFetcher._fetch(query.query, credentials)
+        return await FMPCachedSearchCusipFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -330,7 +421,7 @@ class FMPCachedSearchIsinFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for search-isin."""
-        return await FMPCachedSearchIsinFetcher._fetch(query.query, credentials)
+        return await FMPCachedSearchIsinFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -364,8 +455,8 @@ class FMPCachedSearchExchangeVariantsFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for search-exchange-variants."""
-        return await FMPCachedSearchExchangeVariantsFetcher._fetch(
-            query.query, credentials
+        return await FMPCachedSearchExchangeVariantsFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod

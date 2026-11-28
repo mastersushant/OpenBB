@@ -1,0 +1,73 @@
+{
+ "path": "/ratings-historical",
+ "params": {
+  "symbol": "AAPL",
+  "limit": 5
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 5,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "date": "2026-11-27",
+   "rating": "B+",
+   "overallScore": 3,
+   "discountedCashFlowScore": 3,
+   "returnOnEquityScore": 5,
+   "returnOnAssetsScore": 5,
+   "debtToEquityScore": 2,
+   "priceToEarningsScore": 2,
+   "priceToBookScore": 1
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-11-25",
+   "rating": "B+",
+   "overallScore": 3,
+   "discountedCashFlowScore": 3,
+   "returnOnEquityScore": 5,
+   "returnOnAssetsScore": 5,
+   "debtToEquityScore": 2,
+   "priceToEarningsScore": 2,
+   "priceToBookScore": 1
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-11-24",
+   "rating": "B+",
+   "overallScore": 3,
+   "discountedCashFlowScore": 3,
+   "returnOnEquityScore": 5,
+   "returnOnAssetsScore": 5,
+   "debtToEquityScore": 2,
+   "priceToEarningsScore": 2,
+   "priceToBookScore": 1
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-11-23",
+   "rating": "B+",
+   "overallScore": 3,
+   "discountedCashFlowScore": 3,
+   "returnOnEquityScore": 5,
+   "returnOnAssetsScore": 5,
+   "debtToEquityScore": 2,
+   "priceToEarningsScore": 2,
+   "priceToBookScore": 1
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-11-20",
+   "rating": "B+",
+   "overallScore": 3,
+   "discountedCashFlowScore": 3,
+   "returnOnEquityScore": 5,
+   "returnOnAssetsScore": 5,
+   "debtToEquityScore": 2,
+   "priceToEarningsScore": 2,
+   "priceToBookScore": 1
+  }
+ ]
+}

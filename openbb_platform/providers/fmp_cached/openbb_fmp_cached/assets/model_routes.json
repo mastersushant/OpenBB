@@ -171,7 +171,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["cik"],
+      "arguments": ["cik", "limit"],
       "canonical_route": "/fmp_cached/search_cik",
       "command": "search_cik",
       "model": "SearchCik",
@@ -195,7 +195,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["query"],
+      "arguments": ["query", "limit", "exchange"],
       "canonical_route": "/fmp_cached/search_name",
       "command": "search_name",
       "model": "SearchName",
@@ -203,7 +203,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["query"],
+      "arguments": ["query", "limit", "exchange"],
       "canonical_route": "/fmp_cached/search_symbol",
       "command": "search_symbol",
       "model": "SearchSymbol",
@@ -355,7 +355,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["exchange"],
+      "arguments": ["exchange", "from", "to"],
       "canonical_route": "/fmp_cached/holidays_by_exchange",
       "command": "holidays_by_exchange",
       "model": "HolidaysByExchange",
@@ -384,7 +384,7 @@
       "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/ratings_snapshot", "command": "ratings_snapshot", "model": "RatingsSnapshot", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/ratings_historical", "command": "ratings_historical", "model": "RatingsHistorical", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbol", "limit"], "canonical_route": "/fmp_cached/ratings_historical", "command": "ratings_historical", "model": "RatingsHistorical", "providers": ["fmp", "fmp_cached"]
     },
     {
       "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/price_target_summary", "command": "price_target_summary", "model": "PriceTargetSummary", "providers": ["fmp", "fmp_cached"]
@@ -393,34 +393,34 @@
       "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/grades", "command": "grades", "model": "Grades", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/grades_historical", "command": "grades_historical", "model": "GradesHistorical", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbol", "limit"], "canonical_route": "/fmp_cached/grades_historical", "command": "grades_historical", "model": "GradesHistorical", "providers": ["fmp", "fmp_cached"]
     },
     {
       "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/grades_consensus", "command": "grades_consensus", "model": "GradesConsensus", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["date"], "canonical_route": "/fmp_cached/sector_performance_snapshot", "command": "sector_performance_snapshot", "model": "SectorPerformanceSnapshot", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["date", "exchange", "sector"], "canonical_route": "/fmp_cached/sector_performance_snapshot", "command": "sector_performance_snapshot", "model": "SectorPerformanceSnapshot", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["date"], "canonical_route": "/fmp_cached/industry_performance_snapshot", "command": "industry_performance_snapshot", "model": "IndustryPerformanceSnapshot", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["date", "exchange", "industry"], "canonical_route": "/fmp_cached/industry_performance_snapshot", "command": "industry_performance_snapshot", "model": "IndustryPerformanceSnapshot", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["date"], "canonical_route": "/fmp_cached/sector_pe_snapshot", "command": "sector_pe_snapshot", "model": "SectorPeSnapshot", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["date", "exchange", "sector"], "canonical_route": "/fmp_cached/sector_pe_snapshot", "command": "sector_pe_snapshot", "model": "SectorPeSnapshot", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["date"], "canonical_route": "/fmp_cached/industry_pe_snapshot", "command": "industry_pe_snapshot", "model": "IndustryPeSnapshot", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["date", "exchange", "industry"], "canonical_route": "/fmp_cached/industry_pe_snapshot", "command": "industry_pe_snapshot", "model": "IndustryPeSnapshot", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["sector", "from", "to"], "canonical_route": "/fmp_cached/historical_sector_performance", "command": "historical_sector_performance", "model": "HistoricalSectorPerformance", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["sector", "from", "to", "exchange"], "canonical_route": "/fmp_cached/historical_sector_performance", "command": "historical_sector_performance", "model": "HistoricalSectorPerformance", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["industry", "from", "to"], "canonical_route": "/fmp_cached/historical_industry_performance", "command": "historical_industry_performance", "model": "HistoricalIndustryPerformance", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["industry", "from", "to", "exchange"], "canonical_route": "/fmp_cached/historical_industry_performance", "command": "historical_industry_performance", "model": "HistoricalIndustryPerformance", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["sector", "from", "to"], "canonical_route": "/fmp_cached/historical_sector_pe", "command": "historical_sector_pe", "model": "HistoricalSectorPe", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["sector", "from", "to", "exchange"], "canonical_route": "/fmp_cached/historical_sector_pe", "command": "historical_sector_pe", "model": "HistoricalSectorPe", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["industry", "from", "to"], "canonical_route": "/fmp_cached/historical_industry_pe", "command": "historical_industry_pe", "model": "HistoricalIndustryPe", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["industry", "from", "to", "exchange"], "canonical_route": "/fmp_cached/historical_industry_pe", "command": "historical_industry_pe", "model": "HistoricalIndustryPe", "providers": ["fmp", "fmp_cached"]
     },
     {
       "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/key_metrics_ttm", "command": "key_metrics_ttm", "model": "KeyMetricsTtm", "providers": ["fmp", "fmp_cached"]
@@ -459,16 +459,16 @@
       "aliases": [], "arguments": ["cik"], "canonical_route": "/fmp_cached/profile_cik", "command": "profile_cik", "model": "ProfileCik", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/income_statement_as_reported", "command": "income_statement_as_reported", "model": "IncomeStatementAsReported", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbol", "limit", "period"], "canonical_route": "/fmp_cached/income_statement_as_reported", "command": "income_statement_as_reported", "model": "IncomeStatementAsReported", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/balance_sheet_statement_as_reported", "command": "balance_sheet_statement_as_reported", "model": "BalanceSheetStatementAsReported", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbol", "limit", "period"], "canonical_route": "/fmp_cached/balance_sheet_statement_as_reported", "command": "balance_sheet_statement_as_reported", "model": "BalanceSheetStatementAsReported", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/cash_flow_statement_as_reported", "command": "cash_flow_statement_as_reported", "model": "CashFlowStatementAsReported", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbol", "limit", "period"], "canonical_route": "/fmp_cached/cash_flow_statement_as_reported", "command": "cash_flow_statement_as_reported", "model": "CashFlowStatementAsReported", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/financial_statement_full_as_reported", "command": "financial_statement_full_as_reported", "model": "FinancialStatementFullAsReported", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbol", "limit", "period"], "canonical_route": "/fmp_cached/financial_statement_full_as_reported", "command": "financial_statement_full_as_reported", "model": "FinancialStatementFullAsReported", "providers": ["fmp", "fmp_cached"]
     },
     {
       "aliases": [], "arguments": ["symbol", "year", "period"], "canonical_route": "/fmp_cached/financial_reports_json", "command": "financial_reports_json", "model": "FinancialReportsJson", "providers": ["fmp", "fmp_cached"]
@@ -537,13 +537,13 @@
       "aliases": [], "arguments": ["page", "limit"], "canonical_route": "/fmp_cached/house_latest", "command": "house_latest", "model": "HouseLatest", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbols", "from", "to"], "canonical_route": "/fmp_cached/news_crypto", "command": "news_crypto", "model": "NewsCrypto", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbols", "from", "to", "page", "limit"], "canonical_route": "/fmp_cached/news_crypto", "command": "news_crypto", "model": "NewsCrypto", "providers": ["fmp", "fmp_cached"]
     },
     {
       "aliases": [], "arguments": ["page", "limit"], "canonical_route": "/fmp_cached/news_crypto_latest", "command": "news_crypto_latest", "model": "NewsCryptoLatest", "providers": ["fmp", "fmp_cached"]
     },
     {
-      "aliases": [], "arguments": ["symbols", "from", "to"], "canonical_route": "/fmp_cached/news_forex", "command": "news_forex", "model": "NewsForex", "providers": ["fmp", "fmp_cached"]
+      "aliases": [], "arguments": ["symbols", "from", "to", "page", "limit"], "canonical_route": "/fmp_cached/news_forex", "command": "news_forex", "model": "NewsForex", "providers": ["fmp", "fmp_cached"]
     },
     {
       "aliases": [], "arguments": ["page", "limit"], "canonical_route": "/fmp_cached/news_forex_latest", "command": "news_forex_latest", "model": "NewsForexLatest", "providers": ["fmp", "fmp_cached"]

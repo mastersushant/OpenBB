@@ -75,7 +75,12 @@ def _command(
     return decorator
 
 
-@_command("SearchCik", "Search companies by string-preserving CIK.", {"cik"})
+@_command(
+    "SearchCik",
+    "Search companies by string-preserving CIK.",
+    {"cik"},
+    {"cik", "limit"},
+)
 async def search_cik(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -115,7 +120,12 @@ async def search_isin(
     return await _dispatch(**locals())
 
 
-@_command("SearchName", "Search securities by company name.", {"query"})
+@_command(
+    "SearchName",
+    "Search securities by company name.",
+    {"query"},
+    {"query", "limit", "exchange"},
+)
 async def search_name(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -125,7 +135,12 @@ async def search_name(
     return await _dispatch(**locals())
 
 
-@_command("SearchSymbol", "Search securities by ticker text.", {"query"})
+@_command(
+    "SearchSymbol",
+    "Search securities by ticker text.",
+    {"query"},
+    {"query", "limit", "exchange"},
+)
 async def search_symbol(
     cc: CommandContext,
     provider_choices: ProviderChoices,

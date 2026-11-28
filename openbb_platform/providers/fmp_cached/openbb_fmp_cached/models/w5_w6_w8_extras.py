@@ -31,7 +31,10 @@ from openbb_core.provider.abstract.fetcher import Fetcher
 from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import ConfigDict, Field
 
-from openbb_fmp_cached.models.search_endpoints import _SearchFetcherBase
+from openbb_fmp_cached.models.search_endpoints import (
+    _PageLimitQueryParams,
+    _SearchFetcherBase,
+)
 from openbb_fmp_cached.models.single_param_endpoints import _SymbolQueryParams
 from openbb_fmp_cached.models.statement_extras import _CikQueryParams
 from openbb_fmp_cached.models.stock_quotes import _NoParams, _SymbolsQueryParams
@@ -54,6 +57,18 @@ class _PageQueryParams(QueryParams):
     """Query params for endpoints paginated by ``page=<int>``."""
 
     page: int = Field(default=0, description="Page offset (0-based).")
+
+
+class _NewsQueryParams(_SymbolsQueryParams, _PageLimitQueryParams):
+    """Symbol-filtered news with paging (``from``/``to`` arrive as extras)."""
+
+
+class _Sec8kQueryParams(_PageQueryParams):
+    """8-K filings: page and page size (``from``/``to`` arrive as extras)."""
+
+    limit: int | None = Field(
+        default=None, ge=1, description="Maximum number of rows per page."
+    )
 
 
 class _SenateIdQueryParams(QueryParams):
@@ -97,7 +112,7 @@ class FMPCachedGenericRowData(Data):
 
 
 class FMPCachedDelistedCompaniesFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/delisted-companies`` (#1087)."""
@@ -107,27 +122,27 @@ class FMPCachedDelistedCompaniesFetcher(
     _query_field = "unused"  # no-param — FMP ignores 'unused='
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedDelistedCompaniesFetcher._fetch("", credentials)
+        return await FMPCachedDelistedCompaniesFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedDelistedCompaniesFetcher._transform(data)
 
 
 class FMPCachedMergersAcquisitionsLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/mergers-acquisitions-latest`` (#1095)."""
@@ -137,20 +152,22 @@ class FMPCachedMergersAcquisitionsLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedMergersAcquisitionsLatestFetcher._fetch("", credentials)
+        return await FMPCachedMergersAcquisitionsLatestFetcher._fetch_query(
+            query, credentials
+        )
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedMergersAcquisitionsLatestFetcher._transform(data)
@@ -176,8 +193,8 @@ class FMPCachedStandardIndustrialClassificationListFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedStandardIndustrialClassificationListFetcher._fetch(
-            "", credentials
+        return await FMPCachedStandardIndustrialClassificationListFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -208,7 +225,9 @@ class FMPCachedAllIndustryClassificationFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedAllIndustryClassificationFetcher._fetch("", credentials)
+        return await FMPCachedAllIndustryClassificationFetcher._fetch_query(
+            query, credentials
+        )
 
     @staticmethod
     def transform_data(
@@ -219,7 +238,7 @@ class FMPCachedAllIndustryClassificationFetcher(
 
 
 class FMPCachedSenateLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/senate-latest`` (#1277)."""
@@ -229,27 +248,27 @@ class FMPCachedSenateLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedSenateLatestFetcher._fetch("", credentials)
+        return await FMPCachedSenateLatestFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedSenateLatestFetcher._transform(data)
 
 
 class FMPCachedHouseLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/house-latest`` (#1278)."""
@@ -259,20 +278,20 @@ class FMPCachedHouseLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedHouseLatestFetcher._fetch("", credentials)
+        return await FMPCachedHouseLatestFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedHouseLatestFetcher._transform(data)
@@ -298,7 +317,7 @@ class FMPCachedSenateProfileFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedSenateProfileFetcher._fetch("", credentials)
+        return await FMPCachedSenateProfileFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -328,7 +347,7 @@ class FMPCachedSenatePositionsFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedSenatePositionsFetcher._fetch("", credentials)
+        return await FMPCachedSenatePositionsFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -361,8 +380,8 @@ class FMPCachedMergersAcquisitionsSearchFetcher(
         query: _NameQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by name."""
-        return await FMPCachedMergersAcquisitionsSearchFetcher._fetch(
-            query.name, credentials
+        return await FMPCachedMergersAcquisitionsSearchFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -393,8 +412,8 @@ class FMPCachedAcquisitionOfBeneficialOwnershipFetcher(
         query: _SymbolQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedAcquisitionOfBeneficialOwnershipFetcher._fetch(
-            query.symbol, credentials
+        return await FMPCachedAcquisitionOfBeneficialOwnershipFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -406,7 +425,7 @@ class FMPCachedAcquisitionOfBeneficialOwnershipFetcher(
 
 
 class FMPCachedSecFilings8KFetcher(
-    Fetcher[_PageQueryParams, list[FMPCachedGenericRowData]],
+    Fetcher[_Sec8kQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/sec-filings-8k`` (#1261)."""
@@ -416,20 +435,20 @@ class FMPCachedSecFilings8KFetcher(
     _query_field = "page"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _PageQueryParams:
+    def transform_query(params: dict[str, Any]) -> _Sec8kQueryParams:
         """Coerce raw params dict into typed page-query object."""
-        return _PageQueryParams(**params)
+        return _Sec8kQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _PageQueryParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _Sec8kQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by page."""
-        return await FMPCachedSecFilings8KFetcher._fetch(str(query.page), credentials)
+        return await FMPCachedSecFilings8KFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _PageQueryParams, data: list, **kwargs: Any
+        query: _Sec8kQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedSecFilings8KFetcher._transform(data)
@@ -455,7 +474,7 @@ class FMPCachedSecProfileFetcher(
         query: _SymbolQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedSecProfileFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedSecProfileFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -485,8 +504,8 @@ class FMPCachedIndustryClassificationSearchFetcher(
         query: _SymbolQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedIndustryClassificationSearchFetcher._fetch(
-            query.symbol, credentials
+        return await FMPCachedIndustryClassificationSearchFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -519,7 +538,7 @@ class FMPCachedSenateNetWorthFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by senateID."""
-        return await FMPCachedSenateNetWorthFetcher._fetch(query.senate_id, credentials)
+        return await FMPCachedSenateNetWorthFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -551,8 +570,8 @@ class FMPCachedSenateNetWorthAggregatedFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by senateID."""
-        return await FMPCachedSenateNetWorthAggregatedFetcher._fetch(
-            query.senate_id, credentials
+        return await FMPCachedSenateNetWorthAggregatedFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -586,7 +605,7 @@ class FMPCachedIposDisclosureFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedIposDisclosureFetcher._fetch("", credentials)
+        return await FMPCachedIposDisclosureFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -616,7 +635,7 @@ class FMPCachedIposProspectusFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedIposProspectusFetcher._fetch("", credentials)
+        return await FMPCachedIposProspectusFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -627,7 +646,7 @@ class FMPCachedIposProspectusFetcher(
 
 
 class FMPCachedCrowdfundingOfferingsLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/crowdfunding-offerings-latest`` (#1191)."""
@@ -637,27 +656,29 @@ class FMPCachedCrowdfundingOfferingsLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedCrowdfundingOfferingsLatestFetcher._fetch("", credentials)
+        return await FMPCachedCrowdfundingOfferingsLatestFetcher._fetch_query(
+            query, credentials
+        )
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedCrowdfundingOfferingsLatestFetcher._transform(data)
 
 
 class FMPCachedFundraisingLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/fundraising-latest`` (#1194)."""
@@ -667,27 +688,27 @@ class FMPCachedFundraisingLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedFundraisingLatestFetcher._fetch("", credentials)
+        return await FMPCachedFundraisingLatestFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedFundraisingLatestFetcher._transform(data)
 
 
 class FMPCachedFmpArticlesFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/fmp-articles`` (#1235)."""
@@ -697,27 +718,27 @@ class FMPCachedFmpArticlesFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedFmpArticlesFetcher._fetch("", credentials)
+        return await FMPCachedFmpArticlesFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedFmpArticlesFetcher._transform(data)
 
 
 class FMPCachedNewsCryptoLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/news/crypto-latest`` (#1239)."""
@@ -727,27 +748,27 @@ class FMPCachedNewsCryptoLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedNewsCryptoLatestFetcher._fetch("", credentials)
+        return await FMPCachedNewsCryptoLatestFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedNewsCryptoLatestFetcher._transform(data)
 
 
 class FMPCachedNewsForexLatestFetcher(
-    Fetcher[_NoParams, list[FMPCachedGenericRowData]],
+    Fetcher[_PageLimitQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/news/forex-latest`` (#1240)."""
@@ -757,20 +778,20 @@ class FMPCachedNewsForexLatestFetcher(
     _query_field = "unused"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _NoParams:
+    def transform_query(params: dict[str, Any]) -> _PageLimitQueryParams:
         """Coerce raw params dict into the (empty) typed query object."""
-        return _NoParams(**params)
+        return _PageLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _PageLimitQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedNewsForexLatestFetcher._fetch("", credentials)
+        return await FMPCachedNewsForexLatestFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _NoParams, data: list, **kwargs: Any
+        query: _PageLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedNewsForexLatestFetcher._transform(data)
@@ -799,8 +820,8 @@ class FMPCachedCrowdfundingOfferingsSearchFetcher(
         query: _NameQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by name."""
-        return await FMPCachedCrowdfundingOfferingsSearchFetcher._fetch(
-            query.name, credentials
+        return await FMPCachedCrowdfundingOfferingsSearchFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -831,8 +852,8 @@ class FMPCachedCrowdfundingOfferingsFetcher(
         query: _CikQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by CIK."""
-        return await FMPCachedCrowdfundingOfferingsFetcher._fetch(
-            query.cik, credentials
+        return await FMPCachedCrowdfundingOfferingsFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -863,7 +884,7 @@ class FMPCachedFundraisingSearchFetcher(
         query: _NameQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by name."""
-        return await FMPCachedFundraisingSearchFetcher._fetch(query.name, credentials)
+        return await FMPCachedFundraisingSearchFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -893,7 +914,7 @@ class FMPCachedFundraisingFetcher(
         query: _CikQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by CIK."""
-        return await FMPCachedFundraisingFetcher._fetch(query.cik, credentials)
+        return await FMPCachedFundraisingFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -904,7 +925,7 @@ class FMPCachedFundraisingFetcher(
 
 
 class FMPCachedNewsCryptoFetcher(
-    Fetcher[_SymbolsQueryParams, list[FMPCachedGenericRowData]],
+    Fetcher[_NewsQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/news/crypto`` (#1243)."""
@@ -914,27 +935,27 @@ class FMPCachedNewsCryptoFetcher(
     _query_field = "symbols"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolsQueryParams:
+    def transform_query(params: dict[str, Any]) -> _NewsQueryParams:
         """Coerce raw params dict into typed symbols-query object."""
-        return _SymbolsQueryParams(**params)
+        return _NewsQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolsQueryParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _NewsQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by symbols list."""
-        return await FMPCachedNewsCryptoFetcher._fetch(query.symbols, credentials)
+        return await FMPCachedNewsCryptoFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SymbolsQueryParams, data: list, **kwargs: Any
+        query: _NewsQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedNewsCryptoFetcher._transform(data)
 
 
 class FMPCachedNewsForexFetcher(
-    Fetcher[_SymbolsQueryParams, list[FMPCachedGenericRowData]],
+    Fetcher[_NewsQueryParams, list[FMPCachedGenericRowData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/news/forex`` (#1244)."""
@@ -944,20 +965,20 @@ class FMPCachedNewsForexFetcher(
     _query_field = "symbols"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolsQueryParams:
+    def transform_query(params: dict[str, Any]) -> _NewsQueryParams:
         """Coerce raw params dict into typed symbols-query object."""
-        return _SymbolsQueryParams(**params)
+        return _NewsQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolsQueryParams, credentials: dict[str, str] | None, **kwargs: Any
+        query: _NewsQueryParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch by symbols list."""
-        return await FMPCachedNewsForexFetcher._fetch(query.symbols, credentials)
+        return await FMPCachedNewsForexFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SymbolsQueryParams, data: list, **kwargs: Any
+        query: _NewsQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGenericRowData]:
         """Map raw rows to typed generic data."""
         return FMPCachedNewsForexFetcher._transform(data)
@@ -986,7 +1007,9 @@ class FMPCachedCommitmentOfTradersReportFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedCommitmentOfTradersReportFetcher._fetch("", credentials)
+        return await FMPCachedCommitmentOfTradersReportFetcher._fetch_query(
+            query, credentials
+        )
 
     @staticmethod
     def transform_data(
@@ -1016,7 +1039,9 @@ class FMPCachedCommitmentOfTradersAnalysisFetcher(
         query: _NoParams, credentials: dict[str, str] | None, **kwargs: Any
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedCommitmentOfTradersAnalysisFetcher._fetch("", credentials)
+        return await FMPCachedCommitmentOfTradersAnalysisFetcher._fetch_query(
+            query, credentials
+        )
 
     @staticmethod
     def transform_data(

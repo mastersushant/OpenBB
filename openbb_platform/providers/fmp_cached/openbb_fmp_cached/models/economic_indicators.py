@@ -60,7 +60,7 @@ class FMPCachedEconomicIndicatorsFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by indicator name."""
-        return await FMPCachedEconomicIndicatorsFetcher._fetch(query.name, credentials)
+        return await FMPCachedEconomicIndicatorsFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(

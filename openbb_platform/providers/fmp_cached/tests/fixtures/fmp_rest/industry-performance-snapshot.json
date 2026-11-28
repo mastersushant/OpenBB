@@ -1,0 +1,20 @@
+{
+ "path": "/industry-performance-snapshot",
+ "params": {
+  "date": "2026-11-20",
+  "exchange": "NASDAQ",
+  "industry": "Software - Application"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 1,
+ "truncated": false,
+ "body": [
+  {
+   "date": "2026-11-20",
+   "industry": "Software - Application",
+   "exchange": "NASDAQ",
+   "averageChange": -3.334294856362352
+  }
+ ]
+}

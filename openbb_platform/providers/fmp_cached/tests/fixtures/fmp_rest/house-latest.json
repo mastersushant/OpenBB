@@ -1,0 +1,67 @@
+{
+ "path": "/house-latest",
+ "params": {
+  "page": 0,
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "ABT",
+   "senateID": "H001096",
+   "disclosureDate": "2026-11-24",
+   "transactionDate": "2026-09-08",
+   "firstName": "Harriet",
+   "lastName": "Hageman",
+   "office": "Harriet Hageman",
+   "district": "",
+   "owner": "Spouse",
+   "assetDescription": "Abbott Laboratories",
+   "assetType": "Stock",
+   "type": "Purchase",
+   "amount": "$1,001 - $15,000",
+   "capitalGainsOver200USD": "False",
+   "comment": "",
+   "link": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20035776.pdf"
+  },
+  {
+   "symbol": "ACN",
+   "senateID": "H001096",
+   "disclosureDate": "2026-11-24",
+   "transactionDate": "2026-02-17",
+   "firstName": "Harriet",
+   "lastName": "Hageman",
+   "office": "Harriet Hageman",
+   "district": "",
+   "owner": "Spouse",
+   "assetDescription": "Accenture PLC",
+   "assetType": "Stock",
+   "type": "Sale",
+   "amount": "$1,001 - $15,000",
+   "capitalGainsOver200USD": "False",
+   "comment": "",
+   "link": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20035776.pdf"
+  },
+  {
+   "symbol": "ACN",
+   "senateID": "H001096",
+   "disclosureDate": "2026-11-24",
+   "transactionDate": "2026-02-17",
+   "firstName": "Harriet",
+   "lastName": "Hageman",
+   "office": "Harriet Hageman",
+   "district": "",
+   "owner": "Spouse",
+   "assetDescription": "Accenture PLC",
+   "assetType": "Stock",
+   "type": "Sale",
+   "amount": "$1,001 - $15,000",
+   "capitalGainsOver200USD": "False",
+   "comment": "",
+   "link": "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20035776.pdf"
+  }
+ ]
+}

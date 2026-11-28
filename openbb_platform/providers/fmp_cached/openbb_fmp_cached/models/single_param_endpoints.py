@@ -24,7 +24,10 @@ from openbb_core.provider.abstract.fetcher import Fetcher
 from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import Field
 
-from openbb_fmp_cached.models.search_endpoints import _SearchFetcherBase
+from openbb_fmp_cached.models.search_endpoints import (
+    _DateRangeQueryParams,
+    _SearchFetcherBase,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,22 @@ class _SymbolQueryParams(QueryParams):
     symbol: str = Field(description="Ticker symbol.")
 
 
+class _SymbolLimitQueryParams(_SymbolQueryParams):
+    """Symbol-keyed endpoints that can cap the number of rows."""
+
+    limit: int | None = Field(
+        default=None, ge=1, description="Maximum number of rows (newest first)."
+    )
+
+
+class _SymbolLimitPeriodQueryParams(_SymbolLimitQueryParams):
+    """As-reported statements: row cap and the fiscal period filter."""
+
+    period: str | None = Field(
+        default=None, description="Fiscal period: 'FY' or 'Q1'..'Q4'."
+    )
+
+
 class _YearQueryParams(QueryParams):
     """Query params for endpoints keyed by year."""
 
@@ -50,6 +69,10 @@ class _ExchangeQueryParams(QueryParams):
     """Query params for endpoints keyed by exchange code."""
 
     exchange: str = Field(description="Exchange short code (e.g. 'NYSE').")
+
+
+class _HolidaysQueryParams(_ExchangeQueryParams, _DateRangeQueryParams):
+    """Exchange holidays, optionally limited to a date window."""
 
 
 # ---------------------------------------------------------------------------
@@ -120,7 +143,7 @@ class FMPCachedCompanyNotesFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for company-notes."""
-        return await FMPCachedCompanyNotesFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedCompanyNotesFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -156,8 +179,8 @@ class FMPCachedExecutiveCompensationBenchmarkFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for executive-compensation-benchmark."""
-        return await FMPCachedExecutiveCompensationBenchmarkFetcher._fetch(
-            str(query.year), credentials
+        return await FMPCachedExecutiveCompensationBenchmarkFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -169,7 +192,7 @@ class FMPCachedExecutiveCompensationBenchmarkFetcher(
 
 
 class FMPCachedHolidaysByExchangeFetcher(
-    Fetcher[_ExchangeQueryParams, list[FMPCachedHolidayData]],
+    Fetcher[_HolidaysQueryParams, list[FMPCachedHolidayData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/holidays-by-exchange`` (#1224)."""
@@ -184,24 +207,22 @@ class FMPCachedHolidaysByExchangeFetcher(
     _query_field = "exchange"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _ExchangeQueryParams:
+    def transform_query(params: dict[str, Any]) -> _HolidaysQueryParams:
         """Coerce raw params dict into the typed exchange-query object."""
-        return _ExchangeQueryParams(**params)
+        return _HolidaysQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _ExchangeQueryParams,
+        query: _HolidaysQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch for holidays-by-exchange."""
-        return await FMPCachedHolidaysByExchangeFetcher._fetch(
-            query.exchange, credentials
-        )
+        return await FMPCachedHolidaysByExchangeFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _ExchangeQueryParams, data: list, **kwargs: Any
+        query: _HolidaysQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedHolidayData]:
         """Map raw rows to typed holiday data."""
         return FMPCachedHolidaysByExchangeFetcher._transform(data)

@@ -1,0 +1,64 @@
+{
+ "path": "/senate-latest",
+ "params": {
+  "page": 0,
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "NVDA",
+   "senateID": "P000603",
+   "disclosureDate": "2026-11-25",
+   "transactionDate": "2026-11-05",
+   "firstName": "Rand",
+   "lastName": "Paul",
+   "office": "Paul, Rand (Senator)",
+   "district": "",
+   "owner": "Self",
+   "assetDescription": "NVIDIA Corporation - Common Stock",
+   "assetType": "Stock",
+   "type": "Purchase",
+   "amount": "$1,001 - $15,000",
+   "comment": "",
+   "link": "https://efdsearch.senate.gov/search/view/ptr/99dc7269-2f99-4c8b-8d0c-a3a91328af84/"
+  },
+  {
+   "symbol": "NVDA",
+   "senateID": "P000603",
+   "disclosureDate": "2026-11-25",
+   "transactionDate": "2026-11-07",
+   "firstName": "Rand",
+   "lastName": "Paul",
+   "office": "Paul, Rand (Senator)",
+   "district": "",
+   "owner": "Self",
+   "assetDescription": "NVIDIA Corporation - Common Stock",
+   "assetType": "Stock",
+   "type": "Purchase",
+   "amount": "$1,001 - $15,000",
+   "comment": "",
+   "link": "https://efdsearch.senate.gov/search/view/ptr/99dc7269-2f99-4c8b-8d0c-a3a91328af84/"
+  },
+  {
+   "symbol": "NVDA",
+   "senateID": "P000603",
+   "disclosureDate": "2026-11-25",
+   "transactionDate": "2026-11-09",
+   "firstName": "Rand",
+   "lastName": "Paul",
+   "office": "Paul, Rand (Senator)",
+   "district": "",
+   "owner": "Self",
+   "assetDescription": "NVIDIA Corporation - Common Stock",
+   "assetType": "Stock",
+   "type": "Purchase",
+   "amount": "$1,001 - $15,000",
+   "comment": "",
+   "link": "https://efdsearch.senate.gov/search/view/ptr/99dc7269-2f99-4c8b-8d0c-a3a91328af84/"
+  }
+ ]
+}

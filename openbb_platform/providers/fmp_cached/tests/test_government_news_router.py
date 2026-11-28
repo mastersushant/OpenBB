@@ -20,9 +20,9 @@ MODELS = {
     "CommitmentOfTradersReport": ("commitment_of_traders_report", ("symbol",)),
     "FmpArticles": ("fmp_articles", ("page", "limit")),
     "HouseLatest": ("house_latest", ("page", "limit")),
-    "NewsCrypto": ("news_crypto", ("symbols", "from", "to")),
+    "NewsCrypto": ("news_crypto", ("symbols", "from", "to", "page", "limit")),
     "NewsCryptoLatest": ("news_crypto_latest", ("page", "limit")),
-    "NewsForex": ("news_forex", ("symbols", "from", "to")),
+    "NewsForex": ("news_forex", ("symbols", "from", "to", "page", "limit")),
     "NewsForexLatest": ("news_forex_latest", ("page", "limit")),
     "SenateLatest": ("senate_latest", ("page", "limit")),
     "SenateNetWorth": ("senate_net_worth", ("senate_id",)),
@@ -97,19 +97,34 @@ def test_public_disclosure_routes_have_no_portfolio_arguments():
 
 
 def test_provider_specific_filters_and_unknown_arguments():
-    """Cached no-param routes reject filters instead of ignoring them."""
+    """Date window and paging reach the cached news fetchers; unknown names do not."""
     app = FastAPI()
     app.include_router(router.api_router)
-    rejected = TestClient(app).get(
-        "/news_crypto",
-        params={
-            "provider": "fmp_cached",
-            "symbols": "BTCUSD",
-            "from": "2025-01-01",
-        },
-    )
-    assert rejected.status_code == 422
-    assert rejected.json()["detail"] == "Unknown query arguments: from"
+    response_obj = government_news_router.OBBject(results=[], provider="fmp_cached")
+    with patch.object(
+        government_news_router, "_dispatch", new=AsyncMock(return_value=response_obj)
+    ):
+        accepted = TestClient(app).request(
+            "GET",
+            "/news_crypto",
+            params={
+                "provider": "fmp_cached",
+                "symbols": "BTCUSD",
+                "from": "2025-01-01",
+                "to": "2025-01-31",
+                "page": 0,
+                "limit": 5,
+            },
+            json={},
+        )
+        latest = TestClient(app).request(
+            "GET",
+            "/house_latest",
+            params={"provider": "fmp_cached", "page": 1, "limit": 5},
+            json={},
+        )
+    assert accepted.status_code == 200
+    assert latest.status_code == 200
 
     unknown = TestClient(app).get(
         "/senate_net_worth",

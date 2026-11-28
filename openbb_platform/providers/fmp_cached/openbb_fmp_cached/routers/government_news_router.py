@@ -106,7 +106,12 @@ async def commitment_of_traders_report(
     return await _dispatch(**locals())
 
 
-@_command("FmpArticles", "Get FMP articles as external data.", {"page", "limit"}, set())
+@_command(
+    "FmpArticles",
+    "Get FMP articles as external data.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def fmp_articles(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -116,7 +121,12 @@ async def fmp_articles(
     return await _dispatch(**locals())
 
 
-@_command("HouseLatest", "Get latest House disclosures.", {"page", "limit"}, set())
+@_command(
+    "HouseLatest",
+    "Get latest House disclosures.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def house_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -127,7 +137,10 @@ async def house_latest(
 
 
 @_command(
-    "NewsCrypto", "Get crypto news by symbols.", {"symbols", "from", "to"}, {"symbols"}
+    "NewsCrypto",
+    "Get crypto news by symbols.",
+    {"symbols", "from", "to"},
+    {"symbols", "from", "to", "page", "limit"},
 )
 async def news_crypto(
     cc: CommandContext,
@@ -138,7 +151,12 @@ async def news_crypto(
     return await _dispatch(**locals())
 
 
-@_command("NewsCryptoLatest", "Get latest crypto news.", {"page", "limit"}, set())
+@_command(
+    "NewsCryptoLatest",
+    "Get latest crypto news.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def news_crypto_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -149,7 +167,10 @@ async def news_crypto_latest(
 
 
 @_command(
-    "NewsForex", "Get forex news by symbols.", {"symbols", "from", "to"}, {"symbols"}
+    "NewsForex",
+    "Get forex news by symbols.",
+    {"symbols", "from", "to"},
+    {"symbols", "from", "to", "page", "limit"},
 )
 async def news_forex(
     cc: CommandContext,
@@ -160,7 +181,12 @@ async def news_forex(
     return await _dispatch(**locals())
 
 
-@_command("NewsForexLatest", "Get latest forex news.", {"page", "limit"}, set())
+@_command(
+    "NewsForexLatest",
+    "Get latest forex news.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def news_forex_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -170,7 +196,12 @@ async def news_forex_latest(
     return await _dispatch(**locals())
 
 
-@_command("SenateLatest", "Get latest Senate disclosures.", {"page", "limit"}, set())
+@_command(
+    "SenateLatest",
+    "Get latest Senate disclosures.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def senate_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,

@@ -1,0 +1,34 @@
+{
+ "path": "/delisted-companies",
+ "params": {
+  "page": 0,
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "NB2.F",
+   "companyName": "Northern Data AG",
+   "exchange": "FSX",
+   "ipoDate": "2018-10-02",
+   "delistedDate": "2026-12-30"
+  },
+  {
+   "symbol": "PASG",
+   "companyName": "Passage Bio, Inc.",
+   "exchange": "NASDAQ",
+   "ipoDate": "2020-02-28",
+   "delistedDate": "2026-11-25"
+  },
+  {
+   "symbol": "AMGXF",
+   "companyName": "AnGes, Inc.",
+   "exchange": "OTC",
+   "ipoDate": "2017-07-03",
+   "delistedDate": "2026-11-25"
+  }
+ ]
+}

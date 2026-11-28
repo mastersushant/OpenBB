@@ -16,11 +16,11 @@ from openbb_fmp_cached.utils.security import raise_for_status_redacted
 from pydantic import ValidationError
 
 SEARCH_MODELS = {
-    "SearchCik": ("search_cik", ("cik",)),
+    "SearchCik": ("search_cik", ("cik", "limit")),
     "SearchCusip": ("search_cusip", ("cusip", "query")),
     "SearchIsin": ("search_isin", ("isin", "query")),
-    "SearchName": ("search_name", ("query",)),
-    "SearchSymbol": ("search_symbol", ("query",)),
+    "SearchName": ("search_name", ("query", "limit", "exchange")),
+    "SearchSymbol": ("search_symbol", ("query", "limit", "exchange")),
     "SearchExchangeVariants": (
         "search_exchange_variants",
         ("symbol", "query"),

@@ -82,7 +82,12 @@ def _command(
     return decorator
 
 
-@_command("SectorPerformanceSnapshot", "Get a sector performance snapshot.", {"date"})
+@_command(
+    "SectorPerformanceSnapshot",
+    "Get a sector performance snapshot.",
+    {"date"},
+    {"date", "exchange", "sector"},
+)
 async def sector_performance_snapshot(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -93,7 +98,10 @@ async def sector_performance_snapshot(
 
 
 @_command(
-    "IndustryPerformanceSnapshot", "Get an industry performance snapshot.", {"date"}
+    "IndustryPerformanceSnapshot",
+    "Get an industry performance snapshot.",
+    {"date"},
+    {"date", "exchange", "industry"},
 )
 async def industry_performance_snapshot(
     cc: CommandContext,
@@ -104,7 +112,12 @@ async def industry_performance_snapshot(
     return await _dispatch(**locals())
 
 
-@_command("SectorPeSnapshot", "Get a sector PE snapshot.", {"date"})
+@_command(
+    "SectorPeSnapshot",
+    "Get a sector PE snapshot.",
+    {"date"},
+    {"date", "exchange", "sector"},
+)
 async def sector_pe_snapshot(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -114,7 +127,12 @@ async def sector_pe_snapshot(
     return await _dispatch(**locals())
 
 
-@_command("IndustryPeSnapshot", "Get an industry PE snapshot.", {"date"})
+@_command(
+    "IndustryPeSnapshot",
+    "Get an industry PE snapshot.",
+    {"date"},
+    {"date", "exchange", "industry"},
+)
 async def industry_pe_snapshot(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -128,7 +146,7 @@ async def industry_pe_snapshot(
     "HistoricalSectorPerformance",
     "Get historical sector performance.",
     {"sector", "from", "to"},
-    {"sector"},
+    {"sector", "from", "to", "exchange"},
 )
 async def historical_sector_performance(
     cc: CommandContext,
@@ -143,7 +161,7 @@ async def historical_sector_performance(
     "HistoricalIndustryPerformance",
     "Get historical industry performance.",
     {"industry", "from", "to"},
-    {"industry"},
+    {"industry", "from", "to", "exchange"},
 )
 async def historical_industry_performance(
     cc: CommandContext,
@@ -158,7 +176,7 @@ async def historical_industry_performance(
     "HistoricalSectorPe",
     "Get historical sector PE.",
     {"sector", "from", "to"},
-    {"sector"},
+    {"sector", "from", "to", "exchange"},
 )
 async def historical_sector_pe(
     cc: CommandContext,
@@ -173,7 +191,7 @@ async def historical_sector_pe(
     "HistoricalIndustryPe",
     "Get historical industry PE.",
     {"industry", "from", "to"},
-    {"industry"},
+    {"industry", "from", "to", "exchange"},
 )
 async def historical_industry_pe(
     cc: CommandContext,

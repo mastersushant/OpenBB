@@ -59,6 +59,34 @@ class _IndustryQueryParams(QueryParams):
     industry: str = Field(description="Industry name (e.g. 'Semiconductors').")
 
 
+class _ExchangeFilterMixin(QueryParams):
+    """Optional ``exchange`` filter shared by the snapshot and history endpoints."""
+
+    exchange: str | None = Field(
+        default=None, description="Restrict to one exchange (e.g. 'NASDAQ')."
+    )
+
+
+class _SectorSnapshotQueryParams(_DateQueryParams, _ExchangeFilterMixin):
+    """Snapshot of every sector, or of one when ``sector`` is set."""
+
+    sector: str | None = Field(default=None, description="Only this sector.")
+
+
+class _IndustrySnapshotQueryParams(_DateQueryParams, _ExchangeFilterMixin):
+    """Snapshot of every industry, or of one when ``industry`` is set."""
+
+    industry: str | None = Field(default=None, description="Only this industry.")
+
+
+class _SectorHistoryQueryParams(_SectorQueryParams, _ExchangeFilterMixin):
+    """One sector (``from``/``to`` arrive as extras)."""
+
+
+class _IndustryHistoryQueryParams(_IndustryQueryParams, _ExchangeFilterMixin):
+    """One industry (``from``/``to`` arrive as extras)."""
+
+
 # ---------------------------------------------------------------------------
 # Data models
 # ---------------------------------------------------------------------------
@@ -149,7 +177,7 @@ _HIST_ALIASES = {"averageChange": "average_change"}
 
 
 class FMPCachedSectorPerformanceSnapshotFetcher(
-    Fetcher[_DateQueryParams, list[FMPCachedSectorPerformanceSnapshotData]],
+    Fetcher[_SectorSnapshotQueryParams, list[FMPCachedSectorPerformanceSnapshotData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/sector-performance-snapshot`` (#1212)."""
@@ -159,31 +187,33 @@ class FMPCachedSectorPerformanceSnapshotFetcher(
     _query_field = "date"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _DateQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SectorSnapshotQueryParams:
         """Coerce raw params dict into the typed date-query object."""
-        return _DateQueryParams(**params)
+        return _SectorSnapshotQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _DateQueryParams,
+        query: _SectorSnapshotQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedSectorPerformanceSnapshotFetcher._fetch(
-            query.date, credentials
+        return await FMPCachedSectorPerformanceSnapshotFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _DateQueryParams, data: list, **kwargs: Any
+        query: _SectorSnapshotQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedSectorPerformanceSnapshotData]:
         """Map raw rows to typed sector-perf snapshot data."""
         return FMPCachedSectorPerformanceSnapshotFetcher._transform(data)
 
 
 class FMPCachedIndustryPerformanceSnapshotFetcher(
-    Fetcher[_DateQueryParams, list[FMPCachedIndustryPerformanceSnapshotData]],
+    Fetcher[
+        _IndustrySnapshotQueryParams, list[FMPCachedIndustryPerformanceSnapshotData]
+    ],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/industry-performance-snapshot`` (#1213)."""
@@ -193,31 +223,31 @@ class FMPCachedIndustryPerformanceSnapshotFetcher(
     _query_field = "date"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _DateQueryParams:
+    def transform_query(params: dict[str, Any]) -> _IndustrySnapshotQueryParams:
         """Coerce raw params dict into the typed date-query object."""
-        return _DateQueryParams(**params)
+        return _IndustrySnapshotQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _DateQueryParams,
+        query: _IndustrySnapshotQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedIndustryPerformanceSnapshotFetcher._fetch(
-            query.date, credentials
+        return await FMPCachedIndustryPerformanceSnapshotFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _DateQueryParams, data: list, **kwargs: Any
+        query: _IndustrySnapshotQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedIndustryPerformanceSnapshotData]:
         """Map raw rows to typed industry-perf snapshot data."""
         return FMPCachedIndustryPerformanceSnapshotFetcher._transform(data)
 
 
 class FMPCachedSectorPeSnapshotFetcher(
-    Fetcher[_DateQueryParams, list[FMPCachedSectorPeSnapshotData]],
+    Fetcher[_SectorSnapshotQueryParams, list[FMPCachedSectorPeSnapshotData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/sector-pe-snapshot`` (#1216)."""
@@ -227,29 +257,29 @@ class FMPCachedSectorPeSnapshotFetcher(
     _query_field = "date"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _DateQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SectorSnapshotQueryParams:
         """Coerce raw params dict into the typed date-query object."""
-        return _DateQueryParams(**params)
+        return _SectorSnapshotQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _DateQueryParams,
+        query: _SectorSnapshotQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedSectorPeSnapshotFetcher._fetch(query.date, credentials)
+        return await FMPCachedSectorPeSnapshotFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _DateQueryParams, data: list, **kwargs: Any
+        query: _SectorSnapshotQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedSectorPeSnapshotData]:
         """Map raw rows to typed sector-PE snapshot data."""
         return FMPCachedSectorPeSnapshotFetcher._transform(data)
 
 
 class FMPCachedIndustryPeSnapshotFetcher(
-    Fetcher[_DateQueryParams, list[FMPCachedIndustryPeSnapshotData]],
+    Fetcher[_IndustrySnapshotQueryParams, list[FMPCachedIndustryPeSnapshotData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/industry-pe-snapshot`` (#1217)."""
@@ -259,29 +289,29 @@ class FMPCachedIndustryPeSnapshotFetcher(
     _query_field = "date"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _DateQueryParams:
+    def transform_query(params: dict[str, Any]) -> _IndustrySnapshotQueryParams:
         """Coerce raw params dict into the typed date-query object."""
-        return _DateQueryParams(**params)
+        return _IndustrySnapshotQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _DateQueryParams,
+        query: _IndustrySnapshotQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedIndustryPeSnapshotFetcher._fetch(query.date, credentials)
+        return await FMPCachedIndustryPeSnapshotFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _DateQueryParams, data: list, **kwargs: Any
+        query: _IndustrySnapshotQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedIndustryPeSnapshotData]:
         """Map raw rows to typed industry-PE snapshot data."""
         return FMPCachedIndustryPeSnapshotFetcher._transform(data)
 
 
 class FMPCachedHistoricalSectorPerformanceFetcher(
-    Fetcher[_SectorQueryParams, list[FMPCachedHistoricalSectorPerformanceData]],
+    Fetcher[_SectorHistoryQueryParams, list[FMPCachedHistoricalSectorPerformanceData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/historical-sector-performance`` (#1214)."""
@@ -292,31 +322,33 @@ class FMPCachedHistoricalSectorPerformanceFetcher(
     _query_field = "sector"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SectorQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SectorHistoryQueryParams:
         """Coerce raw params dict into the typed sector-query object."""
-        return _SectorQueryParams(**params)
+        return _SectorHistoryQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SectorQueryParams,
+        query: _SectorHistoryQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedHistoricalSectorPerformanceFetcher._fetch(
-            query.sector, credentials
+        return await FMPCachedHistoricalSectorPerformanceFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _SectorQueryParams, data: list, **kwargs: Any
+        query: _SectorHistoryQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedHistoricalSectorPerformanceData]:
         """Map raw rows to typed historical sector-perf data."""
         return FMPCachedHistoricalSectorPerformanceFetcher._transform(data)
 
 
 class FMPCachedHistoricalIndustryPerformanceFetcher(
-    Fetcher[_IndustryQueryParams, list[FMPCachedHistoricalIndustryPerformanceData]],
+    Fetcher[
+        _IndustryHistoryQueryParams, list[FMPCachedHistoricalIndustryPerformanceData]
+    ],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/historical-industry-performance`` (#1215)."""
@@ -327,31 +359,31 @@ class FMPCachedHistoricalIndustryPerformanceFetcher(
     _query_field = "industry"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _IndustryQueryParams:
+    def transform_query(params: dict[str, Any]) -> _IndustryHistoryQueryParams:
         """Coerce raw params dict into the typed industry-query object."""
-        return _IndustryQueryParams(**params)
+        return _IndustryHistoryQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _IndustryQueryParams,
+        query: _IndustryHistoryQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedHistoricalIndustryPerformanceFetcher._fetch(
-            query.industry, credentials
+        return await FMPCachedHistoricalIndustryPerformanceFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _IndustryQueryParams, data: list, **kwargs: Any
+        query: _IndustryHistoryQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedHistoricalIndustryPerformanceData]:
         """Map raw rows to typed historical industry-perf data."""
         return FMPCachedHistoricalIndustryPerformanceFetcher._transform(data)
 
 
 class FMPCachedHistoricalSectorPeFetcher(
-    Fetcher[_SectorQueryParams, list[FMPCachedHistoricalSectorPeData]],
+    Fetcher[_SectorHistoryQueryParams, list[FMPCachedHistoricalSectorPeData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/historical-sector-pe`` (#1218)."""
@@ -361,31 +393,29 @@ class FMPCachedHistoricalSectorPeFetcher(
     _query_field = "sector"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SectorQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SectorHistoryQueryParams:
         """Coerce raw params dict into the typed sector-query object."""
-        return _SectorQueryParams(**params)
+        return _SectorHistoryQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SectorQueryParams,
+        query: _SectorHistoryQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedHistoricalSectorPeFetcher._fetch(
-            query.sector, credentials
-        )
+        return await FMPCachedHistoricalSectorPeFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SectorQueryParams, data: list, **kwargs: Any
+        query: _SectorHistoryQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedHistoricalSectorPeData]:
         """Map raw rows to typed historical sector-PE data."""
         return FMPCachedHistoricalSectorPeFetcher._transform(data)
 
 
 class FMPCachedHistoricalIndustryPeFetcher(
-    Fetcher[_IndustryQueryParams, list[FMPCachedHistoricalIndustryPeData]],
+    Fetcher[_IndustryHistoryQueryParams, list[FMPCachedHistoricalIndustryPeData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/historical-industry-pe`` (#1219)."""
@@ -395,24 +425,24 @@ class FMPCachedHistoricalIndustryPeFetcher(
     _query_field = "industry"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _IndustryQueryParams:
+    def transform_query(params: dict[str, Any]) -> _IndustryHistoryQueryParams:
         """Coerce raw params dict into the typed industry-query object."""
-        return _IndustryQueryParams(**params)
+        return _IndustryHistoryQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _IndustryQueryParams,
+        query: _IndustryHistoryQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedHistoricalIndustryPeFetcher._fetch(
-            query.industry, credentials
+        return await FMPCachedHistoricalIndustryPeFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
     def transform_data(
-        query: _IndustryQueryParams, data: list, **kwargs: Any
+        query: _IndustryHistoryQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedHistoricalIndustryPeData]:
         """Map raw rows to typed historical industry-PE data."""
         return FMPCachedHistoricalIndustryPeFetcher._transform(data)

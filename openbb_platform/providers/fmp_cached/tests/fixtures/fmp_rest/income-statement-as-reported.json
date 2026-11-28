@@ -1,0 +1,80 @@
+{
+ "path": "/income-statement-as-reported",
+ "params": {
+  "symbol": "AAPL",
+  "limit": 2,
+  "period": "FY"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 2,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "fiscalYear": 2026,
+   "period": "FY",
+   "reportedCurrency": "USD",
+   "date": "2026-09-26",
+   "data": {
+    "revenuefromcontractwithcustomerexcludingassessedtax": 478834000000,
+    "costofgoodsandservicessold": 245232000000,
+    "grossprofit": 233602000000,
+    "researchanddevelopmentexpense": 45765000000,
+    "sellinggeneralandadministrativeexpense": 29774000000,
+    "operatingexpenses": 75539000000,
+    "operatingincomeloss": 158063000000,
+    "nonoperatingincomeexpense": 1174000000,
+    "incomelossfromcontinuingoperationsbeforeincometaxesextraordinaryitemsnoncontrollinginterest": 159237000000,
+    "incometaxexpensebenefit": 27062000000,
+    "netincomeloss": 132175000000,
+    "earningspersharebasic": 9.01,
+    "earningspersharediluted": 8.98,
+    "weightedaveragenumberofsharesoutstandingbasic": 14661935000,
+    "weightedaveragenumberofdilutedsharesoutstanding": 14720306000,
+    "othercomprehensiveincomelossforeigncurrencytransactionandtranslationadjustmentnetoftax": 12000000,
+    "othercomprehensiveincomelosscashflowhedgegainlossbeforereclassificationaftertax": 539000000,
+    "othercomprehensiveincomelosscashflowhedgegainlossreclassificationaftertax": -5000000,
+    "othercomprehensiveincomelosscashflowhedgegainlossafterreclassificationandtax": 544000000,
+    "othercomprehensiveincomeunrealizedholdinggainlossonsecuritiesarisingduringperiodnetoftax": -1464000000,
+    "othercomprehensiveincomelossreclassificationadjustmentfromaociforsaleofsecuritiesnetoftax": -57000000,
+    "othercomprehensiveincomelossavailableforsalesecuritiesadjustmentnetoftax": -1407000000,
+    "othercomprehensiveincomelossnetoftaxportionattributabletoparent": -851000000,
+    "comprehensiveincomenetoftax": 131324000000
+   }
+  },
+  {
+   "symbol": "AAPL",
+   "fiscalYear": 2025,
+   "period": "FY",
+   "reportedCurrency": "USD",
+   "date": "2025-09-27",
+   "data": {
+    "revenuefromcontractwithcustomerexcludingassessedtax": 416161000000,
+    "costofgoodsandservicessold": 220960000000,
+    "grossprofit": 195201000000,
+    "researchanddevelopmentexpense": 34550000000,
+    "sellinggeneralandadministrativeexpense": 27601000000,
+    "operatingexpenses": 62151000000,
+    "operatingincomeloss": 133050000000,
+    "nonoperatingincomeexpense": -321000000,
+    "incomelossfromcontinuingoperationsbeforeincometaxesextraordinaryitemsnoncontrollinginterest": 132729000000,
+    "incometaxexpensebenefit": 20719000000,
+    "netincomeloss": 112010000000,
+    "earningspersharebasic": 7.49,
+    "earningspersharediluted": 7.46,
+    "weightedaveragenumberofsharesoutstandingbasic": 14948500000,
+    "weightedaveragenumberofdilutedsharesoutstanding": 15004697000,
+    "othercomprehensiveincomelossforeigncurrencytransactionandtranslationadjustmentnetoftax": -267000000,
+    "othercomprehensiveincomelosscashflowhedgegainlossbeforereclassificationaftertax": 849000000,
+    "othercomprehensiveincomelosscashflowhedgegainlossreclassificationaftertax": 212000000,
+    "othercomprehensiveincomelosscashflowhedgegainlossafterreclassificationandtax": 637000000,
+    "othercomprehensiveincomeunrealizedholdinggainlossonsecuritiesarisingduringperiodnetoftax": 817000000,
+    "othercomprehensiveincomelossreclassificationadjustmentfromaociforsaleofsecuritiesnetoftax": -414000000,
+    "othercomprehensiveincomelossavailableforsalesecuritiesadjustmentnetoftax": 1231000000,
+    "othercomprehensiveincomelossnetoftaxportionattributabletoparent": 1601000000,
+    "comprehensiveincomenetoftax": 113611000000
+   }
+  }
+ ]
+}

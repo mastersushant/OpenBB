@@ -4,34 +4,42 @@
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openbb_fmp_cached import fmp_cached_provider
+from openbb_fmp_cached.routers import market_performance_router
 from openbb_fmp_cached.routers.market_performance_router import router
 from pydantic import ValidationError
 
 MODELS = {
-    "SectorPerformanceSnapshot": ("sector_performance_snapshot", "date"),
-    "IndustryPerformanceSnapshot": ("industry_performance_snapshot", "date"),
-    "SectorPeSnapshot": ("sector_pe_snapshot", "date"),
-    "IndustryPeSnapshot": ("industry_pe_snapshot", "date"),
+    "SectorPerformanceSnapshot": (
+        "sector_performance_snapshot",
+        ("date", "exchange", "sector"),
+    ),
+    "IndustryPerformanceSnapshot": (
+        "industry_performance_snapshot",
+        ("date", "exchange", "industry"),
+    ),
+    "SectorPeSnapshot": ("sector_pe_snapshot", ("date", "exchange", "sector")),
+    "IndustryPeSnapshot": ("industry_pe_snapshot", ("date", "exchange", "industry")),
     "HistoricalSectorPerformance": (
         "historical_sector_performance",
-        ("sector", "from", "to"),
+        ("sector", "from", "to", "exchange"),
     ),
     "HistoricalIndustryPerformance": (
         "historical_industry_performance",
-        ("industry", "from", "to"),
+        ("industry", "from", "to", "exchange"),
     ),
     "HistoricalSectorPe": (
         "historical_sector_pe",
-        ("sector", "from", "to"),
+        ("sector", "from", "to", "exchange"),
     ),
     "HistoricalIndustryPe": (
         "historical_industry_pe",
-        ("industry", "from", "to"),
+        ("industry", "from", "to", "exchange"),
     ),
 }
 
@@ -82,17 +90,58 @@ def test_empty_performance_responses_remain_empty():
         assert fetcher.transform_data(query, []) == []
 
 
-def test_cached_history_rejects_unimplemented_date_filters():
-    """Cached history never silently ignores fmp-only from/to filters."""
+def test_cached_history_accepts_date_window_and_exchange_but_not_unknown_filters():
+    """``from``/``to``/``exchange`` reach the fetcher (#1306); unknown names do not."""
     app = FastAPI()
     app.include_router(router.api_router)
-    response = TestClient(app).get(
+    client = TestClient(app)
+    rejected = client.get(
         "/historical_sector_performance",
-        params={
-            "provider": "fmp_cached",
-            "sector": "Technology",
-            "from": "2025-01-01",
-        },
+        params={"provider": "fmp_cached", "sector": "Technology", "url": "x"},
     )
-    assert response.status_code == 422
-    assert response.json()["detail"] == "Unknown query arguments: from"
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == "Unknown query arguments: url"
+
+    captured = {}
+
+    async def _capture(**kwargs):
+        captured["extra"] = kwargs["extra_params"]
+        return market_performance_router.OBBject(results=[], provider="fmp_cached")
+
+    with patch.object(market_performance_router, "_dispatch", side_effect=_capture):
+        accepted = client.request(
+            "GET",
+            "/historical_sector_performance",
+            params={
+                "provider": "fmp_cached",
+                "sector": "Technology",
+                "from": "2025-01-01",
+                "to": "2025-01-31",
+                "exchange": "NASDAQ",
+            },
+            json={},
+        )
+    assert accepted.status_code == 200
+    assert captured["extra"].exchange == "NASDAQ"
+
+
+def test_cached_snapshots_accept_exchange_and_group_filters():
+    app = FastAPI()
+    app.include_router(router.api_router)
+    client = TestClient(app)
+    for path, group in (
+        ("/sector_performance_snapshot", "sector"),
+        ("/industry_pe_snapshot", "industry"),
+    ):
+        response = client.get(
+            path,
+            params={
+                "provider": "fmp_cached",
+                "date": "2025-01-02",
+                "exchange": "NASDAQ",
+                group: "x",
+                "url": "u",
+            },
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Unknown query arguments: url"

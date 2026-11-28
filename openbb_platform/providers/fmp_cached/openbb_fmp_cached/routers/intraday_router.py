@@ -149,7 +149,7 @@ async def executive_compensation_benchmark(
 @_command(
     "HolidaysByExchange",
     "Get exchange holidays and timezone-aware sessions.",
-    {"exchange"},
+    {"exchange", "from", "to"},
 )
 async def holidays_by_exchange(
     cc: CommandContext,

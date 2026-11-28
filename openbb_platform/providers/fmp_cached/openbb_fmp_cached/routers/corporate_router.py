@@ -128,7 +128,7 @@ async def crowdfunding_offerings(
     "CrowdfundingOfferingsLatest",
     "Get latest crowdfunding offerings.",
     {"page", "limit"},
-    set(),
+    {"page", "limit"},
 )
 async def crowdfunding_offerings_latest(
     cc: CommandContext,
@@ -149,7 +149,12 @@ async def crowdfunding_offerings_search(
     return await _dispatch(**locals())
 
 
-@_command("DelistedCompanies", "List delisted companies.", {"page", "limit"}, set())
+@_command(
+    "DelistedCompanies",
+    "List delisted companies.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def delisted_companies(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -170,7 +175,10 @@ async def fundraising(
 
 
 @_command(
-    "FundraisingLatest", "Get latest fundraising records.", {"page", "limit"}, set()
+    "FundraisingLatest",
+    "Get latest fundraising records.",
+    {"page", "limit"},
+    {"page", "limit"},
 )
 async def fundraising_latest(
     cc: CommandContext,
@@ -230,7 +238,7 @@ async def ipos_prospectus(
     "MergersAcquisitionsLatest",
     "Get latest M&A records.",
     {"page", "limit"},
-    set(),
+    {"page", "limit"},
 )
 async def mergers_acquisitions_latest(
     cc: CommandContext,
@@ -255,7 +263,7 @@ async def mergers_acquisitions_search(
     "SecFilings8K",
     "List SEC 8-K filings by page.",
     {"from", "to", "page", "limit"},
-    {"page"},
+    {"from", "to", "page", "limit"},
 )
 async def sec_filings_8k(
     cc: CommandContext,

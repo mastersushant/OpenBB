@@ -211,7 +211,11 @@ async def profile_cik(
     return await _dispatch(**locals())
 
 
-@_command("IncomeStatementAsReported", "Get income statements as reported.", {"symbol"})
+@_command(
+    "IncomeStatementAsReported",
+    "Get income statements as reported.",
+    {"symbol", "limit", "period"},
+)
 async def income_statement_as_reported(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -222,7 +226,9 @@ async def income_statement_as_reported(
 
 
 @_command(
-    "BalanceSheetStatementAsReported", "Get balance sheets as reported.", {"symbol"}
+    "BalanceSheetStatementAsReported",
+    "Get balance sheets as reported.",
+    {"symbol", "limit", "period"},
 )
 async def balance_sheet_statement_as_reported(
     cc: CommandContext,
@@ -234,7 +240,9 @@ async def balance_sheet_statement_as_reported(
 
 
 @_command(
-    "CashFlowStatementAsReported", "Get cash flow statements as reported.", {"symbol"}
+    "CashFlowStatementAsReported",
+    "Get cash flow statements as reported.",
+    {"symbol", "limit", "period"},
 )
 async def cash_flow_statement_as_reported(
     cc: CommandContext,
@@ -248,7 +256,7 @@ async def cash_flow_statement_as_reported(
 @_command(
     "FinancialStatementFullAsReported",
     "Get full financial statements as reported.",
-    {"symbol"},
+    {"symbol", "limit", "period"},
 )
 async def financial_statement_full_as_reported(
     cc: CommandContext,
