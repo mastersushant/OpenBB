@@ -63,6 +63,7 @@ def web_env(tmp_path):
         "HERMES_WEBUI_STATE_DIR": str(state),
         "HERMES_WEBUI_EXTENSION_DIR": str(ext_dir),
         "HERMES_WEBUI_EXTENSION_MANIFEST": "manifest.json",
+        "OPENBB_WORKSPACE_QUERY_PROFILE": "hfp",
     }
     return profile_path, env, ext_dir
 
@@ -163,6 +164,25 @@ def test_webui_profile_requires_state_dir_and_manifest(web_env):
     assert comp.failed_layer == FailedLayer.CONFIG
     assert "state_dir_unset" in comp.detail
     assert "extension_manifest_not_manifest_json" in comp.detail
+
+
+@pytest.mark.parametrize("value", [None, "", "legacy", "other"])
+def test_webui_profile_requires_workspace_query_profile_hfp(web_env, value):
+    """#1343: HFP preflight fails closed unless the Workspace /query is disabled."""
+    profile_path, env, _ = web_env
+    env = {k: v for k, v in env.items() if k != "OPENBB_WORKSPACE_QUERY_PROFILE"}
+    if value is not None:
+        env["OPENBB_WORKSPACE_QUERY_PROFILE"] = value
+    comp = _component(profile_path, env, "webui_profile")
+    assert comp.failed_layer == FailedLayer.CONFIG
+    assert "workspace_query_profile_not_hfp" in comp.detail
+    assert comp.detail.count(",") == 0, "only the workspace problem is reported"
+
+
+def test_webui_profile_admitted_reports_query_delegation_disabled(web_env):
+    profile_path, env, _ = web_env
+    comp = _component(profile_path, env, "webui_profile")
+    assert "query_delegation=disabled" in comp.detail
 
 
 def test_webui_profile_requires_extension_dir_outside_git_and_pinned(web_env, tmp_path):

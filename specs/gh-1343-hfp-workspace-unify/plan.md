@@ -30,6 +30,23 @@ metric references), `plan.md` §3.1 (Workspace `/query` cutover) and §4 (output
   modify the submodule; keep changes to this repo's backend and document what the frontend needs.
 - Reverse-verify each load-bearing test (CLAUDE.md Testing Rules 7/11) and report evidence.
 
+Answers to the plan's open questions (lead, 2026-11-28, final):
+
+1. `OPENBB_WORKSPACE_QUERY_PROFILE` may select the profile (it can only make things stricter), and the HFP launch
+   path enforces it: the finance-web `webui_profile` preflight check reports `workspace_query_profile_not_hfp`
+   (CONFIG, fail closed) unless the env sets `hfp`. Preflight sees only its own env; the Workspace backend is launched
+   outside its view, so the owner launches the backend from the same env (§6 step 1). No new launcher.
+2. "Both UIs refer to the same run id" is met at the backend/id level in this PBI. Workspace widget rendering of exact
+   values needs frontend work in the separate Workspace repo (§5, §6); the Workspace submodule/sibling is not changed.
+3. `HFP_PRIVATE_METRIC_STORE` is accepted: default under a user-local dir outside the repo; the resolved path must be
+   outside the repo root (fail closed otherwise, same pattern as `Config._validate_outside_repo`); errors name only
+   the file name/code, never the full path.
+4. Kept: `HERMES_DELEGATION_QUALIFIED = False` reviewed constant with AST guard; `/query` 503
+   `query_delegation_disabled` before reading the body or building any model client; no fallback model; token
+   `mt1.<run>.<art>.<field>.<exp>.<mac>` with a subkey from `load_projection_key()`, 300 s default / 900 s cap;
+   `POST /metrics/hydrate` behind `SidecarGuard`; exact values only in `hfp_private_metrics`; `hfp.js` writes only
+   into `[data-hfp-private]` via `textContent`; T03 sentinel tests with hydrate as the positive control.
+
 ## 1. Findings (verified, read-only)
 
 | Asset | Where | Consequence |
