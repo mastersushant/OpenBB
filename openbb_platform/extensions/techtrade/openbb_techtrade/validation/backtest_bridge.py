@@ -46,6 +46,7 @@ from openbb_core.app.model.abstract.error import OpenBBError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import cost
     from openbb_backtest.models import BacktestConfig, ValidationReport
+
     from openbb_techtrade.models import TradePlan
 
 logger = logging.getLogger(__name__)
@@ -138,11 +139,11 @@ def _start_date(as_of: date, horizon_years: int) -> date:
 
 
 def plan_to_config(
-    plan: "TradePlan",
+    plan: TradePlan,
     *,
     horizon_years: int = DEFAULT_HORIZON_YEARS,
     BacktestConfig: type | None = None,  # noqa: N803 - mirrors backtest's name
-) -> "BacktestConfig":
+) -> BacktestConfig:
     """Translate a :class:`TradePlan` into a :class:`BacktestConfig` for validate (design §3).
 
     Pure translation -- no I/O, no openbb-backtest call. The shipped strategy is the
@@ -184,7 +185,7 @@ def plan_to_config(
     )
 
 
-def _strategy_params(plan: "TradePlan") -> dict[str, Any]:
+def _strategy_params(plan: TradePlan) -> dict[str, Any]:
     """Build the ``strategy_params`` dict passed to backtest's ``validate``.
 
     The registered :class:`~openbb_techtrade.validation.confluence_strategy.TechtradeConfluence`
@@ -199,13 +200,13 @@ def _strategy_params(plan: "TradePlan") -> dict[str, Any]:
 
 
 async def validate_plan(
-    plan: "TradePlan",
+    plan: TradePlan,
     *,
     method: str = "wfo",
     thresholds: dict[str, float] | None = None,
     horizon_years: int = DEFAULT_HORIZON_YEARS,
     provider: str | None = None,
-) -> tuple["TradePlan", "ValidationReport"]:
+) -> tuple[TradePlan, ValidationReport]:
     """Run openbb-backtest's :func:`validate` for ``plan`` and attach the report (design §4).
 
     The pure, async core behind ``obb.techtrade.validate`` (design Q-D

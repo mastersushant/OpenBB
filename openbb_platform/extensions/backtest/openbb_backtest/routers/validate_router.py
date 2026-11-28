@@ -360,6 +360,7 @@ def _tearsheet_nautilus(
     rolling_window: int,
     export: bool,
     strategy_params: dict[str, Any] | None,
+    *,
     selection: BackendSelection,
 ) -> TearSheet:
     """Tear sheet from one nautilus run via the shared ``execute_run`` path."""
@@ -570,7 +571,12 @@ async def tearsheet(
     selection = select_backend(None, config, "tearsheet")
     if selection.backend == "nautilus":
         nautilus_sheet = _tearsheet_nautilus(
-            config, engine, rolling_window, export, strategy_params, selection
+            config,
+            engine,
+            rolling_window,
+            export,
+            strategy_params,
+            selection=selection,
         )
         return OBBject(
             results=nautilus_sheet.model_copy(update={"backend_selection": selection})

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Reviewed backend cutover policy (#1358). Operator-controlled: change only by a reviewed commit, which must also update the sha256 pin in tests/unit/test_cutover.py. A rollback sets rollback=true (legacy default, nautilus refused).",
+  "description": "Reviewed backend cutover policy (#1358). Operator-controlled: change only by a reviewed commit, which must also update the sha256 pin in tests/unit/test_cutover.py. A rollback sets only rollback=true on the entry (that consumer/capability runs legacy; an explicit nautilus request is refused). The file is re-read when its mtime or size changes.",
   "entries": [
     {
       "consumer": "backtest.run",

@@ -77,8 +77,6 @@ class PolicyEntry(BaseModel):
                 raise ValueError(f"{key}: default nautilus needs qualified evidence")
             if self.nautilus != "opt_in":
                 raise ValueError(f"{key}: default nautilus but nautilus unavailable")
-            if self.rollback:
-                raise ValueError(f"{key}: a rolled-back capability defaults to legacy")
         return self
 
 
@@ -119,20 +117,43 @@ def load_policy(path: Path) -> tuple[CutoverPolicy, str]:
     try:
         data = json.loads(path.read_text("utf-8"))
         return CutoverPolicy.model_validate(data), policy_sha256(data)
-    except (OSError, ValueError, ValidationError) as exc:
+    except OSError as exc:
+        # Never interpolate the OSError itself: it carries the absolute path.
+        detail = exc.strerror or type(exc).__name__
+        raise CutoverPolicyError(
+            f"cutover policy {path.name} cannot be read: {detail}"
+            f" (errno {exc.errno})",
+            reason="policy_invalid",
+        ) from exc
+    except (ValueError, ValidationError) as exc:
         raise CutoverPolicyError(
             f"cutover policy {path.name} is invalid: {exc}", reason="policy_invalid"
         ) from exc
 
 
-@lru_cache(maxsize=1)
-def _packaged_policy() -> tuple[CutoverPolicy, str]:
-    return load_policy(POLICY_PATH)
+@lru_cache(maxsize=4)
+def _cached_policy(path: Path, mtime_ns: int, size: int) -> tuple[CutoverPolicy, str]:
+    """Load once per file state; the stat pair is only the cache key."""
+    del mtime_ns, size
+    return load_policy(path)
 
 
 def active_policy() -> tuple[CutoverPolicy, str]:
-    """Return the packaged reviewed policy and its sha256."""
-    return _packaged_policy()
+    """Return the packaged reviewed policy and the sha256 of what was loaded.
+
+    The cache is keyed by the file's ``(st_mtime_ns, st_size)``, so an edited
+    file (for example an operator rollback) is re-read on the next decision
+    without a process restart; the returned sha256 is that of the loaded file.
+    """
+    try:
+        stat = POLICY_PATH.stat()
+    except OSError as exc:
+        raise CutoverPolicyError(
+            f"cutover policy {POLICY_PATH.name} cannot be read:"
+            f" {exc.strerror or type(exc).__name__} (errno {exc.errno})",
+            reason="policy_invalid",
+        ) from exc
+    return _cached_policy(POLICY_PATH, stat.st_mtime_ns, stat.st_size)
 
 
 @contextmanager

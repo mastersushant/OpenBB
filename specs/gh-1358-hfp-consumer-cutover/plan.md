@@ -12,6 +12,13 @@ Synthetic data only. No brokerage capability, no broker credentials, no network 
 - T01: inventory every consumer of simulation/backtest results (REST/MCP routes, techtrade validate/tune/plan, portfolio_intel paper/replay, notebooks only as references) with their semantics (fills, costs, settlement, paper ledger, op ids). Qualify the TechTrade case alongside the independent portfolio cases using the existing synthetic/independent fixtures — agreement with the legacy engine is diagnostic, not an oracle.
 - T02: capability-by-capability backend selection (per consumer + capability), with an operator-controlled rollback switch that uses existing configuration/approval mechanisms (no new approval surface, no env flags the agent can set). Default for every consumer stays the LEGACY backend until that capability is marked qualified by recorded evidence; Nautilus is opt-in per capability. Every result records the chosen backend. No silent fallback: an unavailable/unqualified Nautilus capability fails closed with a clear code, never silently uses legacy, and a rollback never replays or duplicates paper effects. Paper ledgers and operation IDs stay distinct per backend; existing paper approvals are preserved and re-checked; no brokerage capability, no broker credentials, no network order paths.
 - Tests: consumer cutover/replay matrix with approval mismatch, duplicate delivery and rollback fixtures (synthetic data only). Reverse-verify each load-bearing test (CLAUDE.md Testing Rules 7/11) and report evidence.
+- Fix round 1 - F1: `rollback=true` is valid together with `default: nautilus`; the validator clause was dropped (it made one rollback invalidate the whole file). `default: nautilus` still needs `qualified` + evidence + `opt_in`.
+- F2: `_tearsheet_nautilus(..., *, selection)` is keyword-only (pylint R0917).
+- H1: policy read errors report only the file name, `strerror` and errno; never the absolute path.
+- H2: the pin and policy-validation tests moved to `test_cutover_policy.py` (no worker skip); worker-dependent tests stay in `test_cutover.py`.
+- H3: the policy cache is keyed by `(st_mtime_ns, st_size)`; a rollback edit applies without a restart (section 2.5).
+- H4: an AST scan test asserts no techtrade/portfolio_intel/story paper module imports the nautilus adapter, cutover or worker.
+- CI: `techtrade/validation/backtest_bridge.py` ruff findings (I001, 6x UP037) fixed.
 
 ## 1. T01 — consumer inventory and semantics
 
@@ -60,7 +67,7 @@ Entries are keyed by `(consumer, capability)`:
 | Field | Values | Rule |
 |---|---|---|
 | `nautilus` | `opt_in` \| `unavailable` | `unavailable` ⇒ an explicit nautilus request fails closed `capability_unavailable` |
-| `default` | `legacy` \| `nautilus` | `nautilus` requires `qualified: true`, non-empty `evidence`, `nautilus: opt_in`, `rollback: false` |
+| `default` | `legacy` \| `nautilus` | `nautilus` requires `qualified: true`, non-empty `evidence`, `nautilus: opt_in` (`rollback` may be set alongside it) |
 | `qualified` | bool | `true` requires non-empty `evidence` |
 | `evidence` | list of references (issue / commit / artifact sha) | recorded, never inferred |
 | `rollback` | bool | operator switch: the capability runs legacy by default and an explicit nautilus request fails closed `capability_rolled_back` (never silently legacy) |
@@ -94,6 +101,14 @@ additive). Every routed result records the selection.
 - Story jobs: an explicit backend is part of `payload_digest`, so the same operation id with another backend is a 409. A
   re-delivered operation id after a rollback returns the first job and its recorded backend (no re-run, no legacy replay); a new
   operation under a rolled-back capability fails closed.
+
+### 2.5 Operator rollback
+To roll a cut-over capability back, set only `"rollback": true` on its entry (leave `default`, `qualified` and `evidence`
+as they are) and update the `POLICY_SHA256` pin in the same reviewed commit. That entry alone then runs legacy by default and
+refuses an explicit nautilus request (`capability_rolled_back`); every other consumer is unaffected. No process restart is
+needed: the policy cache is keyed by the file's `(st_mtime_ns, st_size)`, so an edited file is re-read on the next decision, and
+the `policy_sha256` recorded on a result is that of the file actually loaded. A malformed edit fails closed (`policy_invalid`)
+for every consumer until fixed.
 
 ## 3. T03 — retirement candidates (DEFERRED; remove nothing now)
 
