@@ -52,4 +52,8 @@ def test_legacy_numbers_unchanged(captured, key):
     ):
         if extra in got and extra not in want:
             assert got.pop(extra) == default, extra
+    # #1358 records the policy-selected backend on every result (additive).
+    selection = got.pop("backend_selection")
+    assert selection["backend"] == "legacy"
+    assert selection["source"] == "default"
     assert got == want

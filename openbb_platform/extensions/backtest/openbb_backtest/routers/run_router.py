@@ -38,6 +38,7 @@ from openbb_backtest.interfaces import (
 )  # noqa: F401, E402
 from openbb_backtest.modeled_differences import MODELED_DIFFERENCES
 from openbb_backtest.models import (
+    BackendSelection,
     BacktestConfig,
     BacktestResult,
     ReconciliationReport,
@@ -47,10 +48,10 @@ from openbb_backtest.models import (
 )
 from openbb_backtest.router_helpers import (
     build_feed,
-    resolve_backend,
     resolve_engine,
     resolve_provider,
     sanitize_result,
+    select_backend,
 )
 
 logger = logging.getLogger(__name__)
@@ -181,6 +182,7 @@ def execute_run(  # pylint: disable=too-many-arguments
     provider: str | None = None,
     feed: DataFeed | None = None,
     nautilus: Any = None,
+    selection: BackendSelection | None = None,
 ) -> BacktestResult:
     """Shared ``run`` path for the route and the CLIs (#1356); sanitized result.
 
@@ -190,8 +192,14 @@ def execute_run(  # pylint: disable=too-many-arguments
     worker and never falls back to the legacy engines. ``nautilus`` (the
     argument) is an optional
     :class:`~openbb_backtest.adapters.nautilus.backend.NautilusOptions`.
+    The backend comes from the reviewed cutover policy (#1358) for the
+    current consumer's ``run`` capability unless a caller that already
+    selected passes ``selection``; it is recorded in
+    ``result.provenance.selection``.
     """
-    backend_name, source = resolve_backend(backend, config)
+    if selection is None:
+        selection = select_backend(backend, config, "run")
+    backend_name, source = selection.backend, selection.source
     if backend_name == "nautilus":
         selected = engine if engine.strip().lower() != "auto" else config.engine
         if (
@@ -212,7 +220,7 @@ def execute_run(  # pylint: disable=too-many-arguments
             backend_source=source,
             options=nautilus,
         )
-        return sanitize_result(result)
+        return sanitize_result(_with_selection(result, selection))
     result = _run_legacy(
         config,
         engine=engine,
@@ -225,8 +233,23 @@ def execute_run(  # pylint: disable=too-many-arguments
         backend_source=source,
         engine=result.engine_used,
         strategy_review="unreviewed",
+        selection=selection,
     )
     return sanitize_result(result.model_copy(update={"provenance": provenance}))
+
+
+def _with_selection(
+    result: BacktestResult, selection: BackendSelection
+) -> BacktestResult:
+    """Record ``selection`` on the result's provenance (never drops fields)."""
+    if result.provenance is None:
+        raise BackendSelectionError(
+            "nautilus result carries no provenance; refusing to record a backend"
+            " that cannot be verified.",
+            reason="missing_provenance",
+        )
+    provenance = result.provenance.model_copy(update={"selection": selection})
+    return result.model_copy(update={"provenance": provenance})
 
 
 def _sweep_nautilus(
@@ -249,6 +272,8 @@ def _reconcile_nautilus(
     strict: bool,
     tolerance: float | None,
     provider: str | None,
+    *,
+    selection: BackendSelection,
 ) -> ReconciliationReport:
     """Diagnostic comparison: nautilus reference vs the legacy event engine.
 
@@ -267,7 +292,10 @@ def _reconcile_nautilus(
             reason="reconcile_not_a_gate",
         )
     reference = execute_run(
-        config, strategy_params=strategy_params, nautilus=_nautilus_options()
+        config,
+        strategy_params=strategy_params,
+        nautilus=_nautilus_options(),
+        selection=selection,
     )
     legacy_params = dict(strategy_params or {})
     legacy_params.pop("execution", None)
@@ -288,6 +316,7 @@ def _reconcile_nautilus(
         candidate_engine=candidate.engine_used,
         diagnostic_only=True,
         modeled_differences=list(MODELED_DIFFERENCES),
+        backend_selection=selection,
     )
 
 
@@ -424,8 +453,12 @@ async def sweep(
     OBBject[SweepResult]
         Per-combo metrics plus the best combo and its metrics.
     """
-    if resolve_backend(None, config)[0] == "nautilus":
-        return OBBject(results=_sweep_nautilus(config, param_grid, rank_by))
+    selection = select_backend(None, config, "sweep")
+    if selection.backend == "nautilus":
+        result = _sweep_nautilus(config, param_grid, rank_by)
+        return OBBject(
+            results=result.model_copy(update={"backend_selection": selection})
+        )
     from openbb_backtest.engine.vectorized import sweep as _engine_sweep
 
     provider_name = resolve_provider(provider)
@@ -444,6 +477,7 @@ async def sweep(
         best=engine_result.best,
         best_metrics=engine_result.best_metrics,
         rank_by=engine_result.rank_by,
+        backend_selection=selection,
     )
     return OBBject(results=model)
 
@@ -495,10 +529,16 @@ def reconcile(
     OBBject[ReconciliationReport]
         Whether the engines agreed and the largest equity divergence observed.
     """
-    if resolve_backend(None, config)[0] == "nautilus":
+    selection = select_backend(None, config, "reconcile")
+    if selection.backend == "nautilus":
         return OBBject(
             results=_reconcile_nautilus(
-                config, strategy_params, strict, tolerance, provider
+                config,
+                strategy_params,
+                strict,
+                tolerance,
+                provider,
+                selection=selection,
             )
         )
     from openbb_backtest.engine.reconcile import reconcile as _engine_reconcile
@@ -530,5 +570,6 @@ def reconcile(
             tolerance=report.tolerance,
             reference_engine=report.reference_engine,
             candidate_engine=report.candidate_engine,
+            backend_selection=selection,
         )
     )

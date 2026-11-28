@@ -206,16 +206,19 @@ def run_single_name(payload: BaseModel) -> dict[str, Any]:
 def run_backtest(payload: BaseModel) -> dict[str, Any]:
     """Run one backtest through ``obb.backtest.run``'s implementation."""
     # pylint: disable=import-outside-toplevel
+    from openbb_backtest.cutover import consumer_scope
     from openbb_backtest.routers import run_router
 
     request = cast(Any, payload)
-    result = asyncio.run(
-        run_router.run(
-            request.config,
-            engine=request.engine,
-            strategy_params=request.strategy_params or None,
+    # #1358: the cutover policy decides the backend for this consumer.
+    with consumer_scope("story.backtest"):
+        result = asyncio.run(
+            run_router.run(
+                request.config,
+                engine=request.engine,
+                strategy_params=request.strategy_params or None,
+            )
         )
-    )
     return result.results.model_dump(mode="json")
 
 
