@@ -1,5 +1,5 @@
 {
-  "_comment": "Input-schema sha256 (tool_input_schema_sha256) of every story_* MCP tool in the portfolio-ops profile, captured from origin/portfolio @ 1f9d16208 before #1341 (story_run_cancel was added by #1341 T02 and story_run_outcome by T03, both additive). story_run_create is excluded: it gains the optional binding input (#1341 D7). story_risk_contribution, story_catalyst_calendar and story_xray_evidence were added by #1348 (additive); story_scenario_evidence by #1351 (additive).",
+  "_comment": "Input-schema sha256 (tool_input_schema_sha256) of every story_* MCP tool in the portfolio-ops profile, captured from origin/portfolio @ 1f9d16208 before #1341 (story_run_cancel was added by #1341 T02 and story_run_outcome by T03, both additive). story_run_create is excluded: it gains the optional binding input (#1341 D7). story_risk_contribution, story_catalyst_calendar and story_xray_evidence were added by #1348 (additive); story_scenario_evidence by #1351 (additive). story_filing_evidence, story_vendor_reconciliation, story_phase_evidence and story_reconcile_memo were added by #1350 (additive).",
   "captured_from": "origin/portfolio@1f9d16208",
   "profile": "portfolio-ops",
   "tools": {
@@ -45,6 +45,10 @@
     "story_scenario_evidence": "bab60b29c8f0d6b5b23adf25b95ed389e3e1ac924d252ded71c3e0f4e068ee65",
     "story_single_name_analysis": "2dab836a6e6ce98317a94eff49998b00bdce0379c8a8dfbaa34afaf3f055b937",
     "story_whatif_diff": "8e660482cd91b0d5b12ed484228c8d39085c8484f6bbdff065f2ac446587fe99",
-    "story_xray_evidence": "03e7c991a0b55005f949058ba006c34a6d8de1a0b5bcd4d130d0bad78cf6c530"
+    "story_xray_evidence": "03e7c991a0b55005f949058ba006c34a6d8de1a0b5bcd4d130d0bad78cf6c530",
+    "story_filing_evidence": "14a76f77b764d15e1e8200aca28d1692298f40c302cff2a7ff53a84571568c00",
+    "story_vendor_reconciliation": "f2ab010d6a7a3bfd323ed802e1d160fa00bc07ca8ba14c3ed8fb3f94dc179810",
+    "story_phase_evidence": "f41f5337f8cb918b7de20d3ff0775412847cd9a0ddbc08c90c17c3cb4e2de154",
+    "story_reconcile_memo": "c5456ef949d85f17738823d308870f8098f7b81b99d3329227babb3fa63e7625"
   }
 }

@@ -25,7 +25,8 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from openbb_core.app.service.auth_service import AuthService
 from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger(__name__)
@@ -796,8 +797,14 @@ def _vendor_snapshot(
 def build_router() -> APIRouter:
     """Routes for the four filing-reconciliation tools."""
     router = APIRouter(prefix="/api/v1/story/analytics/filing", tags=["story"])
+    authenticated = [Depends(AuthService().auth_hook)]
 
-    @router.post("/evidence", operation_id="story_filing_evidence")
+    @router.post(
+        "/evidence",
+        operation_id="story_filing_evidence",
+        dependencies=authenticated,
+        openapi_extra={"mcp_config": {"name": "story_filing_evidence"}},
+    )
     def story_filing_evidence(request: FilingEvidenceRequest) -> FilingEvidence:
         """Public SEC filing facts for the eight W2 checks, with provenance."""
         symbol = request.symbol.upper()
@@ -817,7 +824,12 @@ def build_router() -> APIRouter:
             )
         return evidence
 
-    @router.post("/reconciliation", operation_id="story_vendor_reconciliation")
+    @router.post(
+        "/reconciliation",
+        operation_id="story_vendor_reconciliation",
+        dependencies=authenticated,
+        openapi_extra={"mcp_config": {"name": "story_vendor_reconciliation"}},
+    )
     def story_vendor_reconciliation(
         request: ReconciliationRequest,
     ) -> ReconciliationReport:
@@ -830,12 +842,22 @@ def build_router() -> APIRouter:
             _vendor_snapshot(symbol, request.as_of),
         )
 
-    @router.post("/phases", operation_id="story_phase_evidence")
+    @router.post(
+        "/phases",
+        operation_id="story_phase_evidence",
+        dependencies=authenticated,
+        openapi_extra={"mcp_config": {"name": "story_phase_evidence"}},
+    )
     def story_phase_evidence(request: PhaseEvidenceRequest) -> PhaseEvidenceResponse:
         """Gate, verdict and source timestamp of each pipeline phase."""
         return phase_evidence(request.analysis)
 
-    @router.post("/memo", operation_id="story_reconcile_memo")
+    @router.post(
+        "/memo",
+        operation_id="story_reconcile_memo",
+        dependencies=authenticated,
+        openapi_extra={"mcp_config": {"name": "story_reconcile_memo"}},
+    )
     def story_reconcile_memo(request: MemoRequest) -> Memo:
         """Scorecard and differences vs. pipeline, with abstention."""
         return memo(request.reconciliation, request.phases)
