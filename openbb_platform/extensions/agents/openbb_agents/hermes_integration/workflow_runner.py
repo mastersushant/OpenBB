@@ -108,6 +108,34 @@ XRAY_RETURNS: tuple[tuple[str, float, str, str], ...] = (
     ("SYN-GLD", 0.020, "r4", XRAY_AS_OF),
     ("SYN-NOFILE", 0.010, "r1", "2026-11-20"),
 )
+# Scenario vs do-nothing (#1351, plan.md section 3): (symbol, weight, group,
+# price, period return); trades move 25,000 from SYN-AAA to SYN-DDD.
+SCENARIO_AS_OF = "2026-10-30"
+SCENARIO_HOLDINGS: tuple[tuple[str, float, str, float, float], ...] = (
+    ("SYN-AAA", 0.50, "tech", 100.0, 0.12),
+    ("SYN-BBB", 0.25, "tech", 50.0, 0.06),
+    ("SYN-CCC", 0.15, "energy", 40.0, -0.04),
+    ("SYN-DDD", 0.10, "bonds", 20.0, 0.02),
+)
+SCENARIO_TRADES: tuple[tuple[str, float], ...] = (("SYN-AAA", -250), ("SYN-DDD", 1250))
+SCENARIO_BENCHMARK: tuple[tuple[str, float, float], ...] = (
+    ("tech", 0.40, 0.08),
+    ("energy", 0.20, -0.02),
+    ("bonds", 0.40, 0.01),
+)
+SCENARIO_BASKET: tuple[tuple[str, float], ...] = (
+    ("SYN-ETF-A", 0.40),
+    ("SYN-ETF-B", 0.20),
+    ("SYN-ETF-C", 0.20),
+    ("SYN-ETF-D", 0.10),
+    ("SYN-ETF-E", 0.10),
+)
+SCENARIO_SOURCES: tuple[tuple[str, str, str], ...] = (
+    ("whatif", "prices", "market"),
+    ("attribution", "returns", "market"),
+    ("attribution", "benchmark:SYN-BENCH", "reference"),
+    ("analyst_basket", "basket", "reference"),
+)
 _CHECKPOINT_TOOL = "story_run_checkpoint"
 _CREATE_TOOL = "story_run_create"
 _GET_TOOL = "story_run_get"
@@ -122,6 +150,7 @@ _PURE_TOOLS = frozenset(
         # calendar that changed fails resume (resume_output_mismatch).
         "story_catalyst_calendar",
         "story_xray_evidence",
+        "story_scenario_evidence",
     }
 )
 _OUTCOME_TOOL = "story_run_outcome"
@@ -214,8 +243,46 @@ def _ordered(manifest: WorkflowManifest) -> list[Any]:
     return ordered
 
 
+def _scenario_inputs() -> dict[str, Any]:
+    """Synthetic inputs of ``synthetic.scenario_baskets`` (#1351)."""
+    return {
+        "as_of": SCENARIO_AS_OF,
+        "mode": "synthetic",
+        "holdings": [
+            {"symbol": s, "weight": w, "group": g}
+            for s, w, g, _, _ in SCENARIO_HOLDINGS
+        ],
+        "prices": {s: p for s, _, _, p, _ in SCENARIO_HOLDINGS},
+        "trades": [{"symbol": s, "delta_shares": d} for s, d in SCENARIO_TRADES],
+        "symbol_returns": [
+            {"symbol": s, "period_return": r} for s, _, _, _, r in SCENARIO_HOLDINGS
+        ],
+        "benchmark": {
+            "name": "SYN-BENCH",
+            "groups": [
+                {"group": g, "weight": w, "period_return": r}
+                for g, w, r in SCENARIO_BENCHMARK
+            ],
+        },
+        "analyst_basket": [{"symbol": s, "weight": w} for s, w in SCENARIO_BASKET],
+        "sources": [
+            {
+                "section": section,
+                "source": source,
+                "kind": kind,
+                "mode": "synthetic",
+                "provider": "synthetic",
+                "as_of": SCENARIO_AS_OF,
+            }
+            for section, source, kind in SCENARIO_SOURCES
+        ],
+    }
+
+
 def synthetic_inputs(workflow_id: str) -> dict[str, Any]:
     """Return the fixed synthetic inputs of a shipped workflow."""
+    if workflow_id == "synthetic.scenario_baskets":
+        return _scenario_inputs()
     if workflow_id == "synthetic.lookthrough_xray":
         return {
             "as_of": XRAY_AS_OF,
@@ -290,6 +357,10 @@ def _xray_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
     return {"as_of": ctx["inputs"]["as_of"], **named}
 
 
+def _scenario_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    return json.loads(json.dumps(ctx["inputs"]))
+
+
 def _concentration_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
     return {"weights": _weights(ctx)}
 
@@ -308,6 +379,16 @@ _RISK_COLUMNS = (
     "excluded",
 )
 _EVENT_COLUMNS = ("symbol", "date", "event_type")
+_COMPARISON_COLUMNS = (
+    "section",
+    "metric",
+    "baseline",
+    "scenario",
+    "delta",
+    "status",
+    "provenance",
+    "blocks",
+)
 
 
 def _joined(items: Sequence[Mapping[str, Any]], *keys: str) -> str:
@@ -315,8 +396,37 @@ def _joined(items: Sequence[Mapping[str, Any]], *keys: str) -> str:
     return "; ".join("@".join(str(i.get(k)) for k in keys) for i in items)
 
 
+def _comparison_table(output: Mapping[str, Any]) -> dict[str, Any]:
+    """Scenario rows; a blocked section is one row with its codes, no values."""
+    rows: list[list[Any]] = []
+    for section in output.get("sections") or []:
+        name = section.get("section")
+        meta = [
+            section.get("status"),
+            _joined(
+                section.get("sources") or [], "source", "provider", "mode", "as_of"
+            ),
+            _joined(section.get("blocks") or [], "code", "subject"),
+        ]
+        mine = [c for c in output["comparisons"] if c.get("section") == name]
+        rows += [
+            [
+                name,
+                c.get("metric"),
+                c.get("baseline"),
+                c.get("scenario"),
+                c.get("delta"),
+            ]
+            + meta
+            for c in mine
+        ] or [[name, None, None, None, None] + meta]
+    return {"columns": list(_COMPARISON_COLUMNS), "rows": rows}
+
+
 def evidence_table(output: Mapping[str, Any]) -> dict[str, Any]:
     """Render one engine output as the evidence table written for it."""
+    if isinstance(output.get("comparisons"), list):
+        return _comparison_table(output)
     if isinstance(output.get("positions"), list):
         rows = [[p["key"], p["weight"]] for p in output["positions"]]
         return {"columns": ["key", "weight"], "rows": rows}
@@ -381,6 +491,7 @@ _ARGUMENTS: Mapping[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
     "story_risk_contribution": _risk_args,
     "story_catalyst_calendar": _catalyst_args,
     "story_xray_evidence": _xray_args,
+    "story_scenario_evidence": _scenario_args,
     _CHECKPOINT_TOOL: _checkpoint_args,
 }
 

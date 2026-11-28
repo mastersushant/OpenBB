@@ -123,3 +123,17 @@ eff-N 3.846154, top1 0.40, kill_shot 0.08; Δ HHI −0.085, Δ top1 −0.10, Δ 
 
 - Q1: Should the analyst-basket section also carry the basket backtest vs a benchmark? It is simulation-dependent;
   this PBI only records/validates `BackendSelection` provenance and leaves the run to the Nautilus track.
+
+## Implementation notes (2026-11-28)
+
+- Tool `story_scenario_evidence` (`story_adapters/scenario_evidence.py`), routed through `compose_attribution_app`;
+  input-schema pin `bab60b29…`; live portfolio-ops profile now lists 468 tools.
+- Workflow `synthetic.scenario_baskets` (3 stages: `scenario`, `scenario_table`, `checkpoint`); runner adds
+  `SCENARIO_*` synthetic inputs (equal to the fixture inputs; a test guards drift), `_scenario_args`,
+  `story_scenario_evidence` in `_PURE_TOOLS`, and an `evidence_table` `comparisons` branch (columns section, metric,
+  baseline, scenario, delta, status, provenance `source@provider@mode@as_of`, blocks `code@subject`; a blocked section
+  is one row with null values). `synthetic.basket_xray` / `synthetic.lookthrough_xray` untouched.
+- Journey `web/scenario_journey.py` reuses `journey.synthetic_stack` unchanged (refusing counted seams): outcome
+  `succeeded`, 3 stages, 2 artifacts (table + job record) sha-matched, `provider_calls == {}`, egress refused 0.
+- Group with no portfolio holding (e.g. a scenario that sells all energy) has no portfolio return: blocked as
+  `fixture_gap` `scenario_group:<g>` / `baseline_group:<g>` rather than assuming r_p = r_b.
