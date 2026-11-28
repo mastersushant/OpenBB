@@ -14,6 +14,18 @@ Synthetic data only. No live DB, no live FMP call in tests, no notebook.
 - T03: exercise the combined x-ray through the Hermes workflow path (the in-process journey/probe pattern from #1342, synthetic data, provider seams refused or fixture-backed, `provider_calls` asserted) — no notebooks, no live FMP calls, no live DBs (`openbb_fmp_cache_test`/`openbb_fmp_cache` are off-limits). Rendering in the real UI is an owner LIVE step: write exact steps in the plan; extend the existing run-card/artifact display only if needed and only through the #1342 closed-vocabulary card builder.
 - Catalyst data: if an engine needs provider data, use fixture-backed seams in tests; real-path checks use fmp_cached only; if an endpoint is missing in fmp_cached, follow the CLAUDE.md fallback rule but do NOT file a new issue yourself — report it to the lead.
 - Reverse-verify each load-bearing test (Testing Rules 7/11) and report evidence.
+- Q1 (lead, final): Brinson attribution stays with HFP-P12 (#1351); not in this PBI.
+- Q2 (lead, final): if adding the N-PORT filing period to `story_basket_effective_positions` output is purely
+  additive (new optional field; existing fields unchanged) and only requires updating its contract schema pin, do it
+  here so look-through as-of is known; otherwise keep `as_of_unknown` and record the follow-up. Never change existing
+  field meanings.
+- Q3 (lead, final): defer limitation codes on the run card; the evidence table view is enough unless the owner's
+  LIVE step shows otherwise.
+- Keep: no reimplemented engines; the three tools in `story_adapters/xray_evidence.py`; sibling workflow
+  `synthetic.lookthrough_xray` through the existing registry/admission (`synthetic.basket_xray` and its #1342 tests
+  untouched); policy-asset edits as listed in §1; closed six-code vocabulary; excluded names visible with null
+  contribution; no forward-fill; loud-empty warning; fixture-backed counted seams, zero egress; expected values only
+  from the hand derivations.
 
 ## 1. Engine to workflow mapping (T01)
 
@@ -77,8 +89,10 @@ Derivations (by hand):
   2026-12-05 (not held → dropped by the engine); dividend feed raises (absent provider data); splits feed empty.
   Timeline: [SYN-B earnings 2026-12-03, SYN-A earnings 2026-12-10]. Coverage = feeds read / requested = 2/3.
 - Expected limitations (closed vocabulary): `missing_constituents` SYN-NOFILE (look-through),
-  `opaque_position` SYN-GLD (look-through), `as_of_unknown` N-PORT SYN-ETF (the tool reports no filing period),
-  `mismatched_as_of` SYN-NOFILE (risk), `provider_data_absent` dividend (catalysts). Overall status `partial`.
+  `opaque_position` SYN-GLD (look-through), `mismatched_as_of` N-PORT SYN-ETF (look-through: after Q2 the fixture's
+  N-PORT rows carry period 2026-09-30, which differs from the x-ray as-of 2026-11-27; a fund with no period still
+  reads `as_of_unknown`, covered by its own test), `mismatched_as_of` SYN-NOFILE (risk), `provider_data_absent`
+  dividend (catalysts). Overall status `partial`; `coverage_min` = 2/3 (catalysts).
 
 ## 3. Coverage / as-of schema (T02) — `story_xray_evidence` output
 
@@ -133,10 +147,32 @@ with `null` contribution.
 - Q3: Should the run card show limitation codes (via the #1342 `_code` card builder, read from the `xray` artifact)?
   Recommended only if the LIVE step shows the table view is not enough.
 
+## Implementation notes (2026-11-28)
+
+- **Q2 done, purely additive.** `_nport_rows` rows gain `period_ending` (from the SEC result's
+  `results_metadata.period_ending`); the engine ignores the extra key. `EffectivePositionsResponse` gains
+  `nport_as_of: [{symbol, period_ending}]` (default `[]`). Input schema and every existing pin unchanged
+  (`story_basket_effective_positions` stays `b52c70ae…`); `synthetic.basket_xray` untouched.
+- **Deviation: `story_catalyst_calendar` is in `_PURE_TOOLS`.** Plan-started runs go through the runner's resume
+  path, and a reused-but-not-recomputed catalyst stage would leave the `xray` stage without its input. With the
+  explicit `as_of` the read is reproducible; a changed calendar fails resume (`resume_output_mismatch`), the same
+  guard `story_basket_effective_positions` (also a provider read) already has.
+- `_calendar_rows` maps each provider model's date field (`report_date`, `ex_dividend_date`, `date`) to `date`
+  and coerces datetimes to dates. Finding for the lead: `routers/events_router._row_to_event` reads `row.date`, which
+  the standard earnings and dividend models do not have (they use `report_date` / `ex_dividend_date`), so
+  `obb.portfolio_intel.events.timeline` silently drops all earnings and dividend rows. Not fixed here (no engine
+  change); the seam contract test guards the new path.
+- Concentration section: source `effective_positions` at the x-ray as-of, coverage = look-through coverage; it
+  inherits (does not duplicate) the look-through limitations. Risk sources are `returns:<symbol>`, catalysts
+  `calendar:<kind>`, look-through `nport:<fund>`; limitations are deduplicated per (code, subject) within a section.
+- Journey: 6 artifacts per run (5 evidence tables + the job's own `story.workflow_run-*` record, which is where the
+  11 stage results are read from).
+
 ## Handoff (2026-11-28, context budget)
 
-Status: plan and design complete; implementation **not started** (the context budget of this session was spent on
-discovery). Next agent: implement T01-T03 exactly as above, starting from `story_adapters/xray_evidence.py`, the
+Status (update): T01-T03 implemented and committed on this branch (see git log); Q2 done additively; Q3 deferred.
+Remaining: owner LIVE steps §5; lead-side review gates. Original status: plan and design complete; implementation
+**not started** (the context budget of this session was spent on discovery). Next agent: implement T01-T03 exactly as above, starting from `story_adapters/xray_evidence.py`, the
 fixture JSON in §2 and the policy/pin updates in §1. Verified facts to reuse: the live portfolio-ops profile has 464
 tools; `synthetic.basket_xray` schema pins come from `workflow_admit.live_tool_hashes()`; traceability
 (`notebook_guide/traceability.py` `WORKFLOW_STORY_MAP`) is optional and can map `effective`/`concentration` to
