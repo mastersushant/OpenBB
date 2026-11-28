@@ -254,3 +254,13 @@ def test_seam_contract_vendor_snapshot_fields():
         "operating_income",
         "weighted_average_diluted_shares_outstanding",
     }
+
+
+def test_fiscal_period_mismatch_is_unknown_not_compared(monkeypatch, calls):
+    """Vendor fiscal year ends in June; the filing in December: no comparison."""
+    vendor = copy.deepcopy(FIXTURE["vendor"])
+    for period in vendor["annual"]:
+        period["period_ending"] = period["period_ending"][:4] + "-06-30"
+    _, report, _ = _run(_client(monkeypatch, calls, vendor=vendor))
+    assert _status(report)["cash"] == "unknown"
+    assert _codes(report, "cash") == {"period_not_matched"}
