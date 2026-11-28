@@ -1,0 +1,102 @@
+{
+  "_comment": "Hand-derived expected values for the #1348 look-through x-ray (plan.md section 2). Synthetic tickers only. Every expected number below was worked out by hand from the inputs, never by running the code under test.",
+  "as_of": "2026-11-27",
+  "inputs": {
+    "basket": [
+      {"symbol": "SYN-ETF", "weight": 0.40},
+      {"symbol": "SYN-A", "weight": 0.25},
+      {"symbol": "SYN-B", "weight": 0.05},
+      {"symbol": "SYN-GLD", "weight": 0.15},
+      {"symbol": "SYN-NOFILE", "weight": 0.15}
+    ],
+    "equity_etfs": ["SYN-ETF", "SYN-NOFILE"],
+    "commodity_trusts": ["SYN-GLD"],
+    "nport": {
+      "SYN-ETF": [
+        {"name": "Syn Alpha Inc", "weight": 0.50, "asset_category": "EC", "period_ending": "2026-09-30"},
+        {"name": "Syn Beta Corp", "weight": 0.30, "asset_category": "EC", "period_ending": "2026-09-30"},
+        {"name": "Syn Gamma Ltd", "weight": 0.20, "asset_category": "EC", "period_ending": "2026-09-30"}
+      ]
+    },
+    "nport_unavailable": ["SYN-NOFILE"],
+    "_hadamard": "r1..r4 are rows 2-5 of the Sylvester Hadamard H8: zero mean, mutually orthogonal, so the ddof=1 sample covariance is diagonal with variance 8 s^2 / 7.",
+    "hadamard": {
+      "r1": [1, -1, 1, -1, 1, -1, 1, -1],
+      "r2": [1, 1, -1, -1, 1, 1, -1, -1],
+      "r3": [1, -1, -1, 1, 1, -1, -1, 1],
+      "r4": [1, 1, 1, 1, -1, -1, -1, -1]
+    },
+    "returns": [
+      {"symbol": "SYN-ETF", "scale": 0.010, "row": "r1", "as_of": "2026-11-27"},
+      {"symbol": "SYN-A", "scale": 0.016, "row": "r2", "as_of": "2026-11-27"},
+      {"symbol": "SYN-B", "scale": 0.060, "row": "r3", "as_of": "2026-11-27"},
+      {"symbol": "SYN-GLD", "scale": 0.020, "row": "r4", "as_of": "2026-11-27"},
+      {"symbol": "SYN-NOFILE", "scale": 0.010, "row": "r1", "as_of": "2026-11-20"}
+    ],
+    "calendar": {
+      "earnings": [
+        {"symbol": "SYN-B", "date": "2026-12-03"},
+        {"symbol": "SYN-A", "date": "2026-12-10"},
+        {"symbol": "SYN-ZZZ", "date": "2026-12-05"}
+      ],
+      "dividend": "raises",
+      "splits": []
+    }
+  },
+  "expected": {
+    "effective": {
+      "_derivation": "SYN-ETF 0.40 x (0.50, 0.30, 0.20) = 0.20, 0.12, 0.08; every other holding at face weight. Sum 1.00.",
+      "positions": [
+        ["SYN-A", 0.25],
+        ["Syn Alpha Inc", 0.20],
+        ["SYN-GLD", 0.15],
+        ["SYN-NOFILE", 0.15],
+        ["Syn Beta Corp", 0.12],
+        ["Syn Gamma Ltd", 0.08],
+        ["SYN-B", 0.05]
+      ],
+      "non_nport": ["SYN-NOFILE"],
+      "opaque": ["SYN-GLD", "SYN-NOFILE"],
+      "nport_as_of": [["SYN-ETF", "2026-09-30"]]
+    },
+    "concentration": {
+      "_derivation": "HHI = 0.0625 + 0.04 + 0.0225 + 0.0225 + 0.0144 + 0.0064 + 0.0025; top5 = 0.25+0.20+0.15+0.15+0.12; kill-shot = 0.25 x 0.20.",
+      "hhi": 0.1708,
+      "top1": 0.25,
+      "top5": 0.87,
+      "top10": 1.0,
+      "largest": "SYN-A",
+      "kill_shot": 0.05
+    },
+    "lookthrough_coverage": 0.85,
+    "risk": {
+      "_derivation": "SYN-NOFILE excluded (series as-of 2026-11-20). w*s: 0.004, 0.004, 0.003, 0.003; squares x1e-6: 16, 16, 9, 9 (sum 50). share_i = w_i^2 s_i^2 / sum. sigma_p^2 = (8/7) x 50e-6 so sigma_p = 0.02/sqrt(7); VaR95 = z x sigma_p; component_i = share_i x VaR95.",
+      "z95": 1.6448536269514722,
+      "sigma_p_numerator": 0.02,
+      "sigma_p_sqrt_of": 7,
+      "covered_weight": 0.85,
+      "total_weight": 1.0,
+      "shares": {"SYN-ETF": 0.32, "SYN-A": 0.32, "SYN-B": 0.18, "SYN-GLD": 0.18, "SYN-NOFILE": null},
+      "excluded": {"SYN-NOFILE": "mismatched_as_of"}
+    },
+    "catalysts": {
+      "_derivation": "Window 2026-11-27..2026-12-27. SYN-ZZZ is not held; the dividend feed raises; splits is empty. Coverage = 2 feeds read / 3 requested.",
+      "window_end": "2026-12-27",
+      "events": [
+        ["SYN-B", "2026-12-03", "earnings"],
+        ["SYN-A", "2026-12-10", "earnings"]
+      ],
+      "feeds": {"earnings": "read", "dividend": "absent", "splits": "read"},
+      "coverage_numerator": 2,
+      "coverage_denominator": 3
+    },
+    "limitations": [
+      ["missing_constituents", "lookthrough", "SYN-NOFILE"],
+      ["opaque_position", "lookthrough", "SYN-GLD"],
+      ["mismatched_as_of", "lookthrough", "SYN-ETF"],
+      ["mismatched_as_of", "risk_attribution", "SYN-NOFILE"],
+      ["provider_data_absent", "catalysts", "dividend"]
+    ],
+    "status": "partial"
+  }
+}
