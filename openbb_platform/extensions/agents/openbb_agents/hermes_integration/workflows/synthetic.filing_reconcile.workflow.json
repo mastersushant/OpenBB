@@ -1,0 +1,270 @@
+{
+  "schema_version": 1,
+  "workflow_id": "synthetic.filing_reconcile",
+  "version": "1.0.0",
+  "access_version": 1,
+  "title": "Synthetic filing reconciliation of the seven-phase analysis",
+  "capabilities": {
+    "platform:story_artifact_table": {
+      "server": "platform",
+      "tool": "story_artifact_table",
+      "schema_sha256": "f0a3ddbf38cd9a060173458b468b3b20345ed06f5c881688fbe19c39bfb11c3e",
+      "access": "artifact"
+    },
+    "platform:story_filing_evidence": {
+      "server": "platform",
+      "tool": "story_filing_evidence",
+      "schema_sha256": "14a76f77b764d15e1e8200aca28d1692298f40c302cff2a7ff53a84571568c00",
+      "access": "analysis"
+    },
+    "platform:story_phase_evidence": {
+      "server": "platform",
+      "tool": "story_phase_evidence",
+      "schema_sha256": "f41f5337f8cb918b7de20d3ff0775412847cd9a0ddbc08c90c17c3cb4e2de154",
+      "access": "analysis"
+    },
+    "platform:story_reconcile_memo": {
+      "server": "platform",
+      "tool": "story_reconcile_memo",
+      "schema_sha256": "c5456ef949d85f17738823d308870f8098f7b81b99d3329227babb3fa63e7625",
+      "access": "analysis"
+    },
+    "platform:story_run_checkpoint": {
+      "server": "platform",
+      "tool": "story_run_checkpoint",
+      "schema_sha256": "f4788a8a81d670ab781587bb0fc37650b31b2fe43a7dd8e5e71664104a8ae46c",
+      "access": "artifact"
+    },
+    "platform:story_run_create": {
+      "server": "platform",
+      "tool": "story_run_create",
+      "schema_sha256": "3f847daaa6c38d4a61eec28bd415bca9263a55aa0938b9450b6bb5cb152af111",
+      "access": "artifact"
+    },
+    "platform:story_run_get": {
+      "server": "platform",
+      "tool": "story_run_get",
+      "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+      "access": "artifact"
+    },
+    "platform:story_run_outcome": {
+      "server": "platform",
+      "tool": "story_run_outcome",
+      "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+      "access": "artifact"
+    },
+    "platform:story_single_name_analysis": {
+      "server": "platform",
+      "tool": "story_single_name_analysis",
+      "schema_sha256": "2dab836a6e6ce98317a94eff49998b00bdce0379c8a8dfbaa34afaf3f055b937",
+      "access": "analysis"
+    },
+    "platform:story_vendor_reconciliation": {
+      "server": "platform",
+      "tool": "story_vendor_reconciliation",
+      "schema_sha256": "f2ab010d6a7a3bfd323ed802e1d160fa00bc07ca8ba14c3ed8fb3f94dc179810",
+      "access": "analysis"
+    }
+  },
+  "stages": [
+    {
+      "id": "filing",
+      "title": "Read public SEC filing facts for the eight vendor checks",
+      "kind": "analysis",
+      "depends_on": [],
+      "capabilities": [
+        "platform:story_filing_evidence"
+      ],
+      "inputs": [],
+      "outputs": [
+        "filing_evidence"
+      ],
+      "optional": false
+    },
+    {
+      "id": "reconcile",
+      "title": "Reconcile vendor values with the filing on a matched basis, before any pipeline conclusion",
+      "kind": "analysis",
+      "depends_on": [
+        "filing"
+      ],
+      "capabilities": [
+        "platform:story_vendor_reconciliation"
+      ],
+      "inputs": [
+        {
+          "name": "filing",
+          "output": "filing_evidence",
+          "from_stage": "filing"
+        }
+      ],
+      "outputs": [
+        "reconciliation_report"
+      ],
+      "optional": false
+    },
+    {
+      "id": "analysis",
+      "title": "Run the seven-phase single-name pipeline after reconciliation",
+      "kind": "analysis",
+      "depends_on": [
+        "reconcile"
+      ],
+      "capabilities": [
+        "platform:story_single_name_analysis"
+      ],
+      "inputs": [],
+      "outputs": [
+        "analysis_result"
+      ],
+      "optional": false
+    },
+    {
+      "id": "phases",
+      "title": "Keep each phase's gate, verdict and source timestamp",
+      "kind": "analysis",
+      "depends_on": [
+        "analysis"
+      ],
+      "capabilities": [
+        "platform:story_phase_evidence"
+      ],
+      "inputs": [
+        {
+          "name": "analysis",
+          "output": "analysis_result",
+          "from_stage": "analysis"
+        }
+      ],
+      "outputs": [
+        "phase_evidence"
+      ],
+      "optional": false
+    },
+    {
+      "id": "memo",
+      "title": "Scorecard and differences vs. the pipeline, with abstention",
+      "kind": "analysis",
+      "depends_on": [
+        "reconcile",
+        "phases"
+      ],
+      "capabilities": [
+        "platform:story_reconcile_memo"
+      ],
+      "inputs": [
+        {
+          "name": "reconciliation",
+          "output": "reconciliation_report",
+          "from_stage": "reconcile"
+        },
+        {
+          "name": "phases",
+          "output": "phase_evidence",
+          "from_stage": "phases"
+        }
+      ],
+      "outputs": [
+        "reconcile_memo"
+      ],
+      "optional": false
+    },
+    {
+      "id": "reconcile_table",
+      "title": "Write the vendor reconciliation table",
+      "kind": "artifact",
+      "depends_on": [
+        "reconcile"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "reconcile",
+          "output": "reconciliation_report",
+          "from_stage": "reconcile"
+        }
+      ],
+      "outputs": [
+        "reconcile_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "phases_table",
+      "title": "Write the phase evidence table",
+      "kind": "artifact",
+      "depends_on": [
+        "phases"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "phases",
+          "output": "phase_evidence",
+          "from_stage": "phases"
+        }
+      ],
+      "outputs": [
+        "phases_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "memo_table",
+      "title": "Write the scorecard table",
+      "kind": "artifact",
+      "depends_on": [
+        "memo"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "memo",
+          "output": "reconcile_memo",
+          "from_stage": "memo"
+        }
+      ],
+      "outputs": [
+        "memo_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "checkpoint",
+      "title": "Checkpoint the results against this workflow digest",
+      "kind": "state",
+      "depends_on": [
+        "reconcile_table",
+        "phases_table",
+        "memo_table"
+      ],
+      "capabilities": [
+        "platform:story_run_checkpoint"
+      ],
+      "inputs": [
+        {
+          "name": "memo_table",
+          "output": "memo_table",
+          "from_stage": "memo_table"
+        }
+      ],
+      "outputs": [
+        "workflow_state"
+      ],
+      "optional": false
+    }
+  ],
+  "input_schemas": {},
+  "artifact_schemas": {},
+  "limitations": [
+    "Synthetic single name SYN: filing facts, vendor values and phase results are fixed synthetic inputs (#1350).",
+    "Vendor values are reconciled against the filing before any stage sees pipeline conclusions; reconciliation never overwrites vendor data.",
+    "Unknown and diagnostic states are closed codes; the memo abstains when the filing source is missing and has no trade levels."
+  ]
+}

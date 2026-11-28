@@ -9,7 +9,8 @@ A rejected workflow never reaches the invoker.
 Notebooks, kernels and ``notebook_guide`` are not part of this path; the
 ``--forbid-notebooks`` CLI flag proves it with an audit hook (``notebook_guard``).
 Only the synthetic workflows are wired (CLAUDE.md Lead decision Q5); the
-look-through x-ray (#1348) reads providers only through the adapters' seams.
+look-through x-ray (#1348) and the filing reconciliation (#1350) read providers
+only through the adapters' seams.
 
 Resume (#1341): ``--resume RUN_ID`` reloads the run, refuses it when the
 admitted workflow digest differs from the run's (``blocked``: start a new run),
@@ -136,6 +137,10 @@ SCENARIO_SOURCES: tuple[tuple[str, str, str], ...] = (
     ("attribution", "benchmark:SYN-BENCH", "reference"),
     ("analyst_basket", "basket", "reference"),
 )
+# Filing reconciliation (#1350): one synthetic single name; the vendor check
+# (``reconcile``) runs before the pipeline (``analysis``) by dependency.
+FILING_SYMBOL = "SYN"
+FILING_AS_OF = "2026-11-27"
 _CHECKPOINT_TOOL = "story_run_checkpoint"
 _CREATE_TOOL = "story_run_create"
 _GET_TOOL = "story_run_get"
@@ -151,6 +156,14 @@ _PURE_TOOLS = frozenset(
         "story_catalyst_calendar",
         "story_xray_evidence",
         "story_scenario_evidence",
+        # #1350: every stage feeds a later one, so each is recomputed on resume
+        # with its explicit symbol/as_of; a provider or pipeline read that
+        # changed fails resume (resume_output_mismatch), never mixes sources.
+        "story_filing_evidence",
+        "story_vendor_reconciliation",
+        "story_single_name_analysis",
+        "story_phase_evidence",
+        "story_reconcile_memo",
     }
 )
 _OUTCOME_TOOL = "story_run_outcome"
@@ -283,6 +296,8 @@ def synthetic_inputs(workflow_id: str) -> dict[str, Any]:
     """Return the fixed synthetic inputs of a shipped workflow."""
     if workflow_id == "synthetic.scenario_baskets":
         return _scenario_inputs()
+    if workflow_id == "synthetic.filing_reconcile":
+        return {"symbol": FILING_SYMBOL, "as_of": FILING_AS_OF}
     if workflow_id == "synthetic.lookthrough_xray":
         return {
             "as_of": XRAY_AS_OF,
@@ -347,14 +362,42 @@ def _catalyst_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _xray_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the four upstream outputs keyed by the stage's input names."""
+def _named(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the upstream outputs keyed by the stage's input names."""
     outputs = ctx.get("outputs") or {}
     named = {i.name: outputs.get(i.from_stage) for i in ctx["stage"].inputs}
     missing = sorted(name for name, output in named.items() if output is None)
     if missing:
         raise LookupError(f"no upstream output for {', '.join(missing)}")
-    return {"as_of": ctx["inputs"]["as_of"], **named}
+    return named
+
+
+def _xray_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the four upstream outputs keyed by the stage's input names."""
+    return {"as_of": ctx["inputs"]["as_of"], **_named(ctx)}
+
+
+def _filing_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    return {"symbol": ctx["inputs"]["symbol"], "as_of": ctx["inputs"]["as_of"]}
+
+
+def _reconcile_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Filing evidence only: no pipeline output reaches the vendor check."""
+    return {**_filing_args(ctx), "filing": _named(ctx)["filing"]}
+
+
+def _analysis_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    return {"symbol": ctx["inputs"]["symbol"]}
+
+
+def _phase_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    return {"analysis": _named(ctx)["analysis"]}
+
+
+def _memo_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """The reconciliation report and the phase evidence, both required."""
+    named = _named(ctx)
+    return {"reconciliation": named["reconciliation"], "phases": named["phases"]}
 
 
 def _scenario_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
@@ -389,6 +432,15 @@ _COMPARISON_COLUMNS = (
     "provenance",
     "blocks",
 )
+_PHASE_COLUMNS = (
+    "phase",
+    "ran",
+    "gate_passed",
+    "verdict",
+    "source_as_of",
+    "source_as_of_status",
+)
+_SCORE_COLUMNS = ("item", "kind", "score")
 
 
 def _joined(items: Sequence[Mapping[str, Any]], *keys: str) -> str:
@@ -451,6 +503,26 @@ def evidence_table(output: Mapping[str, Any]) -> dict[str, Any]:
         ]
         columns = ["section", "coverage", "sources", "limitations"]
         return {"columns": columns, "rows": rows}
+    if isinstance(output.get("checks"), list):
+        rows = [
+            [
+                c.get("check"),
+                c.get("status"),
+                ", ".join(c.get("periods") or []),
+                _joined(c.get("limitations") or [], "code", "subject"),
+            ]
+            for c in output["checks"]
+        ]
+        return {"columns": ["check", "status", "periods", "limitations"], "rows": rows}
+    if isinstance(output.get("scorecard"), list):
+        rows = [
+            [*(s.get(k) for k in _SCORE_COLUMNS), ", ".join(s.get("codes") or [])]
+            for s in output["scorecard"]
+        ]
+        return {"columns": [*_SCORE_COLUMNS, "codes"], "rows": rows}
+    if isinstance(output.get("phases"), list):
+        rows = [[p.get(k) for k in _PHASE_COLUMNS] for p in output["phases"]]
+        return {"columns": list(_PHASE_COLUMNS), "rows": rows}
     rows = [
         [key, value]
         for key, value in sorted(output.items())
@@ -492,6 +564,11 @@ _ARGUMENTS: Mapping[str, Callable[[Mapping[str, Any]], dict[str, Any]]] = {
     "story_catalyst_calendar": _catalyst_args,
     "story_xray_evidence": _xray_args,
     "story_scenario_evidence": _scenario_args,
+    "story_filing_evidence": _filing_args,
+    "story_vendor_reconciliation": _reconcile_args,
+    "story_single_name_analysis": _analysis_args,
+    "story_phase_evidence": _phase_args,
+    "story_reconcile_memo": _memo_args,
     _CHECKPOINT_TOOL: _checkpoint_args,
 }
 
