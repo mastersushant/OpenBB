@@ -165,6 +165,9 @@ CASES: list[tuple[str, str, dict[str, Any], dict[str, str]]] = [
 ]
 
 
+# These two fetchers build their own request (3 parameters / a binary download)
+# and have their own tests.
+_OWN_HTTP = {"FinancialReportsJson", "FinancialReportsXlsx"}
 # conftest skips ids containing "performance" as slow tests
 _IDS = [c[1].replace("performance", "perf") for c in CASES]
 
@@ -342,7 +345,7 @@ def _all_query_models() -> list[type]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "model", [m for m, _ in _search_fetchers() if m != "FinancialReportsJson"]
+    "model", [m for m, _ in _search_fetchers() if m not in _OWN_HTTP]
 )
 async def test_required_only_call_sends_the_same_two_arguments_as_before(
     model, monkeypatch
