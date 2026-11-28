@@ -124,6 +124,18 @@ class StoryBackend:
             for summary in self.workflows.summaries()
         ]
 
+    def owned_artifacts(self, run_id: str) -> set[str] | None:
+        """Artifact IDs of one owned run, ``None`` when the run is not this principal's."""
+        if self._runs.get(self.principal, run_id) is None:
+            return None
+        try:
+            return {
+                item.ref.artifact_id
+                for item in self._artifacts.list(self.principal, run_id=run_id)
+            }
+        except (sqlite3.Error, ValueError):
+            return set()
+
     def run(self, run_id: str) -> RunFacts | None:
         """Run facts of one owned run, else ``None``.
 

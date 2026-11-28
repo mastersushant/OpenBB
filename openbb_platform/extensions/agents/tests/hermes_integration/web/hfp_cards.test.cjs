@@ -416,3 +416,124 @@ test("after reload a resumed run is not polled again by its plan card", async (t
   await flush();
   assert.equal(fetch.count("GET", "/runs/" + RUN), 2);
 });
+
+// ---- #1343: private metric hydration stays inside the card ------------------------
+
+const SENTINEL = "$4,242,424.42";
+const ART = "d".repeat(32);
+const HANDLE = "mt1." + RUN + "." + ART + ".total_value.1999999999." + "e".repeat(64);
+const REF = "[[metric:run_0123456789abcdef:art_0123456789abcdef:total_value]]";
+
+function metricRunCard() {
+  return {
+    status: 200,
+    body: {
+      run_id: RUN, outcome: "succeeded", jobs: [], artifacts: [],
+      metrics: [{ artifact_id: ART, field: "total_value", ref: REF, handle: HANDLE }],
+    },
+  };
+}
+
+function textOf(node) {
+  return [node.textContent, ...(node.children || []).map(textOf)].join(" ");
+}
+
+// Records every touch of storage, events, the composer and the console.
+function tripwires(t) {
+  const touched = [];
+  const spy = (name) => new Proxy({}, { get: (_o, k) => { touched.push(name + "." + String(k)); return () => {}; } });
+  for (const name of ["localStorage", "sessionStorage", "hermesExt"]) {
+    const had = Object.prototype.hasOwnProperty.call(globalThis, name);
+    const old = globalThis[name];
+    Object.defineProperty(globalThis, name, { value: spy(name), configurable: true, writable: true });
+    t.after(() => {
+      if (had) { globalThis[name] = old; } else { delete globalThis[name]; }
+    });
+  }
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    t.mock.method(console, level, () => touched.push("console." + level));
+  }
+  return touched;
+}
+
+test("hydrated value lands only in [data-hfp-private] via textContent; no storage/composer/events", async (t) => {
+  const touched = tripwires(t);
+  const fetch = routeFetch({
+    ["GET /runs/" + RUN]: [metricRunCard()],
+    "POST /metrics/hydrate": [{
+      status: 200,
+      body: { results: [{ status: "ok", run_id: RUN, artifact_id: ART, field: "total_value", value: SENTINEL }] },
+    }],
+  });
+  const doc = richDoc();
+  doc.querySelector = (s) => { touched.push("querySelector:" + s); return null; };
+  const target = doc.createElement("div");
+  const storage = fakeStorage({});
+  const stop = H.mountRun(doc, target, H.createClient(fetch), RUN, { storage, setTimeout: () => 0 });
+  await flush();
+  if (stop) { stop(); }
+  const cells = findAll(target, (n) => n.attrs && Object.prototype.hasOwnProperty.call(n.attrs, "data-hfp-private"));
+  assert.equal(cells.length, 1);
+  assert.equal(cells[0].textContent, SENTINEL);
+  assert.equal(cells[0].attrs["data-hfp-ref"], REF);
+  const others = findAll(target, (n) => !cells.includes(n) && n.textContent === SENTINEL);
+  assert.deepEqual(others, []);
+  assert.ok(!JSON.stringify(storage.data).includes(SENTINEL));
+  assert.deepEqual(touched, []);
+  const post = fetch.calls.find((c) => c.init.method === "POST");
+  assert.deepEqual(JSON.parse(post.init.body), { handles: [HANDLE] });
+  assert.equal(post.url, H.PROXY_PREFIX + "/metrics/hydrate");
+});
+
+test("denied hydration shows a closed code; raw server text never renders", async () => {
+  for (const [result, shown] of [
+    [{ status: "denied", code: "token_expired" }, "token_expired"],
+    [{ status: "denied", code: "<b>raw</b>" }, "request_failed"],
+    [{ status: "ok", field: "beta", value: SENTINEL }, "request_failed"],
+  ]) {
+    const fetch = routeFetch({
+      ["GET /runs/" + RUN]: [metricRunCard()],
+      "POST /metrics/hydrate": [{ status: 200, body: { results: [result] } }],
+    });
+    const doc = richDoc();
+    const target = doc.createElement("div");
+    const stop = H.mountRun(doc, target, H.createClient(fetch), RUN, { setTimeout: () => 0 });
+    await flush();
+    if (stop) { stop(); }
+    const [cell] = findAll(target, (n) => n.attrs && "data-hfp-private" in n.attrs);
+    assert.equal(cell.textContent, shown);
+    assert.ok(!textOf(target).includes(SENTINEL));
+  }
+});
+
+test("malformed handles are never sent", async () => {
+  const fetch = fakeFetch([{ status: 200, body: {} }]);
+  const client = H.createClient(fetch);
+  assert.deepEqual(await client.hydrate(["../etc/passwd", "mt1.x"]), { ok: false, code: "token_malformed" });
+  assert.deepEqual(await client.hydrate(new Array(33).fill(HANDLE)), { ok: false, code: "token_malformed" });
+  assert.equal(fetch.calls.length, 0);
+});
+
+test("hydration code never touches storage, console, events or the composer (source)", () => {
+  const src = fs.readFileSync(SRC, "utf8");
+  const start = src.indexOf("function metricCode");
+  const end = src.indexOf("function renderRun");
+  assert.ok(start > 0 && end > start);
+  const body = src.slice(start, end);
+  for (const banned of ["storage", "console", "hermesExt", "events", "composer", "innerHTML", "dispatchEvent", "postMessage"]) {
+    assert.ok(!body.replace(/\/\/.*$/gm, "").includes(banned), banned);
+  }
+});
+
+test("a card entry with a malformed handle gets no private cell and no request", async () => {
+  const card = metricRunCard();
+  card.body.metrics[0].handle = "../metrics/" + ART;
+  const fetch = routeFetch({ ["GET /runs/" + RUN]: [card] });
+  const doc = richDoc();
+  const target = doc.createElement("div");
+  const stop = H.mountRun(doc, target, H.createClient(fetch), RUN, { setTimeout: () => 0 });
+  await flush();
+  if (stop) { stop(); }
+  assert.deepEqual(findAll(target, (n) => n.attrs && "data-hfp-private" in n.attrs), []);
+  assert.equal(fetch.count("POST", "/metrics/hydrate"), 0);
+});

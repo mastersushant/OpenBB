@@ -3,8 +3,10 @@
 Routes (all behind the T01 guard): ``/health``, ``/v1/session``, ``GET /plans/<id>``
 (plan card plus a one-use approval nonce), ``POST /plans/<id>/approve`` (the human
 approval, ``approve_plan``), ``GET /runs/<id>`` (run/outcome card from the shared run
-and job stores) and ``GET /workflows`` (starter list; the composer is pre-filled, never
-sent). No route starts a workflow, submits a job or approves a paper action. Without a
+and job stores, plus metric refs and short-lived handles, #1343), ``POST /metrics/hydrate``
+(exact private values for verified handles of this principal's runs, #1343) and
+``GET /workflows`` (starter list; the composer is pre-filled, never sent). No route
+starts a workflow, submits a job or approves a paper action. Without a
 :class:`~.backend.StoryBackend` the plan routes answer ``plan_store_unavailable``.
 
 Usage: ``python -m openbb_agents.hermes_integration.web.sidecar --port N``. The token
@@ -28,15 +30,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from openbb_mcp_server.story_adapters.plans import APPROVE_STATUS
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from . import cards
+from . import cards, metric_hydration
+from .private_metrics import PrivateMetricError, PrivateMetricStore
 from .security import EXTENSION_ID, GuardSettings, SidecarGuard, resolve_token_file
 
 if TYPE_CHECKING:
@@ -55,6 +58,7 @@ class SidecarConfig:
     principal: str
     token_file: Path | None
     backend: StoryBackend | None = None
+    metrics: PrivateMetricStore | None = None
 
 
 class ApprovalRequest(BaseModel):
@@ -64,6 +68,16 @@ class ApprovalRequest(BaseModel):
 
     plan_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     approval_nonce: str = Field(pattern=r"^[A-Za-z0-9_-]{16,128}$")
+
+
+class HydrateRequest(BaseModel):
+    """Closed hydration body: up to 32 metric handles from ``GET /runs/<id>``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    handles: list[Annotated[str, StringConstraints(max_length=200)]] = Field(
+        min_length=1, max_length=metric_hydration.MAX_HANDLES
+    )
 
 
 def _json(status: int, body: dict[str, Any]) -> JSONResponse:
@@ -136,18 +150,43 @@ def _routes(config: SidecarConfig) -> FastAPI:  # noqa: C901
         facts = backend.run(run_id)
         if facts is None:
             return _json(404, {"error": "run_unavailable"})
-        return _json(
-            200,
-            cards.run_card(
-                run_id=run_id,
-                plan_id=facts.plan.plan_id if facts.plan else None,
-                workflow_id=facts.plan.workflow_id if facts.plan else None,
-                outcome=facts.outcome,
-                jobs=facts.jobs,
-                artifacts=facts.artifacts,
-                worker_unavailable=facts.worker_unavailable,
-            ),
+        card = cards.run_card(
+            run_id=run_id,
+            plan_id=facts.plan.plan_id if facts.plan else None,
+            workflow_id=facts.plan.workflow_id if facts.plan else None,
+            outcome=facts.outcome,
+            jobs=facts.jobs,
+            artifacts=facts.artifacts,
+            worker_unavailable=facts.worker_unavailable,
         )
+        card.update(
+            metric_hydration.run_metrics(
+                principal=config.principal,
+                run_id=run_id,
+                artifact_ids=(a[0] for a in facts.artifacts),
+                store=config.metrics,
+                now=int(time.time()),
+            )
+        )
+        return _json(200, card)
+
+    @api.post("/metrics/hydrate")
+    def hydrate(body: HydrateRequest) -> JSONResponse:
+        if backend is None:
+            return _json(503, {"error": "run_unavailable"})
+        if config.metrics is None:
+            return _json(503, {"error": "metric_store_unconfigured"})
+        try:
+            results = metric_hydration.hydrate(
+                body.handles,
+                principal=config.principal,
+                backend=backend,
+                store=config.metrics,
+                now=int(time.time()),
+            )
+        except PrivateMetricError as exc:
+            return _json(503, {"error": exc.code})
+        return _json(200, {"results": results})
 
     return api
 
@@ -344,6 +383,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .backend import StoryBackend
 
+    try:
+        metrics: PrivateMetricStore | None = PrivateMetricStore.from_env(os.environ)
+    except PrivateMetricError as exc:
+        # The code only: never the store path.
+        sys.stderr.write(f"private metrics disabled: {exc.code}\n")
+        metrics = None
     config = SidecarConfig(
         port=sock.getsockname()[1],
         principal=principal,
@@ -355,6 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             artifact_root=default_artifact_root(),
             service=get_job_service(),
         ),
+        metrics=metrics,
     )
     sys.stdout.write(f"hfp sidecar on http://{LOOPBACK_HOST}:{config.port}\n")
     _server(create_app(config)).run(sockets=[sock])

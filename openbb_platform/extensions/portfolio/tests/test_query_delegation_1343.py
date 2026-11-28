@@ -168,6 +168,6 @@ def test_query_gate_precedes_body_read_ast():
     stmts = [s for s in func.body if not isinstance(s, ast.Expr)]
     first = stmts[0]
     assert isinstance(first, ast.Assign)
-    assert isinstance(first.value, ast.Call) and getattr(first.value.func, "id", "") == (
-        "decide"
-    )
+    assert isinstance(first.value, ast.Call) and getattr(
+        first.value.func, "id", ""
+    ) == ("decide")
