@@ -172,6 +172,20 @@ from openbb_fmp_cached.models.market_directories import (
     FMPCachedForexListFetcher,
     FMPCachedIndexListFetcher,
 )
+from openbb_fmp_cached.models.mcp_gap_fetchers import (
+    FMPCachedEmployeeCountFetcher,
+    FMPCachedFinancialReportsXlsxFetcher,
+    FMPCachedHouseTradesByNameFetcher,
+    FMPCachedInsiderTradingLatestFetcher,
+    FMPCachedInsiderTradingReportingNameFetcher,
+    FMPCachedInsiderTradingTransactionTypesFetcher,
+    FMPCachedPressReleasesLatestFetcher,
+    FMPCachedSecCompanySearchCikFetcher,
+    FMPCachedSecCompanySearchNameFetcher,
+    FMPCachedSecCompanySearchSymbolFetcher,
+    FMPCachedSenateTradesByNameFetcher,
+    FMPCachedStockNewsLatestFetcher,
+)
 from openbb_fmp_cached.models.reference_directories import (
     FMPCachedCotListFetcher,
     FMPCachedDowjonesConstituentFetcher,
@@ -413,6 +427,19 @@ def create_all_cached_fetchers():
         "Fundraising": FMPCachedFundraisingFetcher,
         "NewsCrypto": FMPCachedNewsCryptoFetcher,
         "NewsForex": FMPCachedNewsForexFetcher,
+        # #1307 endpoints the MCP parity server served but no command reached
+        "InsiderTradingLatest": FMPCachedInsiderTradingLatestFetcher,
+        "InsiderTradingReportingName": FMPCachedInsiderTradingReportingNameFetcher,
+        "InsiderTradingTransactionTypes": FMPCachedInsiderTradingTransactionTypesFetcher,
+        "PressReleasesLatest": FMPCachedPressReleasesLatestFetcher,
+        "StockNewsLatest": FMPCachedStockNewsLatestFetcher,
+        "SecCompanySearchCik": FMPCachedSecCompanySearchCikFetcher,
+        "SecCompanySearchSymbol": FMPCachedSecCompanySearchSymbolFetcher,
+        "SecCompanySearchName": FMPCachedSecCompanySearchNameFetcher,
+        "HouseTradesByName": FMPCachedHouseTradesByNameFetcher,
+        "SenateTradesByName": FMPCachedSenateTradesByNameFetcher,
+        "EmployeeCount": FMPCachedEmployeeCountFetcher,
+        "FinancialReportsXlsx": FMPCachedFinancialReportsXlsxFetcher,
         # W8 CommitmentOfTraders
         "CommitmentOfTradersReport": FMPCachedCommitmentOfTradersReportFetcher,
         "CommitmentOfTradersAnalysis": FMPCachedCommitmentOfTradersAnalysisFetcher,

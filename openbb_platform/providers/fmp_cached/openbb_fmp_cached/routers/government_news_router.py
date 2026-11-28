@@ -249,3 +249,59 @@ async def senate_profile(
     extra_params: ExtraParams,
 ) -> OBBject:
     return await _dispatch(**locals())
+
+
+@_command(
+    "PressReleasesLatest",
+    "Get the latest press releases.",
+    {"page", "limit", "from", "to"},
+)
+async def press_releases_latest(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "StockNewsLatest",
+    "Get the latest stock news.",
+    {"page", "limit", "from", "to"},
+)
+async def stock_news_latest(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "HouseTradesByName",
+    "Get House trades by member name.",
+    {"name"},
+)
+async def house_trades_by_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SenateTradesByName",
+    "Get Senate trades by member name.",
+    {"name"},
+)
+async def senate_trades_by_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())

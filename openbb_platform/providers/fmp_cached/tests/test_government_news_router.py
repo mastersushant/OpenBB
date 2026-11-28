@@ -32,6 +32,11 @@ MODELS = {
     ),
     "SenatePositions": ("senate_positions", ("name",)),
     "SenateProfile": ("senate_profile", ("name",)),
+    # #1307: endpoints that had no fetcher
+    "PressReleasesLatest": ("press_releases_latest", ("page", "limit", "from", "to")),
+    "StockNewsLatest": ("stock_news_latest", ("page", "limit", "from", "to")),
+    "HouseTradesByName": ("house_trades_by_name", ("name",)),
+    "SenateTradesByName": ("senate_trades_by_name", ("name",)),
 }
 
 
@@ -40,7 +45,7 @@ def _manifest() -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["routes"]
 
 
-def test_exact_thirteen_models_have_routes():
+def test_exact_government_news_models_have_routes():
     evidence = {row["model"]: row for row in _manifest() if row["model"] in MODELS}
     assert set(evidence) == set(MODELS)
     executable = {

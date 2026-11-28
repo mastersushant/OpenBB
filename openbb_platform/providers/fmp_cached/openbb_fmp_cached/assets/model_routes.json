@@ -571,6 +571,42 @@
     },
     {
       "aliases": [], "arguments": [], "canonical_route": "/fmp_cached/commitment_of_traders_list", "command": "commitment_of_traders_list", "model": "CommitmentOfTradersList", "providers": ["fmp", "fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["page", "limit", "date"], "canonical_route": "/fmp_cached/insider_trading_latest", "command": "insider_trading_latest", "model": "InsiderTradingLatest", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["name"], "canonical_route": "/fmp_cached/insider_trading_reporting_name", "command": "insider_trading_reporting_name", "model": "InsiderTradingReportingName", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": [], "canonical_route": "/fmp_cached/insider_trading_transaction_types", "command": "insider_trading_transaction_types", "model": "InsiderTradingTransactionTypes", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["page", "limit", "from", "to"], "canonical_route": "/fmp_cached/press_releases_latest", "command": "press_releases_latest", "model": "PressReleasesLatest", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["page", "limit", "from", "to"], "canonical_route": "/fmp_cached/stock_news_latest", "command": "stock_news_latest", "model": "StockNewsLatest", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["cik"], "canonical_route": "/fmp_cached/sec_company_search_cik", "command": "sec_company_search_cik", "model": "SecCompanySearchCik", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["symbol"], "canonical_route": "/fmp_cached/sec_company_search_symbol", "command": "sec_company_search_symbol", "model": "SecCompanySearchSymbol", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["company"], "canonical_route": "/fmp_cached/sec_company_search_name", "command": "sec_company_search_name", "model": "SecCompanySearchName", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["name"], "canonical_route": "/fmp_cached/house_trades_by_name", "command": "house_trades_by_name", "model": "HouseTradesByName", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["name"], "canonical_route": "/fmp_cached/senate_trades_by_name", "command": "senate_trades_by_name", "model": "SenateTradesByName", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["symbol", "limit"], "canonical_route": "/fmp_cached/employee_count", "command": "employee_count", "model": "EmployeeCount", "providers": ["fmp_cached"]
+    },
+    {
+      "aliases": [], "arguments": ["symbol", "year", "period"], "canonical_route": "/fmp_cached/financial_reports_xlsx", "command": "financial_reports_xlsx", "model": "FinancialReportsXlsx", "providers": ["fmp_cached"]
     }
   ]
 }

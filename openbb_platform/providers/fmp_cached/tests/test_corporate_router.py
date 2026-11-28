@@ -48,6 +48,14 @@ MODELS = {
         "standard_industrial_classification_list",
         (),
     ),
+    # #1307: endpoints that had no fetcher
+    "InsiderTradingLatest": ("insider_trading_latest", ("page", "limit", "date")),
+    "InsiderTradingReportingName": ("insider_trading_reporting_name", ("name",)),
+    "InsiderTradingTransactionTypes": ("insider_trading_transaction_types", ()),
+    "SecCompanySearchCik": ("sec_company_search_cik", ("cik",)),
+    "SecCompanySearchSymbol": ("sec_company_search_symbol", ("symbol",)),
+    "SecCompanySearchName": ("sec_company_search_name", ("company",)),
+    "EmployeeCount": ("employee_count", ("symbol", "limit")),
 }
 
 
@@ -56,7 +64,7 @@ def _manifest() -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["routes"]
 
 
-def test_exact_seventeen_corporate_models_have_routes():
+def test_exact_corporate_models_have_routes():
     evidence = {row["model"]: row for row in _manifest() if row["model"] in MODELS}
     assert set(evidence) == set(MODELS)
     paths = {route.path for route in router.api_router.routes}

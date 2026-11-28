@@ -1,0 +1,237 @@
+{
+ "path": "/sec-filings-company-search/name",
+ "params": {
+  "company": "Apple"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 52,
+ "truncated": true,
+ "body": [
+  {
+   "symbol": "None",
+   "name": "GREEN APPLE VENTURES LLC",
+   "cik": "0001509068",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "3250 NE 1ST AVENUE, #317, MIAMI FL 33137",
+   "phoneNumber": "954-599-3322"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLING PARTNERS, LLC",
+   "cik": "0001489715",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "211 KING STREET, CHARLESTON SC 29401",
+   "phoneNumber": "843-722-2615"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE ISPORTS, INC.",
+   "cik": "0001945176",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "FIRST FLOOR, 9/30 PROHASKY STREET, PORT MELBOURNE C3 3702",
+   "phoneNumber": "61414532751"
+  },
+  {
+   "symbol": "APLE",
+   "name": "APPLE HOSPITALITY REIT, INC.",
+   "cik": "0001418121",
+   "sicCode": "6798",
+   "industryTitle": "REAL ESTATE INVESTMENT TRUSTS",
+   "businessAddress": "814 EAST MAIN STREET, RICHMOND VA 23219",
+   "phoneNumber": "804.344.8121"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE RUSH CO., INC",
+   "cik": "0001474644",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "13735 SOUTH DREXEL STREET, DOLTON IL 60419",
+   "phoneNumber": "708-841-7960"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE VALLEY PORK, LLP",
+   "cik": "0001695762",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "125 130TH AVE SE, RAYMOND MN 56282",
+   "phoneNumber": "320-226-3716"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE CAPITAL GROUP, INC.",
+   "cik": "0001718804",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "201 E ABRAM ST., ARLINGTON VA 76010",
+   "phoneNumber": "866-611-7457"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE BEACH COUNTY LTD LIABILITY CO",
+   "cik": "0001653690",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "C/O 101 PRODUCTIONS, LTD., NEW YORK NY 10036",
+   "phoneNumber": "2125750828"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE SUN LLC",
+   "cik": "0001593426",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "P.O. BOX 1767, CLARKESVILLE GA 30523",
+   "phoneNumber": "7067544480"
+  },
+  {
+   "symbol": "None",
+   "name": "DAVID APPLE FUND IV, LP",
+   "cik": "0001949135",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "855 FRONT STREET, SAN FRANCISCO CA 94111",
+   "phoneNumber": "(310) 403-7373"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE SEEDS, LLC",
+   "cik": "0001566375",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "10 WEST 25TH STREET, NEW YORK NY 10010",
+   "phoneNumber": "212-792-7596"
+  },
+  {
+   "symbol": "None",
+   "name": "BIG APPLE HOLDINGS FLORIDA I LLC",
+   "cik": "0001367855",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "1920 RENSSELAER DR, WESLEY CHAPEL FL 33543-6828",
+   "phoneNumber": "813 428-6356"
+  },
+  {
+   "symbol": "None",
+   "name": "ATLANTIC MULTI FAMILY 7 - APPLE, LLC",
+   "cik": "0001590123",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "12819 DOE LANE, GAITHERSBURG MD 20878",
+   "phoneNumber": "(301) 233-1261"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE BLOSSOM REIT, LLC",
+   "cik": "0001567043",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "225 WEST WASHINGTON STREET, INDIANAPOLIS IN 46204",
+   "phoneNumber": "317-636-1600"
+  },
+  {
+   "symbol": "None",
+   "name": "COTTONWOOD APPLING LAKES, LLC",
+   "cik": "0001550032",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "6350 SOUTH 3000 EAST, SUITE 510, SALT LAKE CITY UT 84121",
+   "phoneNumber": "801-278-0700"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE FUNDING, LLC",
+   "cik": "0001533411",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "130 EAST 59TH STREET, NEW YORK NY 10022",
+   "phoneNumber": "212-317-1214"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE TREE PARTNERS II - ANNEX, L.P.",
+   "cik": "0001553255",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "51 EAST 12TH STREET, NEW YORK NY 10003",
+   "phoneNumber": "212-254-0400"
+  },
+  {
+   "symbol": "None",
+   "name": "GOLDEN APPLE TRADING, L.P.",
+   "cik": "0001534860",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "5224 SHELBURNE ROAD, SHELBURNE VT 05482",
+   "phoneNumber": "802 318 7694"
+  },
+  {
+   "symbol": "None",
+   "name": "LCP APPLE CONCORD, LLC",
+   "cik": "0001738869",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "3500 MAPLE AVENUE, SUITE 1600, DALLAS TX 75219",
+   "phoneNumber": "214-865-8082"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE BROOKE INCOME FUND, LLC",
+   "cik": "0001764769",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "416 S. WILSON STREET, KENNEWICK WA 99336",
+   "phoneNumber": "509-366-3819"
+  },
+  {
+   "symbol": "None",
+   "name": "LG OWASSO APPLE FARMS, LLC",
+   "cik": "0001717442",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "3500 MAPLE AVENUE, SUITE 1600, DALLAS TX 75219",
+   "phoneNumber": "2142701960"
+  },
+  {
+   "symbol": "None",
+   "name": "LG APPLE ABERDEEN, LLC",
+   "cik": "0001738873",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "3500 MAPLE AVENUE, SUITE 1600, DALLAS TX 75219",
+   "phoneNumber": "214-865-8082"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLING ENTERPRISES, LLC",
+   "cik": "0001729692",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "2501 W. OAK STREET, SUITE 100, DENTON TX 76201",
+   "phoneNumber": "480-748-8741"
+  },
+  {
+   "symbol": "None",
+   "name": "FOGELMAN - APPLING LAKES, LLC",
+   "cik": "0001947573",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "6060 POPLAR AVE STE 200, MEMPHIS TN 38119",
+   "phoneNumber": "901-762-6720"
+  },
+  {
+   "symbol": "None",
+   "name": "APPLE BOSTON INVESTORS LLC",
+   "cik": "0001839531",
+   "sicCode": "",
+   "industryTitle": "",
+   "businessAddress": "CERUS PARTNERS LTD - THE YARD, NEWCASTLE WEST - CO LIMERICK L2 V42 VW83",
+   "phoneNumber": "353 87 2424176"
+  }
+ ]
+}

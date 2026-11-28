@@ -2131,3 +2131,134 @@ def test_fmp_cached_equity_screener_fetcher(credentials=test_credentials):
     cls = fmp_cached_provider.fetcher_dict["EquityScreener"]
     fetcher = cls()
     assert fetcher.test({"mktcap_min": 1_000_000_000, "limit": 5}, credentials) is None
+
+
+# --- #1307: the twelve endpoints that had no fetcher (cassettes recorded with
+# scripts/pi_fmp_record_rest.py; every call answered 200, none is plan-limited)
+
+
+@pytest.mark.record_http
+def test_fmp_cached_insider_trading_latest_fetcher(credentials=test_credentials):
+    """Test FMP cached insider trading latest (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["InsiderTradingLatest"]
+    fetcher = cls()
+    assert fetcher.test({"page": 0, "limit": 5}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_insider_trading_reporting_name_fetcher(
+    credentials=test_credentials,
+):
+    """Test FMP cached insider trading reporting name (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["InsiderTradingReportingName"]
+    fetcher = cls()
+    assert fetcher.test({"name": "Cook"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_insider_trading_transaction_types_fetcher(
+    credentials=test_credentials,
+):
+    """Test FMP cached insider trading transaction types (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["InsiderTradingTransactionTypes"]
+    fetcher = cls()
+    assert fetcher.test({}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_press_releases_latest_fetcher(credentials=test_credentials):
+    """Test FMP cached press releases latest (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["PressReleasesLatest"]
+    fetcher = cls()
+    assert fetcher.test({"page": 0, "limit": 3}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_stock_news_latest_fetcher(credentials=test_credentials):
+    """Test FMP cached stock news latest (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["StockNewsLatest"]
+    fetcher = cls()
+    assert fetcher.test({"page": 0, "limit": 3}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_sec_company_search_cik_fetcher(credentials=test_credentials):
+    """Test FMP cached sec company search cik (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["SecCompanySearchCik"]
+    fetcher = cls()
+    assert fetcher.test({"cik": "320193"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_sec_company_search_symbol_fetcher(credentials=test_credentials):
+    """Test FMP cached sec company search symbol (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["SecCompanySearchSymbol"]
+    fetcher = cls()
+    assert fetcher.test({"symbol": "AAPL"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_sec_company_search_name_fetcher(credentials=test_credentials):
+    """Test FMP cached sec company search name (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["SecCompanySearchName"]
+    fetcher = cls()
+    assert fetcher.test({"company": "Apple"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_house_trades_by_name_fetcher(credentials=test_credentials):
+    """Test FMP cached house trades by name (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["HouseTradesByName"]
+    fetcher = cls()
+    assert fetcher.test({"name": "Pelosi"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_senate_trades_by_name_fetcher(credentials=test_credentials):
+    """Test FMP cached senate trades by name (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["SenateTradesByName"]
+    fetcher = cls()
+    assert fetcher.test({"name": "Cruz"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_employee_count_fetcher(credentials=test_credentials):
+    """Test FMP cached employee count (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["EmployeeCount"]
+    fetcher = cls()
+    assert fetcher.test({"symbol": "AAPL", "limit": 3}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_cached_financial_reports_xlsx_fetcher(credentials=test_credentials):
+    """Test FMP cached financial reports xlsx (#1307)."""
+    from openbb_fmp_cached import fmp_cached_provider
+
+    cls = fmp_cached_provider.fetcher_dict["FinancialReportsXlsx"]
+    fetcher = cls()
+    assert (
+        fetcher.test({"symbol": "AAPL", "year": 2024, "period": "FY"}, credentials)
+        is None
+    )

@@ -136,6 +136,28 @@ SPECS: dict[str, tuple[str, dict]] = {
 }
 
 
+# fixture name -> stem of the VCR cassette written beside the JSON fixture, so the
+# ``@pytest.mark.record_http`` test of the fetcher replays the same real answer.
+CASSETTES: dict[str, str] = {
+    "insider-trading-latest": "insider_trading_latest",
+    "insider-trading-reporting-name": "insider_trading_reporting_name",
+    "insider-trading-transaction-type": "insider_trading_transaction_types",
+    "news-press-releases-latest": "press_releases_latest",
+    "news-stock-latest": "stock_news_latest",
+    "sec-filings-company-search-cik": "sec_company_search_cik",
+    "sec-filings-company-search-symbol": "sec_company_search_symbol",
+    "sec-filings-company-search-name": "sec_company_search_name",
+    "house-trades-by-name": "house_trades_by_name",
+    "senate-trades-by-name": "senate_trades_by_name",
+    "employee-count": "employee_count",
+    "financial-reports-xlsx": "financial_reports_xlsx",
+}
+CASSETTE_DIR = (
+    REPO / "openbb_platform/providers/fmp_cached/tests/record/http"
+    "/test_fmp_cached_fetchers"
+)
+
+
 def _load_key() -> str:
     key = os.environ.get("FMP_API_KEY", "")
     if not key:
@@ -177,10 +199,49 @@ def _scrub(text: str, key: str) -> str:
     return re.sub(r"(?i)(apikey=)[^&\s\"'\\]+", r"\1<redacted>", text)
 
 
+def _cassette(path: str, params: dict, status: int, raw: bytes, disposition: str):
+    """Return a VCR (version 1) cassette for one recorded call; the key is masked."""
+    query = urllib.parse.urlencode({**params, "apikey": "MOCK_API_KEY"})
+    headers = {"content-type": ["application/json; charset=utf-8"]}
+    if disposition:
+        headers["content-disposition"] = [disposition]
+    return {
+        "interactions": [
+            {
+                "request": {
+                    "body": "",
+                    "headers": {
+                        "accept": ["*/*"],
+                        "host": ["financialmodelingprep.com"],
+                    },
+                    "method": "GET",
+                    "uri": f"{REST_BASE}/{path}?{query}",
+                },
+                "response": {
+                    "body": {"string": raw},
+                    "headers": headers,
+                    "status": {"code": status, "message": "OK"},
+                },
+            }
+        ],
+        "version": 1,
+    }
+
+
 def record(name: str, key: str) -> dict:
     """Fetch one spec and return the fixture document (key-free)."""
     path, params = SPECS[name]
     status, raw, disposition = _get(key, path, params)
+    if name in CASSETTES:
+        # pylint: disable-next=import-outside-toplevel
+        import yaml
+
+        stem = CASSETTES[name]
+        CASSETTE_DIR.mkdir(parents=True, exist_ok=True)
+        target = CASSETTE_DIR / f"test_fmp_cached_{stem}_fetcher_urllib3_v2.yaml"
+        text = yaml.safe_dump(_cassette(path, params, status, raw, disposition))
+        if key not in text:  # never write a cassette that carries the key
+            target.write_text(text, encoding="utf-8")
     body: object
     if raw.startswith(b"PK"):  # an XLSX workbook sent as a download
         body = {

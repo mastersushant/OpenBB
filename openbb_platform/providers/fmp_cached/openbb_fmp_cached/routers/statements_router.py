@@ -279,3 +279,17 @@ async def financial_reports_json(
     extra_params: ExtraParams,
 ) -> OBBject:
     return await _dispatch(**locals())
+
+
+@_command(
+    "FinancialReportsXlsx",
+    "Get a 10-K financial report as an XLSX workbook.",
+    {"symbol", "year", "period"},
+)
+async def financial_reports_xlsx(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())

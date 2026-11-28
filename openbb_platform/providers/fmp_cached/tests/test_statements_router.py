@@ -59,6 +59,10 @@ MODELS = {
         "financial_reports_json",
         ("symbol", "year", "period"),
     ),
+    "FinancialReportsXlsx": (  # #1307
+        "financial_reports_xlsx",
+        ("symbol", "year", "period"),
+    ),
 }
 
 
@@ -67,7 +71,7 @@ def _manifest() -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["routes"]
 
 
-def test_seventeen_statement_models_have_explicit_routes():
+def test_statement_models_have_explicit_routes():
     evidence = {row["model"]: row for row in _manifest() if row["model"] in MODELS}
     assert set(evidence) == set(MODELS)
     paths = {route.path for route in router.api_router.routes}

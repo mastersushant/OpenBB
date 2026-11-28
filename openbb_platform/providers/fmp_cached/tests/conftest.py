@@ -43,6 +43,34 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.api)
 
 
+class _NoStoreWriter:
+    """Raw-response-store writer that drops everything (no database)."""
+
+    def ensure_tables(self) -> None:
+        """Pretend the tables exist."""
+
+    def execute(self, sql, params=()):
+        """Drop the statement."""
+        return 0
+
+    def executemany(self, sql, rows):
+        """Drop the statements."""
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def _no_raw_store_writes(monkeypatch):
+    """Keep every test from writing raw answers to a real database (#1306).
+
+    Fetchers store each answer they fetch; a developer machine can have a live
+    MySQL configured, so the default writer is replaced for all tests. Tests
+    that check what is stored install their own fake writer.
+    """
+    from openbb_fmp_cached.utils import raw_response_store
+
+    monkeypatch.setattr(raw_response_store, "_WRITER", _NoStoreWriter())
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     """Create an instance of the default event loop for the test session."""

@@ -6,13 +6,13 @@
 ## Summary
 
 - `openbb_fmp` registered endpoints: **180**
-- `openbb_fmp_cached` registered endpoints: **181**
+- `openbb_fmp_cached` registered endpoints: **193**
 - Registered in both: **180**
 - Registered in `openbb_fmp` only (downstream wave candidates): **0**
-- Registered in `openbb_fmp_cached` only (native, no upstream wrap): **1**
+- Registered in `openbb_fmp_cached` only (native, no upstream wrap): **13**
 - Registered in EITHER but lacking a VCR cassette: **25**
 - Plan-limited (see `plan_limited.py`): **53**
-- MCP-routed FMP Cached models: **181/181**
+- MCP-routed FMP Cached models: **193/193**
 
 ## Endpoints in `openbb_fmp` only (candidates for downstream wave wrappers)
 
@@ -21,6 +21,18 @@ _(none — every fmp fetcher has an fmp_cached wrapper)_
 ## Endpoints in `openbb_fmp_cached` only (native fetchers, no `openbb_fmp` peer)
 
 - `AnalystRecommendations` ✅ cassette
+- `EmployeeCount` ✅ cassette
+- `FinancialReportsXlsx` ✅ cassette
+- `HouseTradesByName` ✅ cassette
+- `InsiderTradingLatest` ✅ cassette
+- `InsiderTradingReportingName` ✅ cassette
+- `InsiderTradingTransactionTypes` ✅ cassette
+- `PressReleasesLatest` ✅ cassette
+- `SecCompanySearchCik` ✅ cassette
+- `SecCompanySearchName` ✅ cassette
+- `SecCompanySearchSymbol` ✅ cassette
+- `SenateTradesByName` ✅ cassette
+- `StockNewsLatest` ✅ cassette
 
 ## Missing cassettes (registered but no fixture — gaps for the coverage test)
 

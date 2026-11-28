@@ -128,7 +128,7 @@ def test_every_registered_endpoint_has_cassette_or_is_allowlisted() -> None:
     from openbb_fmp_cached import fmp_cached_provider
 
     registered = set(fmp_cached_provider.fetcher_dict.keys())
-    assert len(registered) == 181
+    assert len(registered) == 193
     covered = {e for e in registered if _cassette_exists_for(e)}
     allowlisted = set(_KNOWN_UNCOVERED)
     gap = registered - covered - allowlisted

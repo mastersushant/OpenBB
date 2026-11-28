@@ -292,3 +292,101 @@ async def standard_industrial_classification_list(
     extra_params: ExtraParams,
 ) -> OBBject:
     return await _dispatch(**locals())
+
+
+@_command(
+    "InsiderTradingLatest",
+    "Get the latest insider filings.",
+    {"page", "limit", "date"},
+)
+async def insider_trading_latest(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "InsiderTradingReportingName",
+    "Search insiders by reporting name.",
+    {"name"},
+)
+async def insider_trading_reporting_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "InsiderTradingTransactionTypes",
+    "List insider transaction types.",
+    set(),
+)
+async def insider_trading_transaction_types(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SecCompanySearchCik",
+    "Search SEC registrants by CIK.",
+    {"cik"},
+)
+async def sec_company_search_cik(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SecCompanySearchSymbol",
+    "Search SEC registrants by symbol.",
+    {"symbol"},
+)
+async def sec_company_search_symbol(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SecCompanySearchName",
+    "Search SEC registrants by company name.",
+    {"company"},
+)
+async def sec_company_search_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "EmployeeCount",
+    "Get the employee count from the latest filings.",
+    {"symbol", "limit"},
+)
+async def employee_count(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())

@@ -84,16 +84,16 @@ def _fallbacks() -> set[str]:
 
 
 def test_every_registration_has_explicit_persistence_evidence():
-    """The 181-model denominator splits exactly into dedicated and fallback."""
+    """The 193-model denominator splits exactly into dedicated and fallback."""
     registered = set(fmp_cached_provider.fetcher_dict)
     descriptor = json.loads(
         (_ASSETS / "persistence_descriptors.json").read_text(encoding="utf-8")
     )
     fallbacks = _fallbacks()
-    assert len(registered) == 181
+    assert len(registered) == 193
     assert len(fallbacks) == 58
     assert set(descriptor["non_persistent_fallbacks"]) == fallbacks
-    assert len(registered - fallbacks) == 123
+    assert len(registered - fallbacks) == 135
 
 
 def test_conversion_priorities_cover_every_fallback_without_claiming_cache():
