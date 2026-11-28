@@ -118,7 +118,9 @@ def test_runner_orders_reconcile_before_analysis():
     """The runner's execution order puts the vendor check before the pipeline."""
     from openbb_agents.hermes_integration import workflow_runner
 
-    order = [s.id for s in workflow_runner._ordered(_manifest())]  # pylint: disable=protected-access
+    order = [
+        s.id for s in workflow_runner._ordered(_manifest())
+    ]  # pylint: disable=protected-access
     assert order.index("filing") < order.index("reconcile") < order.index("analysis")
     assert order.index("phases") < order.index("memo")
 
@@ -175,7 +177,9 @@ def test_reconcile_arguments_never_carry_pipeline_output():
         "stage": stage,
         "outputs": {"filing": {"available": True}, "analysis": {"phases": {}}},
     }
-    args = workflow_runner._ARGUMENTS["story_vendor_reconciliation"](ctx)  # pylint: disable=protected-access
+    args = workflow_runner._ARGUMENTS["story_vendor_reconciliation"](
+        ctx
+    )  # pylint: disable=protected-access
     assert args == {
         "symbol": "SYN",
         "as_of": "2026-11-27",

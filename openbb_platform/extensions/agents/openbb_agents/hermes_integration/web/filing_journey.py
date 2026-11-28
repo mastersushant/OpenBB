@@ -78,8 +78,8 @@ class _Config:  # pylint: disable=too-many-instance-attributes
     end_date: str = "2026-11-27"
 
 
-def _pipeline(calls: list[str]) -> types.SimpleNamespace:
-    """A stand-in pipeline that stops at the phase-4 gate (plan.md section 7)."""
+def _pipeline(calls: list[str]) -> types.ModuleType:
+    """Return a stand-in pipeline that stops at the phase-4 gate (plan.md section 7)."""
 
     def run_full_analysis(cfg: _Config, *, regime: Any = None) -> dict[str, Any]:
         del cfg, regime
@@ -93,11 +93,11 @@ def _pipeline(calls: list[str]) -> types.SimpleNamespace:
             "stopped_at": "p4",
         }
 
-    return types.SimpleNamespace(
-        AnalysisFeatureFlags=_Flags,
-        AnalysisConfig=_Config,
-        run_full_analysis=run_full_analysis,
-    )
+    module = types.ModuleType("stock_analysis")
+    module.AnalysisFeatureFlags = _Flags  # type: ignore[attr-defined]
+    module.AnalysisConfig = _Config  # type: ignore[attr-defined]
+    module.run_full_analysis = run_full_analysis  # type: ignore[attr-defined]
+    return module
 
 
 @contextlib.contextmanager

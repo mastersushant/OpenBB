@@ -383,7 +383,9 @@ def _missing(
 ) -> CheckResult | None:
     """Unknown when the filing is unavailable or a needed tag is absent."""
     if not filing.available:
-        code = next((lim.code for lim in filing.limitations), "source_unavailable")
+        code: Limitation = next(
+            (lim.code for lim in filing.limitations), "source_unavailable"
+        )
         return CheckResult(
             check=check,
             status="unknown",
@@ -554,7 +556,9 @@ def _diluted_shares(filing: FilingEvidence, vendor: VendorSnapshot) -> CheckResu
 def _estimate_coverage(filing: FilingEvidence, vendor: VendorSnapshot) -> CheckResult:
     check = "estimate_coverage"
     if not filing.available or filing.latest_fy is None:
-        code = "source_unavailable" if not filing.available else "unsupported_tag"
+        code: Limitation = (
+            "source_unavailable" if not filing.available else "unsupported_tag"
+        )
         return CheckResult(
             check=check,
             status="unknown",
@@ -741,23 +745,25 @@ def _vendor_snapshot(
     # pylint: disable=import-outside-toplevel
     from openbb import obb
 
+    app: Any = obb  # the generated extension tree is untyped
+
     def rows(result: Any) -> list[dict[str, Any]]:
         return [r.model_dump() for r in (result.results or [])]
 
-    stats = rows(obb.equity.ownership.share_statistics(symbol, provider="fmp_cached"))
+    stats = rows(app.equity.ownership.share_statistics(symbol, provider="fmp_cached"))
     balance = rows(
-        obb.equity.fundamental.balance(
+        app.equity.fundamental.balance(
             symbol, period="annual", limit=5, provider="fmp_cached"
         )
     )
     income = rows(
-        obb.equity.fundamental.income(
+        app.equity.fundamental.income(
             symbol, period="annual", limit=5, provider="fmp_cached"
         )
     )
     # limit >= 10: newest-first sorting must not drop the current FY (W2 trap 8).
     estimates = rows(
-        obb.equity.estimates.historical(
+        app.equity.estimates.historical(
             symbol, period="annual", limit=10, provider="fmp_cached"
         )
     )
@@ -773,7 +779,7 @@ def _vendor_snapshot(
             period_ending=end,
             **{
                 k: vals.get(k)
-                for k in VendorPeriod.model_fields
+                for k in VendorPeriod.model_fields  # pylint: disable=not-an-iterable
                 if k != "period_ending"
             },
         )

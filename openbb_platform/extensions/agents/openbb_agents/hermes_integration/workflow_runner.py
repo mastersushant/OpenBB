@@ -395,7 +395,7 @@ def _phase_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _memo_args(ctx: Mapping[str, Any]) -> dict[str, Any]:
-    """The reconciliation report and the phase evidence, both required."""
+    """Return the reconciliation report and the phase evidence, both required."""
     named = _named(ctx)
     return {"reconciliation": named["reconciliation"], "phases": named["phases"]}
 

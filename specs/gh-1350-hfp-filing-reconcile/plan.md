@@ -130,7 +130,40 @@ matched==0 → match (1); missing tag not unknown (1); legitimate repeat → mat
 (1); estimate target fy (2); truncation detection off (1); preferred always n/a (3); tolerance 10% (2).
 Diluted shares with a truncated filing reads `diagnostic` (vendor repeat unverified), per §2 row 7.
 
+## 9. Wiring notes (2026-11-28, second session)
+
+- Router: composed by `compose_story_analytics_app`. The first draft lacked the auth dependency and the
+  `mcp_config` names, so the tools surfaced as `story_analytics_filing_*` without auth; now identical to #1348
+  (`Depends(AuthService().auth_hook)`, MCP names = operation ids). Exposed in portfolio-read and portfolio-ops.
+- Policy: four paths in rule `story-basket-analytics` (access `provider_read`, read-only), four CSV rows, catalog sha
+  `67e34639…` (LF blob), four `platform-story-analytics` members, four input-schema pins.
+- Workflow `synthetic.filing_reconcile` (9 stages): `filing` → `reconcile` (input: `filing` only) → `analysis`
+  (`depends_on: [reconcile]`, no inputs) → `phases` → `memo` (inputs `reconciliation` + `phases`) → three tables →
+  checkpoint. Runner inputs `{"symbol": "SYN", "as_of": "2026-11-27"}`.
+- **`_PURE_TOOLS` decision:** all five analysis tools (`story_filing_evidence`, `story_vendor_reconciliation`,
+  `story_single_name_analysis`, `story_phase_evidence`, `story_reconcile_memo`) are members. Every one feeds a later
+  stage, so a reused-but-not-recomputed stage would leave its consumer without input (the #1348 catalyst argument).
+  The SEC/vendor reads take an explicit `as_of`; the pipeline has no `as_of` (its `end_date` is today), so a resume on
+  a later day fails `resume_output_mismatch` by design rather than mixing sources across days.
+- Journey `web/filing_journey.py`: counted seams `_company_facts`, `_vendor_snapshot` and a stand-in
+  `stock_analysis` module (via `single_name.load_pipeline`) that stops at the p4 gate; 9 stages, 4 artifacts (3 tables
+  + the job record), call order `_company_facts`, `_vendor_snapshot`, `run_full_analysis`, egress 0. Tables equal
+  §7 (eight statuses; 15 scorecard rows, gates p1–p3 PASS, p4 FAIL, p5–p7 UNKNOWN).
+- Reverse verification (each observed failing, then restored): `analysis` without the `reconcile` dependency (static
+  ordering test); `analysis` moved before `reconcile` (journey call order became `_company_facts`,
+  `run_full_analysis`, `_vendor_snapshot`); reconcile builder leaks all outputs (argument test);
+  `story_single_name_analysis` removed from `_PURE_TOOLS` (resume test); memo given empty phases (table test);
+  `checks` table branch removed (table test).
+- Live-path risk 1 (`_company_facts`): not changed. The SEC provider has no raw companyfacts helper with a persistent
+  cache (`get_standardized_financials` returns resolved records; its `CachedSession(expire_after=…)` uses the default
+  in-memory backend, which would not survive per-call `asyncio.run`). `asyncio.run` runs in FastAPI's worker thread
+  for this sync route, so it does not nest a loop. Owner LIVE step 2 confirms it.
+- Live-path risk 2 (`_vendor_snapshot` field names): unchanged; confirmation stays with owner LIVE step 2.
+
 ## Handoff (2026-11-28, context budget)
+
+Status (update, second session): Handoff steps 1-4 are done (see section 9 and git log). Remaining: owner LIVE
+steps (section 6) and lead-side review gates.
 
 Done: T01 (phase evidence over the existing bridge), T02 (filing adapter + eight checks), T03 (scorecard, differences,
 abstention) as pure tools with tests. **Not done** (next agent, follow #1348 exactly):
