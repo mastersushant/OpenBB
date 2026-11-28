@@ -43,10 +43,15 @@ from openbb_fmp_cached.utils.database import (
     init_database,
     replace_rows,
 )
+from openbb_fmp_cached.utils.durable_cache import (
+    serve_stored_rows,
+    symbols_missing_from,
+)
 
 logger = logging.getLogger(__name__)
 
-# Cache TTL -- institutional ownership is quarterly data, 7 days is conservative
+# Refresh-after interval (#1302): institutional ownership is quarterly data,
+# so 7 days is conservative. Older rows are refetched, never deleted.
 INSTITUTIONAL_OWNERSHIP_TTL_DAYS = 7
 
 
@@ -186,6 +191,17 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             )
             results.extend(sec_results)
 
+        # --- #1302: every source failed; the last good copy wins ---
+        results.extend(
+            serve_stored_rows(
+                "institutional_ownership",
+                symbols_missing_from(symbols_to_fetch, sec_results or []),
+                lambda s: _get_cached_institutional(
+                    s, eff_year, eff_quarter, allow_stale=True
+                ),
+                "all sources returned nothing",
+            )
+        )
         return results
 
     @staticmethod
@@ -358,6 +374,8 @@ def _get_cached_institutional(
     symbol: str,
     year: int | None,
     quarter: int | None,
+    *,
+    allow_stale: bool = False,
 ) -> list[dict]:
     """Read fresh institutional ownership data from MySQL cache (bd-uolr).
 
@@ -377,7 +395,13 @@ def _get_cached_institutional(
     if year is None or quarter is None:
         return []
 
-    freshness_cutoff = datetime.now() - timedelta(days=INSTITUTIONAL_OWNERSHIP_TTL_DAYS)
+    # ``allow_stale`` (#1302): rows past the refresh interval, served when
+    # every source failed.
+    freshness_cutoff = (
+        datetime(1970, 1, 1)
+        if allow_stale
+        else datetime.now() - timedelta(days=INSTITUTIONAL_OWNERSHIP_TTL_DAYS)
+    )
     query = """
     SELECT data_json
     FROM institutional_ownership

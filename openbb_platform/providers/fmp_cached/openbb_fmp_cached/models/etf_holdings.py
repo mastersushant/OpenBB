@@ -33,14 +33,21 @@ from openbb_fmp_cached.utils.database import (
     init_database,
     replace_rows,
 )
+from openbb_fmp_cached.utils.durable_cache import serve_stored_rows
 
 logger = logging.getLogger(__name__)
 
+# Refresh-after interval (#1302): older rows are refetched, never deleted.
 ETF_HOLDINGS_TTL_DAYS = 1
 
 
-def _get_cached_etf_holdings(etf_symbol: str) -> list[dict]:
+def _get_cached_etf_holdings(
+    etf_symbol: str, *, allow_stale: bool = False
+) -> list[dict]:
     """Return cached holdings rows for an ETF if fresh+valid, else [].
+
+    ``allow_stale`` also returns rows past the refresh interval (#1302): the
+    last good copy, served when every upstream tier failed.
 
     Note (#512): drops rows whose weight looks like a pre-normalize
     fraction (0 < w < 1 with total sum < 5) — a signature of the
@@ -53,7 +60,11 @@ def _get_cached_etf_holdings(etf_symbol: str) -> list[dict]:
     """
     if not etf_symbol:
         return []
-    freshness_cutoff = datetime.now() - timedelta(days=ETF_HOLDINGS_TTL_DAYS)
+    freshness_cutoff = (
+        datetime(1970, 1, 1)
+        if allow_stale
+        else datetime.now() - timedelta(days=ETF_HOLDINGS_TTL_DAYS)
+    )
     query = """
     SELECT data_json
     FROM etf_holdings
@@ -342,6 +353,16 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
         if nport_rows:
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")
             return nport_rows
+
+        # #1302: every tier failed; the last good copy wins.
+        stored = serve_stored_rows(
+            "etf_holdings",
+            [symbol],
+            lambda s: _get_cached_etf_holdings(s, allow_stale=True),
+            "all tiers returned nothing",
+        )
+        if stored:
+            return stored
 
         # bd-3ka: single aggregate WARNING when ALL tiers exhausted.
         # This is the ONLY log line ops should see at WARNING level from

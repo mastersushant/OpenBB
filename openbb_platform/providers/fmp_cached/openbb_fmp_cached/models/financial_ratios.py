@@ -12,8 +12,10 @@ with the cache until the row aged out.
 Post-fix (option B from bd-ygoh): callers who suspect a restatement
 pass ``refresh=True`` to ``aextract_data`` to BYPASS the cache-read
 step and refetch every requested symbol. The write path
-(``_store_financial_ratios``) already DELETE-then-INSERTs per symbol,
-so the refetch cleanly overwrites the stale rows.
+(``_store_financial_ratios``) upserts by (symbol, period, date), so the
+refetch overwrites each restated period and keeps every other period
+(#1303). Stored rows are never deleted (#1302); if FMP fails, the last
+stored rows are served with a WARNING.
 
 The proper fix (option A: persist ``acceptedDate``/``filing_date`` and
 version rows per-(symbol, date, filing_date)) is deferred to a Tier-3
@@ -23,7 +25,7 @@ then, ``refresh=True`` is the tactical escape hatch.
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from openbb_fmp.models.financial_ratios import (
@@ -36,10 +38,15 @@ from openbb_fmp_cached.utils.cache_schema import (
     create_financial_ratios_table,
     ensure_financial_ratios_unique_index,
 )
-from openbb_fmp_cached.utils.database import (
-    execute_query,
-    init_database,
-    replace_rows,
+from openbb_fmp_cached.utils.database import init_database
+from openbb_fmp_cached.utils.durable_cache import (
+    ensure_statement_history_key,
+    metric_segments,
+    read_statement_cache,
+    serve_stored_rows,
+    stored_period,
+    symbols_missing_from,
+    upsert_statement_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,7 +55,9 @@ logger = logging.getLogger(__name__)
 # (bd-ygoh). This 1-day TTL is wall-clock-only; it does NOT detect
 # source-side restatements. Callers who need restatement-aware reads
 # should pass ``refresh=True`` to ``aextract_data``.
+# Refresh-after interval (#1302): older rows are refetched, never deleted.
 FINANCIAL_RATIOS_TTL_DAYS = 1
+_TABLE = "financial_ratios"
 
 
 class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
@@ -71,14 +80,13 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
 
         Cache-bypass keyword (bd-ygoh)
         ------------------------------
-        Pass ``refresh=True`` to skip the cache-read step, refetch every
-        requested symbol from FMP, AND unconditionally evict any stale
-        rows for those symbols — even if the fresh fetch returns an
-        empty list (delisting, methodology drop, transient upstream
-        error). Use this when you suspect a restatement (methodology
-        fix, amended filing) has changed historical values that the
-        cache still holds. Default is ``refresh=False`` — cache-first
-        behavior is unchanged.
+        Pass ``refresh=True`` to skip the cache-read step and refetch every
+        requested symbol from FMP; the fetched periods overwrite the
+        stored ones. Stored rows are never evicted (#1302): a period FMP
+        no longer returns stays stored, and if FMP fails the stored rows
+        are served with a WARNING. Use this when you suspect a
+        restatement (methodology fix, amended filing). Default is
+        ``refresh=False`` — cache-first behavior is unchanged.
 
         ``refresh`` is a **direct-fetcher-only escape hatch** (PR #355
         code-reviewer P1): the OBB router surface at
@@ -121,6 +129,7 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
                 resolved_credentials,
                 **kwargs,
             )
+        history_ready = ensure_statement_history_key(_TABLE)
 
         symbols = [
             symbol.strip() for symbol in query.symbol.split(",") if symbol.strip()
@@ -129,22 +138,12 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
         symbols_to_fetch: list[str] = []
 
         if refresh:
-            # bd-ygoh: bypass the cache-read step entirely. Every
-            # requested symbol goes to upstream. PR #355 review P1:
-            # eagerly DELETE the per-symbol cache rows BEFORE the
-            # fetch so a subsequent empty upstream response (delisting,
-            # methodology drop, transient failure) doesn't leave the
-            # stale rows in place. The whole point of refresh=True is
-            # "trust source over cache" — leaving stale rows on empty
-            # response would silently regress to the pre-fix behavior
-            # for exactly the class of restatement (methodology drop)
-            # that this flag was meant to catch.
+            # bd-ygoh: bypass the cache-read step; every requested symbol
+            # goes to upstream. Rows are not evicted (#1302).
             logger.info(
-                "financial_ratios refresh=True: bypassing cache for %d symbol(s) "
-                "and pre-evicting stale rows (bd-ygoh restatement escape hatch)",
+                "financial_ratios refresh=True: bypassing cache for %d symbol(s)",
                 len(symbols),
             )
-            _evict_symbols_from_cache(symbols)
             symbols_to_fetch = list(symbols)
         else:
             for symbol in symbols:
@@ -158,12 +157,26 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
             fetch_query = query.model_copy(
                 update={"symbol": ",".join(symbols_to_fetch)}
             )
-            fresh_data = await FMPFinancialRatiosFetcher.aextract_data(
-                fetch_query,
-                resolved_credentials,
-                **kwargs,
-            )
-            if fresh_data:
+
+            def read_stored(sym: str) -> list[dict[str, Any]]:
+                return _get_cached_financial_ratios(sym, query, allow_stale=True)
+
+            try:
+                fresh_data = await FMPFinancialRatiosFetcher.aextract_data(
+                    fetch_query,
+                    resolved_credentials,
+                    **kwargs,
+                )
+            except Exception as exc:
+                # #1302: the last good copy wins when FMP fails.
+                stored = serve_stored_rows(
+                    _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
+                )
+                if not stored:
+                    raise
+                results.extend(stored)
+                fresh_data, symbols_to_fetch = [], []
+            if fresh_data and history_ready:
                 # bd-e3v8: cache write failure MUST NOT discard fresh data.
                 try:
                     _store_financial_ratios(fresh_data)
@@ -173,7 +186,20 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
                         "anyway): %s",
                         exc,
                     )
-                results.extend(fresh_data)
+            elif fresh_data:
+                logger.warning(
+                    "Financial ratios cache write skipped: history key missing "
+                    "(#1303)"
+                )
+            results.extend(fresh_data)
+            results.extend(
+                serve_stored_rows(
+                    _TABLE,
+                    symbols_missing_from(symbols_to_fetch, fresh_data),
+                    read_stored,
+                    "no rows returned",
+                )
+            )
 
         return sorted(
             results,
@@ -227,88 +253,26 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
 def _get_cached_financial_ratios(
     symbol: str,
     query_params: FMPFinancialRatiosQueryParams,
+    *,
+    allow_stale: bool = False,
 ) -> list[dict[str, Any]]:
-    """Read recent financial ratios data from cache."""
-    freshness_cutoff = datetime.now() - timedelta(days=FINANCIAL_RATIOS_TTL_DAYS)
-    query = """
-    SELECT data_json
-    FROM financial_ratios
-    WHERE symbol = %s
-      AND is_valid = TRUE
-      AND cached_at >= %s
-    ORDER BY date DESC
+    """Read stored ratios: the newest TTM row and/or ``limit`` periods.
+
+    Answers only when every requested part is complete and refreshed within
+    the interval, else ``[]`` (#1303). ``allow_stale`` returns whatever is
+    stored (FMP-failure path).
     """
-
-    rows = execute_query(query, (symbol, freshness_cutoff))
-    if not rows:
-        return []
-
-    loaded = []
-    for row in rows:
-        payload = row.get("data_json")
-        if not payload:
-            continue
-        loaded.append(json.loads(payload) if isinstance(payload, str) else payload)
-
-    loaded = _filter_by_ttm(loaded, query_params.ttm)
-    if query_params.ttm != "only":
-        loaded = _filter_by_period(loaded, str(query_params.period))
-    max_records = query_params.limit if query_params.limit else 5
-    if query_params.ttm == "only":
-        return loaded
-    return loaded[:max_records]
-
-
-def _filter_by_ttm(records: list[dict[str, Any]], ttm: str) -> list[dict[str, Any]]:
-    """Filter financial ratios records by TTM selection."""
-    if ttm == "only":
-        return [
-            item for item in records if str(item.get("period", "")).upper() == "TTM"
-        ]
-    if ttm == "exclude":
-        return [
-            item for item in records if str(item.get("period", "")).upper() != "TTM"
-        ]
-    return records
-
-
-def _filter_by_period(
-    records: list[dict[str, Any]], period: str
-) -> list[dict[str, Any]]:
-    """Filter financial ratios records by requested period when not TTM."""
-    if not period:
-        return records
-    if period.upper() == "TTM":
-        return records
-    return [
-        item
-        for item in records
-        if str(item.get("period", "")).lower() == period.lower()
-    ]
-
-
-def _evict_symbols_from_cache(symbols: list[str]) -> None:
-    """DELETE cached financial_ratios rows for the given symbols (bd-ygoh).
-
-    Called by ``aextract_data`` under ``refresh=True`` BEFORE the
-    upstream fetch, so a subsequent empty-response fetch doesn't leave
-    stale rows behind. This is separate from ``_store_financial_ratios``'s
-    own DELETE-then-INSERT (which fires only when there is fresh data
-    to insert) — the eviction must be unconditional.
-
-    Empty ``symbols`` list is a no-op.
-    """
-    if not symbols:
-        return
-    cleanup_query = "DELETE FROM financial_ratios WHERE symbol = %s"
-    for symbol in symbols:
-        s = symbol.strip()
-        if s:
-            execute_query(cleanup_query, (s,))
+    return read_statement_cache(
+        _TABLE,
+        symbol,
+        metric_segments(str(query_params.period), query_params.ttm, query_params.limit),
+        timedelta(days=FINANCIAL_RATIOS_TTL_DAYS),
+        allow_stale=allow_stale,
+    )
 
 
 def _store_financial_ratios(ratios: list[dict[str, Any]]) -> None:
-    """Persist financial ratios records atomically per symbol (bd-n3sf)."""
+    """Upsert ratios per symbol, keyed by (symbol, period, date) (#1303)."""
     if not ratios:
         return
 
@@ -321,7 +285,7 @@ def _store_financial_ratios(ratios: list[dict[str, Any]]) -> None:
             {
                 "symbol": sym,
                 "date": item.get("date"),
-                "period": item.get("period"),
+                "period": stored_period(item),
                 "currency": item.get("reportedCurrency"),
                 "pe_ratio": (
                     item.get("priceToEarningsRatio")
@@ -342,11 +306,9 @@ def _store_financial_ratios(ratios: list[dict[str, Any]]) -> None:
             }
         )
 
-    for sym, rows in by_symbol.items():
-        replace_rows(
-            "financial_ratios",
-            "symbol",
-            sym,
+    for rows in by_symbol.values():
+        upsert_statement_rows(
+            _TABLE,
             rows,
             columns=[
                 "symbol",

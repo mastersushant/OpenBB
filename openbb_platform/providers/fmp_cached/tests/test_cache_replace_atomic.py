@@ -20,6 +20,12 @@ Each site gets 4 tests:
        the raise propagates and 3rd call did NOT fire (fail-fast)
 
 Total: 8 sites x 4 tests = 32 tests.
+
+#1303: the five statement sites (balance sheet, cash flow, income statement,
+financial ratios, key metrics) no longer DELETE+INSERT per symbol; they upsert
+per symbol through ``upsert_statement_rows`` keyed by (symbol, period, date),
+so history is kept. Their per-symbol batching and fail-fast contracts are
+unchanged and still tested here against that seam.
 """
 
 from __future__ import annotations
@@ -295,7 +301,7 @@ class TestStoreInstitutional:
 class TestStoreBalanceSheets:
     """models/balance_sheet.py::_store_balance_sheets."""
 
-    @patch("openbb_fmp_cached.models.balance_sheet.replace_rows")
+    @patch("openbb_fmp_cached.models.balance_sheet.upsert_statement_rows")
     def test_happy_path_stores_records(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.balance_sheet import _store_balance_sheets
 
@@ -304,22 +310,21 @@ class TestStoreBalanceSheets:
         assert mock_replace.call_count == 1
         args, _ = mock_replace.call_args
         assert args[0] == "balance_sheet"
-        assert args[1] == "symbol"
-        assert args[2] == "MSFT"
-        rows = args[3]
+        assert args[1][0]["symbol"] == "MSFT"
+        rows = args[1]
         assert len(rows) == 1
         assert rows[0]["symbol"] == "MSFT"
         assert rows[0]["total_assets"] == 1_000_000
         assert rows[0]["currency"] == "USD"
 
-    @patch("openbb_fmp_cached.models.balance_sheet.replace_rows")
+    @patch("openbb_fmp_cached.models.balance_sheet.upsert_statement_rows")
     def test_empty_records_is_noop(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.balance_sheet import _store_balance_sheets
 
         _store_balance_sheets([])
         assert mock_replace.call_count == 0
 
-    @patch("openbb_fmp_cached.models.balance_sheet.replace_rows")
+    @patch("openbb_fmp_cached.models.balance_sheet.upsert_statement_rows")
     def test_multi_symbol_batches_by_symbol(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.balance_sheet import _store_balance_sheets
 
@@ -331,9 +336,12 @@ class TestStoreBalanceSheets:
         _store_balance_sheets(records)
 
         assert mock_replace.call_count == 2
-        assert {c.args[2] for c in mock_replace.call_args_list} == {"MSFT", "AAPL"}
+        assert {c.args[1][0]["symbol"] for c in mock_replace.call_args_list} == {
+            "MSFT",
+            "AAPL",
+        }
 
-    @patch("openbb_fmp_cached.models.balance_sheet.replace_rows")
+    @patch("openbb_fmp_cached.models.balance_sheet.upsert_statement_rows")
     def test_atomicity_fail_fast_aborts_remaining_symbols(
         self, mock_replace: MagicMock
     ) -> None:
@@ -372,7 +380,7 @@ class TestStoreBalanceSheets:
 class TestStoreCashFlow:
     """models/cash_flow.py::_store_cash_flow_statements."""
 
-    @patch("openbb_fmp_cached.models.cash_flow.replace_rows")
+    @patch("openbb_fmp_cached.models.cash_flow.upsert_statement_rows")
     def test_happy_path_stores_records(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.cash_flow import _store_cash_flow_statements
 
@@ -381,19 +389,18 @@ class TestStoreCashFlow:
         assert mock_replace.call_count == 1
         args, _ = mock_replace.call_args
         assert args[0] == "cash_flow"
-        assert args[1] == "symbol"
-        assert args[2] == "MSFT"
-        assert args[3][0]["operating_cash_flow"] == 10
-        assert args[3][0]["free_cash_flow"] == 7
+        assert args[1][0]["symbol"] == "MSFT"
+        assert args[1][0]["operating_cash_flow"] == 10
+        assert args[1][0]["free_cash_flow"] == 7
 
-    @patch("openbb_fmp_cached.models.cash_flow.replace_rows")
+    @patch("openbb_fmp_cached.models.cash_flow.upsert_statement_rows")
     def test_empty_records_is_noop(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.cash_flow import _store_cash_flow_statements
 
         _store_cash_flow_statements([])
         assert mock_replace.call_count == 0
 
-    @patch("openbb_fmp_cached.models.cash_flow.replace_rows")
+    @patch("openbb_fmp_cached.models.cash_flow.upsert_statement_rows")
     def test_multi_symbol_batches_by_symbol(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.cash_flow import _store_cash_flow_statements
 
@@ -402,7 +409,7 @@ class TestStoreCashFlow:
         )
         assert mock_replace.call_count == 2
 
-    @patch("openbb_fmp_cached.models.cash_flow.replace_rows")
+    @patch("openbb_fmp_cached.models.cash_flow.upsert_statement_rows")
     def test_atomicity_fail_fast_aborts_remaining_symbols(
         self, mock_replace: MagicMock
     ) -> None:
@@ -429,7 +436,7 @@ class TestStoreCashFlow:
 class TestStoreIncomeStatement:
     """models/income_statement.py::_store_income_statement."""
 
-    @patch("openbb_fmp_cached.models.income_statement.replace_rows")
+    @patch("openbb_fmp_cached.models.income_statement.upsert_statement_rows")
     def test_happy_path_stores_records(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.income_statement import _store_income_statement
 
@@ -438,19 +445,18 @@ class TestStoreIncomeStatement:
         assert mock_replace.call_count == 1
         args, _ = mock_replace.call_args
         assert args[0] == "income_statement"
-        assert args[1] == "symbol"
-        assert args[2] == "MSFT"
-        assert args[3][0]["revenue"] == 100
-        assert args[3][0]["net_income"] == 20
+        assert args[1][0]["symbol"] == "MSFT"
+        assert args[1][0]["revenue"] == 100
+        assert args[1][0]["net_income"] == 20
 
-    @patch("openbb_fmp_cached.models.income_statement.replace_rows")
+    @patch("openbb_fmp_cached.models.income_statement.upsert_statement_rows")
     def test_empty_records_is_noop(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.income_statement import _store_income_statement
 
         _store_income_statement([])
         assert mock_replace.call_count == 0
 
-    @patch("openbb_fmp_cached.models.income_statement.replace_rows")
+    @patch("openbb_fmp_cached.models.income_statement.upsert_statement_rows")
     def test_multi_symbol_batches_by_symbol(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.income_statement import _store_income_statement
 
@@ -459,7 +465,7 @@ class TestStoreIncomeStatement:
         )
         assert mock_replace.call_count == 2
 
-    @patch("openbb_fmp_cached.models.income_statement.replace_rows")
+    @patch("openbb_fmp_cached.models.income_statement.upsert_statement_rows")
     def test_atomicity_fail_fast_aborts_remaining_symbols(
         self, mock_replace: MagicMock
     ) -> None:
@@ -486,7 +492,7 @@ class TestStoreIncomeStatement:
 class TestStoreFinancialRatios:
     """models/financial_ratios.py::_store_financial_ratios."""
 
-    @patch("openbb_fmp_cached.models.financial_ratios.replace_rows")
+    @patch("openbb_fmp_cached.models.financial_ratios.upsert_statement_rows")
     def test_happy_path_stores_records(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.financial_ratios import _store_financial_ratios
 
@@ -495,18 +501,17 @@ class TestStoreFinancialRatios:
         assert mock_replace.call_count == 1
         args, _ = mock_replace.call_args
         assert args[0] == "financial_ratios"
-        assert args[1] == "symbol"
-        assert args[2] == "MSFT"
-        assert args[3][0]["pe_ratio"] == 20.0
+        assert args[1][0]["symbol"] == "MSFT"
+        assert args[1][0]["pe_ratio"] == 20.0
 
-    @patch("openbb_fmp_cached.models.financial_ratios.replace_rows")
+    @patch("openbb_fmp_cached.models.financial_ratios.upsert_statement_rows")
     def test_empty_records_is_noop(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.financial_ratios import _store_financial_ratios
 
         _store_financial_ratios([])
         assert mock_replace.call_count == 0
 
-    @patch("openbb_fmp_cached.models.financial_ratios.replace_rows")
+    @patch("openbb_fmp_cached.models.financial_ratios.upsert_statement_rows")
     def test_multi_symbol_batches_by_symbol(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.financial_ratios import _store_financial_ratios
 
@@ -515,7 +520,7 @@ class TestStoreFinancialRatios:
         )
         assert mock_replace.call_count == 2
 
-    @patch("openbb_fmp_cached.models.financial_ratios.replace_rows")
+    @patch("openbb_fmp_cached.models.financial_ratios.upsert_statement_rows")
     def test_atomicity_fail_fast_aborts_remaining_symbols(
         self, mock_replace: MagicMock
     ) -> None:
@@ -542,7 +547,7 @@ class TestStoreFinancialRatios:
 class TestStoreKeyMetrics:
     """models/key_metrics.py::_store_key_metrics."""
 
-    @patch("openbb_fmp_cached.models.key_metrics.replace_rows")
+    @patch("openbb_fmp_cached.models.key_metrics.upsert_statement_rows")
     def test_happy_path_stores_records(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.key_metrics import _store_key_metrics
 
@@ -551,25 +556,24 @@ class TestStoreKeyMetrics:
         assert mock_replace.call_count == 1
         args, _ = mock_replace.call_args
         assert args[0] == "key_metrics"
-        assert args[1] == "symbol"
-        assert args[2] == "MSFT"
-        assert args[3][0]["market_cap"] == 1_000_000_000
+        assert args[1][0]["symbol"] == "MSFT"
+        assert args[1][0]["market_cap"] == 1_000_000_000
 
-    @patch("openbb_fmp_cached.models.key_metrics.replace_rows")
+    @patch("openbb_fmp_cached.models.key_metrics.upsert_statement_rows")
     def test_empty_records_is_noop(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.key_metrics import _store_key_metrics
 
         _store_key_metrics([])
         assert mock_replace.call_count == 0
 
-    @patch("openbb_fmp_cached.models.key_metrics.replace_rows")
+    @patch("openbb_fmp_cached.models.key_metrics.upsert_statement_rows")
     def test_multi_symbol_batches_by_symbol(self, mock_replace: MagicMock) -> None:
         from openbb_fmp_cached.models.key_metrics import _store_key_metrics
 
         _store_key_metrics([_record_key_metrics("MSFT"), _record_key_metrics("AAPL")])
         assert mock_replace.call_count == 2
 
-    @patch("openbb_fmp_cached.models.key_metrics.replace_rows")
+    @patch("openbb_fmp_cached.models.key_metrics.upsert_statement_rows")
     def test_atomicity_fail_fast_aborts_remaining_symbols(
         self, mock_replace: MagicMock
     ) -> None:

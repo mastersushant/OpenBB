@@ -10,8 +10,10 @@ from openbb_fmp.models.equity_peers import (
     FMPEquityPeersFetcher,
     FMPEquityPeersQueryParams,
 )
+
 from openbb_fmp_cached.utils.cache_schema import create_equity_peers_table
-from openbb_fmp_cached.utils.database import execute_query, execute_many, init_database
+from openbb_fmp_cached.utils.database import execute_many, execute_query, init_database
+from openbb_fmp_cached.utils.durable_cache import serve_stored_rows
 
 logger = logging.getLogger(__name__)
 
@@ -40,17 +42,39 @@ class FMPCachedEquityPeersFetcher(FMPEquityPeersFetcher):
             create_equity_peers_table()
         except Exception as exc:
             logger.warning("Peers cache init failed, using direct FMP call: %s", exc)
-            return await FMPEquityPeersFetcher.aextract_data(query, resolved_credentials, **kwargs)
+            return await FMPEquityPeersFetcher.aextract_data(
+                query, resolved_credentials, **kwargs
+            )
 
         cached = _get_cached_peers(query.symbol)
         if cached:
             return cached
 
-        fresh_data = await FMPEquityPeersFetcher.aextract_data(query, resolved_credentials, **kwargs)
+        def read_stored(sym: str) -> list[dict[str, Any]]:
+            return _get_cached_peers(sym, allow_stale=True)
+
+        try:
+            fresh_data = await FMPEquityPeersFetcher.aextract_data(
+                query, resolved_credentials, **kwargs
+            )
+        except Exception as exc:
+            # #1302: the last good copy wins when FMP fails.
+            stored = serve_stored_rows(
+                "equity_peers", [query.symbol], read_stored, type(exc).__name__
+            )
+            if not stored:
+                raise
+            return stored
         if fresh_data:
             _store_peers(query.symbol, fresh_data)
+            return fresh_data
 
-        return fresh_data
+        return (
+            serve_stored_rows(
+                "equity_peers", [query.symbol], read_stored, "no rows returned"
+            )
+            or fresh_data
+        )
 
     @staticmethod
     def transform_data(
@@ -88,9 +112,15 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
     return credentials
 
 
-def _get_cached_peers(parent_symbol: str) -> list[dict[str, Any]]:
-    """Read recent peers for the requested parent symbol."""
-    freshness_cutoff = datetime.now() - timedelta(days=PEERS_TTL_DAYS)
+def _get_cached_peers(
+    parent_symbol: str, *, allow_stale: bool = False
+) -> list[dict[str, Any]]:
+    """Read stored peers; past the refresh interval only with ``allow_stale``."""
+    freshness_cutoff = (
+        datetime(1970, 1, 1)
+        if allow_stale
+        else datetime.now() - timedelta(days=PEERS_TTL_DAYS)
+    )
     query = """
     SELECT data_json
     FROM equity_peers

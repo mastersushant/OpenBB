@@ -1,0 +1,496 @@
+"""Statement caches keep history; durable readers refresh, never expire (#1302, #1303).
+
+Hermetic: ``execute_query`` / ``execute_many`` are replaced by a SQLite double
+that accepts the MySQL dialect the provider emits (``ON DUPLICATE KEY UPDATE
+c = VALUES(c)``, ``INSERT IGNORE``, ``ALTER TABLE .. ADD UNIQUE KEY``,
+``information_schema.STATISTICS``) and returns dict rows for SELECTs and
+``rowcount`` otherwise, like the real seam. No MySQL connection is opened.
+
+The FMP records are the real recorded AAPL balance-sheet payload from the
+provider's VCR cassette (rule R1), re-dated to build annual and quarterly
+history.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from openbb_fmp.models.balance_sheet import FMPBalanceSheetQueryParams
+from openbb_fmp.models.key_metrics import FMPKeyMetricsQueryParams
+from openbb_fmp_cached.models import balance_sheet, key_metrics
+from openbb_fmp_cached.utils import database, durable_cache
+
+CASSETTE = (
+    Path(__file__).parent
+    / "record/http/test_fmp_cached_fetchers"
+    / "test_fmp_cached_balance_sheet_fetcher_urllib3_v2.yaml"
+)
+
+
+STATEMENT_DDL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT, date TEXT, period TEXT, currency TEXT,
+    total_assets REAL, total_liabilities REAL, total_equity REAL,
+    market_cap REAL, data_json TEXT,
+    cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    is_valid BOOLEAN DEFAULT 1
+)
+"""
+
+
+@pytest.fixture
+def seam(monkeypatch, mysqlish_seam):
+    db = mysqlish_seam
+    for module in (durable_cache, database):
+        monkeypatch.setattr(module, "execute_query", db)
+    monkeypatch.setattr(durable_cache, "execute_many", db.many)
+    durable_cache._reset_statement_key_flags_for_tests()
+    yield db
+    durable_cache._reset_statement_key_flags_for_tests()
+
+
+def _ago(**kw) -> str:
+    return (datetime.now() - timedelta(**kw)).isoformat(sep=" ", timespec="seconds")
+
+
+@pytest.fixture(scope="module")
+def recorded_fy() -> dict[str, Any]:
+    """The real AAPL FY balance-sheet record from the recorded cassette."""
+    doc = yaml.safe_load(CASSETTE.read_text(encoding="utf-8"))
+    for interaction in doc["interactions"]:
+        body = interaction["response"]["body"]["string"]
+        raw = body if isinstance(body, bytes) else body.encode()
+        try:
+            raw = gzip.decompress(raw)
+        except OSError:
+            pass
+        records = json.loads(raw)
+        if isinstance(records, list) and records:
+            return records[0]
+    raise AssertionError("cassette holds no balance-sheet record")
+
+
+def _variant(base: dict, period: str, date: str, assets: float) -> dict:
+    rec = dict(base)
+    rec.update(period=period, date=date, totalAssets=assets)
+    return rec
+
+
+# ---------------------------------------------------------------------------
+# Migration: UNIQUE (symbol, period, date), duplicates removed newest-wins.
+# ---------------------------------------------------------------------------
+
+
+def _seed_duplicates(db: MySqlishSeam, table: str = "balance_sheet") -> None:
+    db.conn.executescript(STATEMENT_DDL.format(name=table))
+    insert = (
+        f"INSERT INTO {table} (symbol, date, period, data_json, cached_at) "
+        "VALUES (?, ?, ?, ?, ?)"
+    )
+    db.conn.executemany(
+        insert,
+        [
+            ("AAPL", "2025-09-27", "FY", '{"v": "old"}', "2026-01-01 00:00:00"),
+            ("AAPL", "2025-09-27", "FY", '{"v": "new"}', "2026-02-01 00:00:00"),
+            ("AAPL", "2025-09-27", "FY", '{"v": "mid"}', "2026-01-15 00:00:00"),
+            # Same cached_at: the higher id wins.
+            ("AAPL", "2025-06-28", "Q3", '{"v": "tie-a"}', "2026-01-01 00:00:00"),
+            ("AAPL", "2025-06-28", "Q3", '{"v": "tie-b"}', "2026-01-01 00:00:00"),
+            # Same date, different period: both kept.
+            ("AAPL", "2025-09-27", "Q4", '{"v": "q4"}', "2026-01-01 00:00:00"),
+            ("MSFT", "2025-06-30", "FY", '{"v": "msft"}', "2026-01-01 00:00:00"),
+        ],
+    )
+    db.conn.commit()
+
+
+def test_migration_dedupes_newest_wins_and_adds_the_key(seam):
+    _seed_duplicates(seam)
+
+    assert durable_cache.ensure_statement_history_key("balance_sheet") is True
+
+    kept = seam.rows("SELECT symbol, period, date, data_json FROM balance_sheet")
+    assert sorted(json.loads(r["data_json"])["v"] for r in kept) == [
+        "msft",
+        "new",
+        "q4",
+        "tie-b",
+    ]
+    assert durable_cache._has_history_key("balance_sheet")
+    recorded = seam.rows("SELECT version FROM schema_version")
+    assert recorded == [
+        {"version": durable_cache.statement_migration_version("balance_sheet")}
+    ]
+
+
+def test_migration_is_idempotent(seam):
+    _seed_duplicates(seam)
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    durable_cache._reset_statement_key_flags_for_tests()
+    before = seam.rows("SELECT * FROM balance_sheet ORDER BY id")
+
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    # Recorded in schema_version: the second run touches nothing.
+    assert seam.rows("SELECT * FROM balance_sheet ORDER BY id") == before
+    assert not any(s.lstrip().startswith("DELETE") for s in seam.statements[-3:])
+
+
+def test_migration_reruns_safely_when_not_recorded(seam):
+    """Key already present but schema_version lost: no ALTER, nothing deleted."""
+    _seed_duplicates(seam)
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    seam.conn.execute("DELETE FROM schema_version")
+    seam.conn.commit()
+    durable_cache._reset_statement_key_flags_for_tests()
+    count = len(seam.rows("SELECT id FROM balance_sheet"))
+
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    assert len(seam.rows("SELECT id FROM balance_sheet")) == count
+
+
+def test_existing_equivalent_unique_key_is_accepted(seam):
+    """balance_sheet's DDL already has UNIQUE (symbol, date, period)."""
+    seam.conn.executescript(
+        STATEMENT_DDL.format(name="balance_sheet")
+        + ";CREATE UNIQUE INDEX unique_symbol_date_period "
+        "ON balance_sheet (symbol, date, period);"
+    )
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    assert not any("ALTER TABLE" in s for s in seam.statements)
+
+
+def test_migration_failure_blocks_writes_and_logs(seam, monkeypatch, caplog):
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+
+    def broken(table):
+        raise RuntimeError("lost connection")
+
+    monkeypatch.setattr(durable_cache, "_dedupe_statement_rows", broken)
+    with caplog.at_level(logging.WARNING, logger=durable_cache.__name__):
+        assert durable_cache.ensure_statement_history_key("balance_sheet") is False
+    assert any("history-key migration failed" in r.getMessage() for r in caplog.records)
+    assert seam.rows("SELECT name FROM sqlite_master WHERE name='schema_version'")
+    assert seam.rows("SELECT * FROM schema_version") == []
+
+
+# ---------------------------------------------------------------------------
+# Upsert keeps history; restatements overwrite one period.
+# ---------------------------------------------------------------------------
+
+
+def _cols() -> list[str]:
+    return ["symbol", "date", "period", "total_assets", "data_json"]
+
+
+def _row(period: str, date: str, assets: float) -> dict[str, Any]:
+    return {
+        "symbol": "AAPL",
+        "date": date,
+        "period": period,
+        "total_assets": assets,
+        "data_json": json.dumps({"period": period, "date": date, "a": assets}),
+    }
+
+
+def test_upsert_adds_new_periods_overwrites_restated_and_keeps_older(seam):
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    durable_cache.upsert_statement_rows(
+        "balance_sheet",
+        [_row("FY", "2024-09-28", 1.0), _row("FY", "2023-09-30", 2.0)],
+        columns=_cols(),
+    )
+
+    durable_cache.upsert_statement_rows(
+        "balance_sheet",
+        [_row("FY", "2025-09-27", 3.0), _row("FY", "2024-09-28", 9.0)],
+        columns=_cols(),
+    )
+
+    got = seam.rows("SELECT date, total_assets FROM balance_sheet ORDER BY date DESC")
+    assert got == [
+        {"date": "2025-09-27", "total_assets": 3.0},
+        {"date": "2024-09-28", "total_assets": 9.0},
+        {"date": "2023-09-30", "total_assets": 2.0},
+    ]
+
+
+def test_upsert_skips_unkeyable_rows_loudly(seam, caplog):
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    with caplog.at_level(logging.WARNING, logger=durable_cache.__name__):
+        durable_cache.upsert_statement_rows(
+            "balance_sheet",
+            [_row("FY", "2025-09-27", 1.0), _row("", "2024-09-28", 2.0)],
+            columns=_cols(),
+        )
+    assert len(seam.rows("SELECT id FROM balance_sheet")) == 1
+    assert any("skipped 1 of 2" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Reader: limit rows for the period AND newest copy within the interval.
+# ---------------------------------------------------------------------------
+
+
+def _seed_rows(db, rows):
+    db.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    db.conn.executemany(
+        "INSERT INTO balance_sheet (symbol, date, period, data_json, cached_at) "
+        "VALUES ('AAPL', ?, ?, ?, ?)",
+        [(d, p, json.dumps({"date": d, "period": p}), c) for d, p, c in rows],
+    )
+    db.conn.commit()
+
+
+ANNUAL = (("FY",), 2)
+
+
+def test_reader_needs_limit_rows_for_the_period(seam):
+    _seed_rows(
+        seam,
+        [
+            ("2025-09-27", "FY", _ago(hours=1)),
+            ("2025-06-28", "Q3", _ago(hours=1)),
+            ("2025-03-29", "Q2", _ago(hours=1)),
+        ],
+    )
+    read = durable_cache.read_statement_cache
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    quarters = read(
+        "balance_sheet", "AAPL", [(("Q1", "Q2", "Q3", "Q4"), 2)], timedelta(days=1)
+    )
+    assert [r["period"] for r in quarters] == ["Q3", "Q2"]
+
+
+def test_reader_refreshes_after_the_interval_but_keeps_rows(seam):
+    _seed_rows(
+        seam,
+        [
+            ("2025-09-27", "FY", _ago(days=3)),
+            ("2024-09-28", "FY", _ago(days=3)),
+        ],
+    )
+    read = durable_cache.read_statement_cache
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    stale = read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1), allow_stale=True)
+    assert [r["date"] for r in stale] == ["2025-09-27", "2024-09-28"]
+
+
+@pytest.mark.parametrize(
+    "period, expected",
+    [
+        ("annual", ("FY",)),
+        ("fy", ("FY",)),
+        ("quarter", ("Q1", "Q2", "Q3", "Q4")),
+        ("q2", ("Q2",)),
+        ("ttm", ("TTM",)),
+    ],
+)
+def test_query_period_maps_to_fmp_period_labels(period, expected):
+    assert durable_cache.statement_periods(period) == expected
+
+
+def test_recorded_fmp_annual_rows_are_labelled_fy(recorded_fy):
+    """Seam contract: FMP labels annual rows FY, not 'annual' (R4)."""
+    assert recorded_fy["period"] == "FY"
+    assert {"symbol", "date", "period"} <= set(recorded_fy)
+
+
+# ---------------------------------------------------------------------------
+# End to end through the balance-sheet fetcher (#1303 regression).
+# ---------------------------------------------------------------------------
+
+
+class FakeFMP:
+    """Upstream double returning recorded-shape records per period."""
+
+    def __init__(self, base: dict) -> None:
+        self.annual = [
+            _variant(base, "FY", f"{y}-09-27", float(y)) for y in (2025, 2024, 2023)
+        ]
+        self.quarter = [
+            _variant(base, q, d, 1.0)
+            for q, d in (
+                ("Q4", "2025-09-27"),
+                ("Q3", "2025-06-28"),
+                ("Q2", "2025-03-29"),
+            )
+        ]
+        self.calls: list[str] = []
+        self.fail = False
+
+    async def __call__(self, query, credentials, **kwargs):
+        self.calls.append(str(query.period))
+        if self.fail:
+            raise RuntimeError("upstream down (detail: leak-canary-7f3a)")
+        rows = self.annual if query.period == "annual" else self.quarter
+        return [dict(r) for r in rows[: query.limit or 5]]
+
+
+@pytest.fixture
+def fetcher(seam, monkeypatch, recorded_fy):
+    fake = FakeFMP(recorded_fy)
+    monkeypatch.setattr(balance_sheet, "init_database", lambda: None)
+    monkeypatch.setattr(
+        balance_sheet,
+        "create_balance_sheet_table",
+        lambda: seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet")),
+    )
+    monkeypatch.setattr(
+        balance_sheet.FMPBalanceSheetFetcher, "aextract_data", staticmethod(fake)
+    )
+    return fake
+
+
+def _bs(period: str, limit: int) -> list[dict]:
+    query = FMPBalanceSheetQueryParams(symbol="AAPL", period=period, limit=limit)
+    return asyncio.run(
+        balance_sheet.FMPCachedBalanceSheetFetcher.aextract_data(
+            query, {"fmp_api_key": "fake"}
+        )
+    )
+
+
+def test_alternating_annual_and_quarter_keep_each_others_history(seam, fetcher):
+    annual = _bs("annual", 3)
+    quarter = _bs("quarter", 3)
+    assert fetcher.calls == ["annual", "quarter"]
+
+    # Both period sets are now stored side by side and served from cache.
+    again_annual = _bs("annual", 3)
+    again_quarter = _bs("quarter", 3)
+    assert fetcher.calls == ["annual", "quarter"], "second round must hit the cache"
+    assert [r["date"] for r in again_annual] == [r["date"] for r in annual]
+    assert [r["period"] for r in again_quarter] == [r["period"] for r in quarter]
+    assert len(seam.rows("SELECT id FROM balance_sheet")) == 6
+
+
+def test_cache_with_fewer_than_limit_rows_refetches(seam, fetcher):
+    _bs("annual", 1)
+    _bs("annual", 3)
+    assert fetcher.calls == ["annual", "annual"]
+    assert len(_bs("annual", 3)) == 3
+    assert fetcher.calls == ["annual", "annual"]
+
+
+def test_refresh_keeps_older_periods(seam, fetcher):
+    _bs("annual", 3)
+    seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=2),))
+    seam.conn.commit()
+    fetcher.annual = fetcher.annual[:1]  # FMP now returns only the latest year
+
+    _bs("annual", 1)
+
+    assert len(seam.rows("SELECT id FROM balance_sheet WHERE period = 'FY'")) == 3
+
+
+def test_fmp_failure_serves_stored_rows_with_warning(seam, fetcher, caplog):
+    _bs("annual", 3)
+    seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=2),))
+    seam.conn.commit()
+    fetcher.fail = True
+
+    with caplog.at_level(logging.WARNING):
+        rows = _bs("annual", 3)
+
+    assert [r["date"] for r in rows] == ["2025-09-27", "2024-09-27", "2023-09-27"]
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("serving the last stored rows for AAPL" in m for m in messages)
+    assert not any("leak-canary-7f3a" in m for m in messages), "upstream text leaked"
+
+
+def test_fmp_failure_with_nothing_stored_raises(seam, fetcher):
+    fetcher.fail = True
+    with pytest.raises(RuntimeError):
+        _bs("annual", 3)
+
+
+def test_writes_are_skipped_when_the_key_is_missing(seam, fetcher, monkeypatch):
+    monkeypatch.setattr(
+        balance_sheet, "ensure_statement_history_key", lambda table: False
+    )
+    rows = _bs("annual", 3)
+    assert len(rows) == 3, "fresh data is still returned"
+    assert seam.rows("SELECT id FROM balance_sheet") == []
+
+
+def test_replace_rows_is_not_used_by_statement_stores():
+    import importlib
+
+    for name in (
+        "balance_sheet",
+        "cash_flow",
+        "income_statement",
+        "key_metrics",
+        "financial_ratios",
+    ):
+        mod = importlib.import_module(f"openbb_fmp_cached.models.{name}")
+        assert not hasattr(mod, "replace_rows"), name
+
+
+# ---------------------------------------------------------------------------
+# Key metrics: TTM rows are stored under period TTM beside the periodic rows.
+# ---------------------------------------------------------------------------
+
+
+def test_key_metrics_ttm_and_periodic_rows_coexist(seam, monkeypatch):
+    calls = []
+
+    async def upstream(query, credentials, **kwargs):
+        calls.append(query.ttm)
+        today = datetime.now().date().isoformat()
+        rows = [
+            {"symbol": "AAPL", "date": today, "fiscal_period": "TTM", "marketCap": 3.0}
+        ]
+        if query.ttm != "only":
+            rows += [
+                {
+                    "symbol": "AAPL",
+                    "date": "2025-09-27",
+                    "period": "FY",
+                    "marketCap": 2.0,
+                },
+                {
+                    "symbol": "AAPL",
+                    "date": "2024-09-28",
+                    "period": "FY",
+                    "marketCap": 1.0,
+                },
+            ]
+        return rows
+
+    monkeypatch.setattr(key_metrics, "init_database", lambda: None)
+    monkeypatch.setattr(
+        key_metrics,
+        "create_key_metrics_table",
+        lambda: seam.conn.executescript(STATEMENT_DDL.format(name="key_metrics")),
+    )
+    monkeypatch.setattr(
+        key_metrics.FMPKeyMetricsFetcher, "aextract_data", staticmethod(upstream)
+    )
+
+    def run(ttm, limit=None):
+        query = FMPKeyMetricsQueryParams(symbol="AAPL", ttm=ttm, limit=limit)
+        return asyncio.run(
+            key_metrics.FMPCachedKeyMetricsFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+
+    run("include", 2)
+    only = run("only")
+    assert calls == ["include"], "TTM row stored by the include call answers 'only'"
+    assert [r.get("fiscal_period") for r in only] == ["TTM"]
+    periodic = run("exclude", 2)
+    assert calls == ["include"]
+    assert [r["date"] for r in periodic] == ["2025-09-27", "2024-09-28"]

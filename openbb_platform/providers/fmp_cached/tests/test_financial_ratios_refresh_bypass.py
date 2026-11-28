@@ -26,7 +26,6 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
 from openbb_fmp.models.financial_ratios import FMPFinancialRatiosQueryParams
 from openbb_fmp_cached.models import financial_ratios
 
@@ -257,99 +256,66 @@ def test_aextract_data_refresh_false_matches_default():
 
 
 # ---------------------------------------------------------------------------
-# Contract 5 — PR #355 review P1: refresh=True with empty upstream response
-#              MUST still evict stale cache rows (bd-ygoh).
+# Contract 5 — #1302 supersedes PR #355 P1: refresh=True never evicts. Stored
+#              ratios are durable; an empty or failed upstream response serves
+#              the last stored rows instead of erasing them.
 # ---------------------------------------------------------------------------
 
+_RATIOS_DDL = """
+CREATE TABLE IF NOT EXISTS financial_ratios (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, date TEXT, period TEXT,
+    currency TEXT, pe_ratio REAL, pb_ratio REAL, debt_to_equity REAL,
+    current_ratio REAL, roe REAL, roa REAL, data_json TEXT,
+    cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, is_valid BOOLEAN DEFAULT 1
+)
+"""
 
-def test_aextract_data_refresh_true_evicts_stale_when_upstream_empty():
-    """refresh=True with empty upstream response MUST still evict stale rows (bd-ygoh).
 
-    Pre-review-fix the write path's ``if fresh_data:`` guard skipped
-    ``_store_financial_ratios`` when upstream returned ``[]`` (delisting,
-    methodology drop, transient failure). Under refresh=True this defeated
-    the whole point — user asked for source-over-cache, got kept-cache.
-    Post-review-fix (PR #355 code-reviewer P1) the eviction is now
-    UNCONDITIONAL via the new ``_evict_symbols_from_cache`` helper
-    called BEFORE the fetch.
-    """
-    query = FMPFinancialRatiosQueryParams(symbol="AAPL,MSFT")
+@pytest.mark.parametrize("upstream", ["empty", "raises"])
+def test_refresh_true_never_evicts_stored_rows(mysqlish_seam, monkeypatch, upstream):
+    """refresh=True + empty/failed upstream keeps and serves stored rows (#1302)."""
+    import json
 
-    with patch.object(
-        financial_ratios,
-        "init_database",
-        return_value=None,
+    from openbb_fmp_cached.utils import database, durable_cache
+
+    db = mysqlish_seam
+    db.conn.executescript(_RATIOS_DDL)
+    db.conn.execute(
+        "INSERT INTO financial_ratios (symbol, date, period, data_json) "
+        "VALUES ('AAPL', '2025-09-27', 'FY', ?)",
+        (json.dumps(dict(_stale_cached_row("AAPL"), period="FY")),),
+    )
+    db.conn.commit()
+    for module in (durable_cache, database):
+        monkeypatch.setattr(module, "execute_query", db)
+    monkeypatch.setattr(durable_cache, "execute_many", db.many)
+    durable_cache._reset_statement_key_flags_for_tests()
+    upstream_mock = (
+        AsyncMock(return_value=[])
+        if upstream == "empty"
+        else AsyncMock(side_effect=RuntimeError("upstream down"))
+    )
+    query = FMPFinancialRatiosQueryParams(symbol="AAPL", ttm="exclude", limit=1)
+
+    with patch.object(financial_ratios, "init_database"), patch.object(
+        financial_ratios, "create_financial_ratios_table"
     ), patch.object(
-        financial_ratios,
-        "create_financial_ratios_table",
-        return_value=None,
+        financial_ratios, "ensure_financial_ratios_unique_index"
     ), patch.object(
-        financial_ratios,
-        "_evict_symbols_from_cache",
-    ) as mock_evict, patch.object(
-        financial_ratios,
-        "_store_financial_ratios",
-        return_value=None,
-    ) as mock_store, patch.object(
-        financial_ratios.FMPFinancialRatiosFetcher,
-        "aextract_data",
-        new_callable=AsyncMock,
-        return_value=[],  # empty upstream response
+        financial_ratios.FMPFinancialRatiosFetcher, "aextract_data", new=upstream_mock
     ):
-        _run(
+        result = _run(
             financial_ratios.FMPCachedFinancialRatiosFetcher.aextract_data(
                 query, {"fmp_api_key": "fake"}, refresh=True
             )
         )
+    durable_cache._reset_statement_key_flags_for_tests()
 
-    # bd-ygoh core (PR #355 review P1): eviction MUST fire under
-    # refresh=True, even though the upstream returned nothing.
-    assert mock_evict.call_count == 1, (
-        f"_evict_symbols_from_cache was called {mock_evict.call_count} times "
-        f"under refresh=True — must fire unconditionally so stale rows don't "
-        f"survive an empty upstream response (PR #355 hunter/code-reviewer P1)."
-    )
-    # And the symbols passed to evict are the full requested set.
-    evicted_symbols = mock_evict.call_args[0][0]
-    assert set(evicted_symbols) == {"AAPL", "MSFT"}, (
-        f"_evict_symbols_from_cache was called with {evicted_symbols!r} "
-        f"instead of the full requested symbol set."
-    )
-    # _store_financial_ratios must NOT be called on empty response
-    # (that's the existing write-path guard, unchanged).
-    assert mock_store.call_count == 0
-
-
-def test_aextract_data_refresh_true_does_not_evict_on_default_path():
-    """Regression lock: refresh=False (default) must NOT touch _evict_symbols_from_cache."""
-    query = FMPFinancialRatiosQueryParams(symbol="AAPL")
-
-    with patch.object(
-        financial_ratios,
-        "init_database",
-        return_value=None,
-    ), patch.object(
-        financial_ratios,
-        "create_financial_ratios_table",
-        return_value=None,
-    ), patch.object(
-        financial_ratios,
-        "_get_cached_financial_ratios",
-        return_value=[_stale_cached_row("AAPL")],
-    ), patch.object(
-        financial_ratios,
-        "_evict_symbols_from_cache",
-    ) as mock_evict:
-        _run(
-            financial_ratios.FMPCachedFinancialRatiosFetcher.aextract_data(
-                query, {"fmp_api_key": "fake"}
-            )
-        )
-
-    assert mock_evict.call_count == 0, (
-        f"_evict_symbols_from_cache was called {mock_evict.call_count} times "
-        f"on the default path — eviction must ONLY fire under refresh=True."
-    )
+    assert upstream_mock.call_count == 1, "refresh=True must still go upstream"
+    assert db.rows("SELECT symbol FROM financial_ratios") == [{"symbol": "AAPL"}]
+    assert not any(q.lstrip().upper().startswith("DELETE") for q in db.statements)
+    assert [r["priceToEarningsRatio"] for r in result] == [25.0]
+    assert not hasattr(financial_ratios, "_evict_symbols_from_cache")
 
 
 def test_aextract_data_db_init_failure_delegates_upstream_regardless_of_refresh():

@@ -384,13 +384,13 @@ What the code actually does:
 
 | Store | Expiry or pruning | Source |
 |---|---|---|
-| Provider cache, expiring tables | Each table below is read only while `cached_at` is inside its reader's TTL. `prune_expired_cache()` (alias `cleanup_expired_cache()`) and the prune command (7.1) delete rows older than that TTL. Nothing runs it on a schedule | `openbb_fmp_cached/utils/cache_schema.py` (`CACHE_EXPIRY_RULES`) |
+| Provider cache, expiring (ephemeral) tables | Only the five tables below. Each is read only while `cached_at` is inside its reader's TTL. `prune_expired_cache()` (alias `cleanup_expired_cache()`) and the prune command (7.1) delete rows older than that TTL. Nothing runs it on a schedule | `openbb_fmp_cached/utils/cache_schema.py` (`EXPIRABLE_CACHE_TABLES`, `CACHE_EXPIRY_RULES`) |
 | `aftermarket_quote` | 60 seconds | `openbb_fmp_cached/models/aftermarket_quote.py` |
 | `equity_quote` | 300 seconds | `openbb_fmp_cached/models/equity_quote.py` |
 | `ttl_cache`, `cache_name = ExchangeMarketHours` | 86400 seconds. Rows with any other `cache_name` have no registered TTL and are never pruned | `openbb_fmp_cached/models/exchange_market_hours.py` |
 | `complementary_market_yields` (free-yield cache; `test_` prefix in test mode) | 24 hours (`DEFAULT_TTL_HOURS`) | `openbb_fmp_cached/complementary/free_yield_service.py` |
-| `balance_sheet`, `cash_flow`, `income_statement`, `key_metrics`, `financial_ratios`, `etf_holdings` | 1 day | the matching `openbb_fmp_cached/models/<table>.py` |
-| `equity_profile`, `equity_peers`, `institutional_ownership` | 7 days | the matching `openbb_fmp_cached/models/<table>.py` |
+| `fmp_mcp_ephemeral` (created by the fmp_cached MCP server; skipped if absent) | Per row: `expires_at`, measured on the UTC clock | `openbb_fmp_cached/utils/cache_schema.py` |
+| Provider cache, durable tables: `balance_sheet`, `cash_flow`, `income_statement`, `key_metrics`, `financial_ratios`, `etf_holdings` (refresh after 1 day); `equity_profile`, `equity_peers`, `institutional_ownership` (refresh after 7 days) | Never pruned, and refused by the prune command (#1302). The interval is a refresh-after interval: past it the reader asks FMP again; if FMP fails it serves the stored rows and logs a WARNING (`serving the last stored rows`). The five statement tables keep history: rows are keyed by `(symbol, period, date)`, a refresh adds new periods, overwrites a restated period and keeps older ones, and annual and quarterly rows are stored side by side (#1303). The other four keep one current snapshot that each refresh overwrites | the matching `openbb_fmp_cached/models/<table>.py`; `openbb_fmp_cached/utils/durable_cache.py` |
 | Provider cache, every other table | None. Non-expiring: rows are overwritten or extended on refetch and only grow. This includes `equity_historical` and the other historical tables, the reference lists, and `sp500_constituents` (it serves stale rows when the provider fails) | `openbb_fmp_cached/utils/cache_schema.py` |
 | EOD snapshots (both backends) | `prune()` with a `RetentionPolicy(keep_sessions=N)` deletes non-LIVE rows outside the newest `N` distinct sessions per dataset and entity. LIVE rows are never pruned. The default policy keeps everything | `openbb_techtrade/snapshot/store.py`, `openbb_techtrade/snapshot/mysql_store.py` |
 | Scheduled snapshot pruning | Job `techtrade.prune_snapshots`, daily at 19:00 in the configured schedule timezone, default `keep_sessions=10` (allowed 0 to 1000), applied to every TechTrade dataset | `openbb_techtrade/jobs.py` |
@@ -408,7 +408,7 @@ settings (section 2.1):
 ```bash
 python -m openbb_fmp_cached.utils.cache_prune                      # dry run: counts only
 python -m openbb_fmp_cached.utils.cache_prune --apply              # delete expired rows
-python -m openbb_fmp_cached.utils.cache_prune --apply --table balance_sheet --table cash_flow
+python -m openbb_fmp_cached.utils.cache_prune --apply --table equity_quote --table aftermarket_quote
 ```
 
 - Dry run is the default. It prints a JSON report of row counts per table and
@@ -420,8 +420,12 @@ python -m openbb_fmp_cached.utils.cache_prune --apply --table balance_sheet --ta
   is safe to run while the backend runs; a row refreshed during the run is kept.
 - Expiry is measured on the database clock (`CURRENT_TIMESTAMP`), the clock that
   stamps `cached_at` on write.
-- It touches only the tables in the table above. An explicit allowlist
-  (`EXPIRABLE_CACHE_TABLES`) is checked before any SQL runs, and operator tables
+- It touches only the five expiring tables above: `aftermarket_quote`,
+  `equity_quote`, `ttl_cache` (`ExchangeMarketHours` rows only),
+  `complementary_market_yields` and `fmp_mcp_ephemeral`. An explicit allowlist
+  (`EXPIRABLE_CACHE_TABLES`) is checked before any SQL runs; the nine durable
+  tables are not on it, so `--table balance_sheet` (or any other durable
+  table) exits with code 2 and deletes nothing. Operator tables
   are refused even if added to it: any table whose name (after an optional
   `test_` prefix) starts with `pi_`, `_pi_`, `paper_` or `snapshot`, or
   contains `audit`, plus `fmp_trading_state` and `schema_version`. Naming any
@@ -437,9 +441,24 @@ python -m openbb_fmp_cached.utils.cache_prune --apply --table balance_sheet --ta
   what the backend returns. To schedule it, run the command from your own
   scheduler; the repository does not schedule it.
 
+### 7.2 Statement history key (one-time migration)
+
+The first statement fetch after upgrading adds a unique key on
+`(symbol, period, date)` to each statement table (#1303), once per table. It
+first removes duplicate rows, keeping the copy with the newest `cached_at`
+(ties: the highest `id`), then runs `ALTER TABLE <table> ADD UNIQUE KEY
+uk_symbol_period_date (symbol, period, date)` and records
+`gh-1303-<table>-uk-symbol-period-date` in `schema_version`. A table that
+already has a unique key on those three columns (in any order) is accepted as
+is. Every step is safe to re-run. If the migration fails, the fetcher logs
+`history-key migration failed` and skips cache writes for that table (data is
+still returned) until a later run succeeds. Back up the database before the
+first run after the upgrade.
+
 Guidance:
 
-- Most provider-cache tables never expire, so the cache grows. Prune the
+- Most provider-cache tables never expire, so the cache grows; the durable
+  statement tables now grow by one row per new reporting period. Prune the
   expiring tables with the command in 7.1; size the rest with metadata. MySQL:
   `SELECT table_name, ROUND((data_length + index_length) / 1048576, 1) AS size_mb FROM information_schema.tables WHERE table_schema = '<database>' ORDER BY size_mb DESC`.
   SQLite: `ls -l` on the file (include any `-wal` file).
