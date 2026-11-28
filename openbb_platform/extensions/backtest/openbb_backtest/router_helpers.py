@@ -24,11 +24,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from openbb_backtest import cutover
 from openbb_backtest.errors import (
     BackendSelectionError,
     EngineSelectionError,
 )
-from openbb_backtest import cutover
 from openbb_backtest.models import (
     BackendSelection,
     BackendSource,

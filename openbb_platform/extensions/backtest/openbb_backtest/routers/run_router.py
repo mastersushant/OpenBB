@@ -272,6 +272,7 @@ def _reconcile_nautilus(
     strict: bool,
     tolerance: float | None,
     provider: str | None,
+    *,
     selection: BackendSelection,
 ) -> ReconciliationReport:
     """Diagnostic comparison: nautilus reference vs the legacy event engine.
@@ -532,7 +533,12 @@ def reconcile(
     if selection.backend == "nautilus":
         return OBBject(
             results=_reconcile_nautilus(
-                config, strategy_params, strict, tolerance, provider, selection
+                config,
+                strategy_params,
+                strict,
+                tolerance,
+                provider,
+                selection=selection,
             )
         )
     from openbb_backtest.engine.reconcile import reconcile as _engine_reconcile

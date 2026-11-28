@@ -149,7 +149,7 @@ def consumer_scope(consumer: str) -> Iterator[None]:
 
 
 def current_consumer() -> str | None:
-    """The consumer set by the outermost :func:`consumer_scope`, if any."""
+    """Return the consumer set by the outermost :func:`consumer_scope`, if any."""
     return _CONSUMER.get()
 
 
@@ -179,10 +179,8 @@ def decide(
             reason="unknown_consumer",
         )
     key = f"{consumer}/{capability}"
-    if requested is None:
-        backend = "legacy" if entry.rollback else entry.default
-    else:
-        backend = requested
+    default = "legacy" if entry.rollback else entry.default
+    backend = default if requested is None else requested
     if backend == "nautilus":
         if entry.rollback:
             raise CutoverPolicyError(

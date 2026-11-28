@@ -47,7 +47,11 @@ from openbb_techtrade.tuning.sector_ohlcv import (
 )
 from openbb_techtrade.tuning.tuned_defaults import tune_override, write_tuned
 from openbb_techtrade.tuning.tuneta_adapter import _require_tuneta, fit_segment
-from openbb_techtrade.validation.backtest_bridge import validate_plan
+from openbb_techtrade.validation.backtest_bridge import (
+    CONSUMER_TUNE,
+    consumer_scope,
+    validate_plan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +232,7 @@ async def tune(  # pylint: disable=too-many-arguments
     )
     candidate, meta = fit_segment(X, y, trials=trials, early_stop=early_stop)
 
-    with tune_override({segment: candidate}):
+    with tune_override({segment: candidate}), consumer_scope(CONSUMER_TUNE):
         _updated_plan, report = await validate_plan(
             plan,
             method=method,

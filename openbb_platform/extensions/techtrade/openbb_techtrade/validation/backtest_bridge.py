@@ -38,6 +38,7 @@ returns from history by re-running the registered ``techtrade_confluence`` strat
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -91,13 +92,36 @@ def _require_backtest() -> tuple[type, Any]:
     """
     try:
         from openbb_backtest.models import BacktestConfig
-        from openbb_backtest.routers.validate_router import validate as backtest_validate
+        from openbb_backtest.routers.validate_router import (
+            validate as backtest_validate,
+        )
     except ImportError as exc:
         raise TechtradeDependencyError(
             "obb.techtrade.validate requires the 'openbb-backtest' extension, "
             f"which is not installed. Install it with: {_PIP_INSTALL_HINT}"
         ) from exc
     return BacktestConfig, backtest_validate
+
+
+#: Cutover-policy consumer ids (#1358); see ``openbb_backtest.cutover``.
+CONSUMER_VALIDATE_PLAN = "techtrade.validate_plan"
+CONSUMER_TUNE = "techtrade.tune"
+
+
+def consumer_scope(consumer: str) -> AbstractContextManager[None]:
+    """Mark ``consumer`` for backtest backend selection (#1358).
+
+    A no-op when ``openbb_backtest`` is absent (``validate_plan`` then raises
+    :class:`TechtradeDependencyError` itself). The outermost scope wins, so
+    ``tune`` stays the consumer of the ``validate_plan`` call it makes.
+    """
+    try:
+        from openbb_backtest.cutover import (  # pylint: disable=import-outside-toplevel
+            consumer_scope as _scope,
+        )
+    except ImportError:
+        return nullcontext()
+    return _scope(consumer)
 
 
 def _start_date(as_of: date, horizon_years: int) -> date:
@@ -223,18 +247,25 @@ async def validate_plan(
         ``pip install 'openbb-techtrade[validation]'``).
     """
     BacktestConfig, backtest_validate = _require_backtest()
-    config = plan_to_config(plan, horizon_years=horizon_years, BacktestConfig=BacktestConfig)
+    config = plan_to_config(
+        plan, horizon_years=horizon_years, BacktestConfig=BacktestConfig
+    )
     logger.debug(
         "validate_plan: symbol=%s as_of=%s start=%s strategy=%s method=%s",
-        plan.symbol, plan.as_of, config.start, STRATEGY_NAME, method,
+        plan.symbol,
+        plan.as_of,
+        config.start,
+        STRATEGY_NAME,
+        method,
     )
-    obbject = await backtest_validate(
-        config=config,
-        method=method,
-        thresholds=thresholds,
-        strategy_params=_strategy_params(plan),
-        provider=provider,
-    )
+    with consumer_scope(CONSUMER_VALIDATE_PLAN):
+        obbject = await backtest_validate(
+            config=config,
+            method=method,
+            thresholds=thresholds,
+            strategy_params=_strategy_params(plan),
+            provider=provider,
+        )
     # backtest's router returns ``OBBject[ValidationReport]`` -- unwrap the .results.
     report = obbject.results
     updated = plan.model_copy(update={"validation": report})
