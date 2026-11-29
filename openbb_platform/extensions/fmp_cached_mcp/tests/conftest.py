@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -15,15 +16,28 @@ if _PROVIDER.is_dir() and str(_PROVIDER) not in sys.path:
     sys.path.insert(0, str(_PROVIDER))
 
 
+def _load_db_guard():
+    """Load the dependency-free DB guard by path (works with any sys.path)."""
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "providers"
+        / "fmp_cached"
+        / "openbb_fmp_cached"
+        / "testing.py"
+    )
+    spec = importlib.util.spec_from_file_location("_fmp_cached_db_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_real_mysql():
     """Refuse real MySQL connections unless FMP_CACHED_TESTS_ALLOW_REAL_DB=1 (#1405)."""
-    try:
-        from openbb_fmp_cached.testing import install_db_guard  # noqa: PLC0415
-    except ImportError:  # provider not installed: nothing can reach its DB
-        yield
+    if importlib.util.find_spec("pymysql") is None:
+        yield  # no MySQL client installed: nothing can connect
         return
-    restore = install_db_guard()
+    restore = _load_db_guard().install_db_guard()
     yield
     restore()
 

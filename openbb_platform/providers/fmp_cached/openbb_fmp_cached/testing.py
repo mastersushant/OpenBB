@@ -35,18 +35,34 @@ from collections.abc import Callable
 from typing import Any
 
 import pymysql.connections  # type: ignore[import-untyped]
+import pymysql.err  # type: ignore[import-untyped]
 
 ALLOW_REAL_DB_ENV = "FMP_CACHED_TESTS_ALLOW_REAL_DB"
+LIVE_DATABASES = frozenset({"openbb_fmp_cache", "openbb_fmp_cache_test"})
+SCRATCH_DATABASE = "openbb_fmp_cache_scratch"
 BLOCKED_MESSAGE = (
     "real MySQL disabled in tests; set "
     f"{ALLOW_REAL_DB_ENV}=1 and use a throwaway database"
 )
 
-_original_init = pymysql.connections.Connection.__init__
+# If another copy of this module already installed the guard, keep the true
+# original so copies never chain.
+_current_init = pymysql.connections.Connection.__init__
+_original_init = getattr(  # pylint: disable=protected-access
+    _current_init, "_fmp_guard_original", _current_init
+)
 
 
-class RealDatabaseBlockedError(RuntimeError):
-    """Raised when a test tries to open a real MySQL connection."""
+class RealDatabaseBlockedError(pymysql.err.OperationalError, RuntimeError):
+    """Raised when a test tries to open a real MySQL connection.
+
+    Subclasses ``pymysql.err.OperationalError`` so code that degrades on
+    ``pymysql.MySQLError`` treats it as a database that is down.
+    """
+
+    def __init__(self, message: str = BLOCKED_MESSAGE) -> None:
+        """Create the error with a single message argument."""
+        super().__init__(message)
 
 
 def real_db_allowed() -> bool:
@@ -55,16 +71,27 @@ def real_db_allowed() -> bool:
 
 
 def _guarded_init(self: Any, *args: Any, **kwargs: Any) -> None:
-    if real_db_allowed():
-        return _original_init(self, *args, **kwargs)
-    raise RealDatabaseBlockedError(BLOCKED_MESSAGE)
+    if not real_db_allowed():
+        raise RealDatabaseBlockedError(BLOCKED_MESSAGE)
+    database = kwargs.get("database", kwargs.get("db"))
+    if isinstance(database, str) and database.lower() in LIVE_DATABASES:
+        raise RealDatabaseBlockedError(
+            f"refusing to connect to live database {database!r} from tests, "
+            f"even with {ALLOW_REAL_DB_ENV}=1; use a throwaway database such "
+            f"as {SCRATCH_DATABASE!r}"
+        )
+    return _original_init(self, *args, **kwargs)
+
+
+_guarded_init._fmp_guard_original = _original_init  # type: ignore[attr-defined]  # pylint: disable=protected-access
 
 
 def install_db_guard() -> Callable[[], None]:
     """Install the guard and return a callable that removes it again."""
+    previous = pymysql.connections.Connection.__init__
     pymysql.connections.Connection.__init__ = _guarded_init  # type: ignore[method-assign]
 
     def restore() -> None:
-        pymysql.connections.Connection.__init__ = _original_init  # type: ignore[method-assign]
+        pymysql.connections.Connection.__init__ = previous  # type: ignore[method-assign]
 
     return restore

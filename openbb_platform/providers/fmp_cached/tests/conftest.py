@@ -173,11 +173,13 @@ def setup_test_database():
     """Set up test database once for the entire test session."""
     import os
 
+    from openbb_fmp_cached.testing import SCRATCH_DATABASE
     from openbb_fmp_cached.utils.database import init_database
 
-    # Force test database
-    os.environ["FMP_CACHE_TEST_MODE"] = "true"
-    os.environ["MYSQL_DATABASE"] = "openbb_fmp_cache_test"
+    # Never force FMP_CACHE_TEST_MODE: it hard-codes the LIVE openbb_fmp_cache_test
+    # database (#1405). Use DB_NAME, defaulting to a clearly throwaway scratch DB;
+    # the guard refuses the live names even when opted in.
+    os.environ.setdefault("DB_NAME", SCRATCH_DATABASE)
 
     # Initialize database and tables
     init_database()

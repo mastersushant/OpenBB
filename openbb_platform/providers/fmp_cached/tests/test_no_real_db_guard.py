@@ -16,6 +16,8 @@ from openbb_fmp_cached.utils.database import DatabaseConfig, get_connection_pool
 
 def test_pool_connection_factory_is_blocked(monkeypatch):
     monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
+    monkeypatch.setenv("DB_USER", "someone")
+    monkeypatch.setenv("DB_PASSWORD", "pw")
     monkeypatch.setattr(database, "_connection_pool", None)
     with pytest.raises(
         RuntimeError, match="real MySQL disabled in tests"
@@ -60,13 +62,52 @@ def test_real_home_config_still_cannot_connect(monkeypatch):
     monkeypatch.setenv("DB_USER", "someone")
     monkeypatch.setenv("DB_PASSWORD", "pw")
     monkeypatch.setattr(database, "_connection_pool", None)
-    assert "fmp_cached_tests_home_" not in os.path.expanduser("~")
     assert DatabaseConfig().config["user"]
     with (
         pytest.raises(testing.RealDatabaseBlockedError),
         get_connection_pool().get_connection(),
     ):
         pass  # pragma: no cover
+
+
+def test_install_leaves_environment_alone(monkeypatch):
+    monkeypatch.setenv("DB_NAME", "keepme")
+    before = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "DB_NAME")}
+    restore = testing.install_db_guard()
+    try:
+        assert before == {k: os.environ.get(k) for k in before}
+    finally:
+        restore()
+
+
+def test_blocked_error_looks_like_a_down_database():
+    err = testing.RealDatabaseBlockedError()
+    assert isinstance(err, pymysql.err.OperationalError)
+    assert isinstance(err, pymysql.MySQLError)
+    assert isinstance(err, RuntimeError)
+    assert "real MySQL disabled in tests" in str(err)
+
+
+@pytest.mark.parametrize("kw", ["database", "db"])
+@pytest.mark.parametrize("name", ["openbb_fmp_cache", "openbb_fmp_cache_test"])
+def test_opt_in_still_refuses_live_databases(monkeypatch, kw, name):
+    fake_init = MagicMock(return_value=None)
+    monkeypatch.setattr(testing, "_original_init", fake_init)
+    monkeypatch.setenv(testing.ALLOW_REAL_DB_ENV, "1")
+    with pytest.raises(testing.RealDatabaseBlockedError, match="live database"):
+        pymysql.connect(host="127.0.0.1", user="u", password="p", **{kw: name})
+    assert fake_init.call_count == 0
+    pymysql.connect(host="127.0.0.1", user="u", password="p", **{kw: "scratch_db"})
+    assert fake_init.call_count == 1
+
+
+def test_a_second_copy_of_the_module_does_not_chain():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_guard_copy", testing.__file__)
+    copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(copy)
+    assert copy._original_init is testing._original_init  # noqa: SLF001
 
 
 def _load_record_script():
@@ -80,17 +121,12 @@ def _load_record_script():
     return module
 
 
-@pytest.mark.parametrize(
-    ("extra", "expect_clear"), [([], False), (["--allow-db-writes"], True)]
-)
-def test_record_script_deletes_rows_only_with_flag(monkeypatch, extra, expect_clear):
+def test_record_script_never_touches_mysql(monkeypatch):
     script = _load_record_script()
-    cleared = MagicMock()
+    assert not hasattr(script, "_clear_cache_for")
+    assert "--allow-db-writes" not in script.__doc__
     monkeypatch.setattr(script, "_check_api_key", lambda: None)
-    monkeypatch.setattr(script, "_clear_cache_for", cleared)
     monkeypatch.setattr(
-        "sys.argv",
-        ["pi_fmp_record.py", "--endpoint", "etf_holdings", "--dry-run", *extra],
+        "sys.argv", ["pi_fmp_record.py", "--endpoint", "etf_holdings", "--dry-run"]
     )
     assert script.main() == 0
-    assert cleared.called is expect_clear
