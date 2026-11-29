@@ -1327,7 +1327,7 @@ def test_fmp_cached_search_cusip_fetcher(credentials=test_credentials):
 
     cls = fmp_cached_provider.fetcher_dict["SearchCusip"]
     fetcher = cls()
-    assert fetcher.test({"query": "037833100"}, credentials) is None
+    assert fetcher.test({"cusip": "594918104"}, credentials) is None
 
 
 @pytest.mark.record_http
@@ -1337,7 +1337,7 @@ def test_fmp_cached_search_isin_fetcher(credentials=test_credentials):
 
     cls = fmp_cached_provider.fetcher_dict["SearchIsin"]
     fetcher = cls()
-    assert fetcher.test({"query": "US0378331005"}, credentials) is None
+    assert fetcher.test({"isin": "US5949181045"}, credentials) is None
 
 
 @pytest.mark.record_http
@@ -1347,7 +1347,7 @@ def test_fmp_cached_search_exchange_variants_fetcher(credentials=test_credential
 
     cls = fmp_cached_provider.fetcher_dict["SearchExchangeVariants"]
     fetcher = cls()
-    assert fetcher.test({"query": "AAPL"}, credentials) is None
+    assert fetcher.test({"symbol": "MSFT"}, credentials) is None
 
 
 @pytest.mark.record_http

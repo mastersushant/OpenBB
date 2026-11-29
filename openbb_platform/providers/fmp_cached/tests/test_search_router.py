@@ -17,14 +17,11 @@ from pydantic import ValidationError
 
 SEARCH_MODELS = {
     "SearchCik": ("search_cik", ("cik", "limit")),
-    "SearchCusip": ("search_cusip", ("cusip", "query")),
-    "SearchIsin": ("search_isin", ("isin", "query")),
+    "SearchCusip": ("search_cusip", ("cusip",)),
+    "SearchIsin": ("search_isin", ("isin",)),
     "SearchName": ("search_name", ("query", "limit", "exchange")),
     "SearchSymbol": ("search_symbol", ("query", "limit", "exchange")),
-    "SearchExchangeVariants": (
-        "search_exchange_variants",
-        ("symbol", "query"),
-    ),
+    "SearchExchangeVariants": ("search_exchange_variants", ("symbol",)),
 }
 
 
@@ -52,11 +49,11 @@ def test_six_search_models_have_explicit_routes_and_arguments():
     ("model", "argument", "value"),
     [
         ("SearchCik", "cik", "0000320193"),
-        ("SearchCusip", "query", "037833100"),
-        ("SearchIsin", "query", "US0378331005"),
+        ("SearchCusip", "cusip", "037833100"),
+        ("SearchIsin", "isin", "US0378331005"),
         ("SearchName", "query", "Alpha Holdings"),
         ("SearchSymbol", "query", "BRK.B"),
-        ("SearchExchangeVariants", "query", "SHOP"),
+        ("SearchExchangeVariants", "symbol", "SHOP"),
     ],
 )
 def test_search_identifiers_remain_exact_strings(model, argument, value):
@@ -87,29 +84,34 @@ def test_unknown_search_arguments_are_rejected():
     assert response.json()["detail"] == "Unknown query arguments: extra"
 
 
-def test_provider_specific_search_arguments_are_enforced():
-    """Provider-only identifier names cannot be ignored by cached fetchers."""
+def test_cusip_isin_and_symbol_use_the_parameter_fmp_documents():
+    """FMP ignores ``query=`` on these endpoints and answers with a fixed Apple
+    sample (recorded 2026-11-28), so the legacy name must fail loudly."""
     app = FastAPI()
     app.include_router(router.api_router)
-    response = TestClient(app).get(
-        "/search_cusip",
-        params={"provider": "fmp_cached", "cusip": "037833100"},
-    )
-    assert response.status_code == 422
-    assert response.json()["detail"] == "Unknown query arguments: cusip"
+    client = TestClient(app)
+    for path, legacy in (
+        ("/search_cusip", "037833100"),
+        ("/search_isin", "US0378331005"),
+        ("/search_exchange_variants", "AAPL"),
+    ):
+        response = client.get(path, params={"provider": "fmp_cached", "query": legacy})
+        assert response.status_code == 422, path
+        assert response.json()["detail"] == "Unknown query arguments: query"
 
     with patch.object(
         search_router.OBBject,
         "from_query",
         new=AsyncMock(return_value=search_router.OBBject(results=[])),
     ):
-        accepted = TestClient(app).request(
-            "GET",
-            "/search_cusip",
-            params={"provider": "fmp", "cusip": "037833100"},
-            json={"cusip": "037833100"},
-        )
-    assert accepted.status_code == 200
+        for provider in ("fmp", "fmp_cached"):
+            accepted = client.request(
+                "GET",
+                "/search_cusip",
+                params={"provider": provider, "cusip": "037833100"},
+                json={"cusip": "037833100"},
+            )
+            assert accepted.status_code == 200, provider
 
 
 def test_provider_errors_retain_context_without_secret_urls():

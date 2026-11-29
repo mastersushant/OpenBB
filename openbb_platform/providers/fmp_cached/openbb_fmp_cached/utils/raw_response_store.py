@@ -28,6 +28,8 @@ import gzip
 import hashlib
 import json
 import logging
+import queue
+import threading
 import time
 from collections.abc import Mapping
 from typing import Any, Protocol
@@ -43,6 +45,10 @@ FEED_ITEM_TABLE = "fmp_mcp_feed_item"
 STORE_RETRY_S = 60
 #: Connect timeout of the best-effort store writes (the driver default is 10 s).
 WRITE_CONNECT_TIMEOUT_S = 2.0
+#: Socket read/write timeout of those connections.
+WRITE_IO_TIMEOUT_S = 5.0
+#: Writes waiting for the store thread; beyond this they are dropped.
+MAX_PENDING_WRITES = 64
 #: Back-off after the store tables could not be created (no CREATE privilege,
 #: table missing): an operator has to act, so do not retry every request.
 TABLES_RETRY_S = 600
@@ -344,7 +350,9 @@ class _MySqlWriter:
         from openbb_fmp_cached.utils import database
         from openbb_fmp_cached.utils.cache_schema import create_fmp_mcp_tables
 
-        with database.short_connect_timeout(WRITE_CONNECT_TIMEOUT_S):
+        with database.short_connect_timeout(
+            WRITE_CONNECT_TIMEOUT_S, WRITE_IO_TIMEOUT_S
+        ):
             create_fmp_mcp_tables()
         self._ready = True
 
@@ -353,7 +361,9 @@ class _MySqlWriter:
         # pylint: disable-next=import-outside-toplevel
         from openbb_fmp_cached.utils import database
 
-        with database.short_connect_timeout(WRITE_CONNECT_TIMEOUT_S):
+        with database.short_connect_timeout(
+            WRITE_CONNECT_TIMEOUT_S, WRITE_IO_TIMEOUT_S
+        ):
             return database.execute_query(sql, params)
 
     def executemany(self, sql: str, rows: list[tuple]) -> Any:
@@ -361,7 +371,9 @@ class _MySqlWriter:
         # pylint: disable-next=import-outside-toplevel
         from openbb_fmp_cached.utils import database
 
-        with database.short_connect_timeout(WRITE_CONNECT_TIMEOUT_S):
+        with database.short_connect_timeout(
+            WRITE_CONNECT_TIMEOUT_S, WRITE_IO_TIMEOUT_S
+        ):
             return database.execute_many(sql, rows)
 
 
@@ -592,13 +604,45 @@ def persist_raw_response(  # pylint: disable=too-many-locals
 #: Write in the background (the answer is returned first). Tests that inspect the
 #: writer right after a fetch set this to False, or ``await drain()``.
 BACKGROUND_WRITES = True
-#: One long-lived writer thread. It is deliberately not the event loop's default
-#: executor: ``asyncio.run`` and anyio's blocking portal join that one on exit, so
-#: a slow database would delay every synchronous ``obb`` call.
-_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-    max_workers=1, thread_name_prefix="fmp-cached-store"
-)
+#: Bounded queue in front of one daemon writer thread. A daemon (not a
+#: ThreadPoolExecutor, which Python joins at exit) so a hung database write can
+#: never keep the process alive, and not the event loop's default executor, which
+#: ``asyncio.run`` and anyio portals join on exit. The store is best effort: when
+#: the queue is full the write is dropped.
+_QUEUE: queue.Queue = queue.Queue(maxsize=MAX_PENDING_WRITES)
 _PENDING: set[concurrent.futures.Future] = set()
+
+
+class _Thread:
+    """The store thread and the end of the current "dropping writes" log window."""
+
+    worker: threading.Thread | None = None
+    drop_logged_until: float | None = None
+    lock = threading.Lock()
+
+
+_STATE = _Thread()
+
+
+def _work(source: queue.Queue) -> None:
+    while True:
+        future, args = source.get()
+        if not future.set_running_or_notify_cancel():
+            continue
+        path, params, rows, body = args
+        try:
+            future.set_result(persist_raw_response(path, params, rows, body=body))
+        except BaseException as exc:  # noqa: BLE001  # pylint: disable=broad-except
+            future.set_exception(exc)
+
+
+def _ensure_worker() -> None:
+    with _STATE.lock:
+        if _STATE.worker is None or not _STATE.worker.is_alive():
+            _STATE.worker = threading.Thread(
+                target=_work, args=(_QUEUE,), name="fmp-cached-store", daemon=True
+            )
+            _STATE.worker.start()
 
 
 def _on_done(future: concurrent.futures.Future) -> None:
@@ -611,12 +655,34 @@ def _on_done(future: concurrent.futures.Future) -> None:
         )
 
 
+def _log_dropped() -> None:
+    """Warn once per back-off window that writes are being dropped."""
+    now = _monotonic()
+    if _STATE.drop_logged_until is None or now >= _STATE.drop_logged_until:
+        _STATE.drop_logged_until = now + STORE_RETRY_S
+        logger.warning(
+            "fmp_cached store: write queue is full (%d); dropping writes",
+            MAX_PENDING_WRITES,
+        )
+
+
 def schedule_persist(
     path: str, params: Mapping[str, Any], rows: list[Any], body: bytes | None
 ) -> None:
-    """Queue a write on the store thread; the caller never waits for it."""
-    future = _EXECUTOR.submit(persist_raw_response, path, params, rows, body=body)
-    _PENDING.add(future)
+    """Queue a write for the store thread; never blocks and never raises."""
+    future: concurrent.futures.Future = concurrent.futures.Future()
+    _PENDING.add(future)  # before queuing: the worker may finish at once
+    try:
+        _ensure_worker()
+        _QUEUE.put_nowait((future, (path, params, rows, body)))
+    except queue.Full:
+        _PENDING.discard(future)
+        _log_dropped()
+        return
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
+        _PENDING.discard(future)
+        logger.warning("fmp_cached store: write not scheduled (%s)", type(exc).__name__)
+        return
     future.add_done_callback(_on_done)
 
 

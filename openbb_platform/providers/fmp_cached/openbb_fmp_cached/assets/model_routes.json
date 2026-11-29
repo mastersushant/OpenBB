@@ -179,7 +179,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["cusip", "query"],
+      "arguments": ["cusip"],
       "canonical_route": "/fmp_cached/search_cusip",
       "command": "search_cusip",
       "model": "SearchCusip",
@@ -187,7 +187,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["isin", "query"],
+      "arguments": ["isin"],
       "canonical_route": "/fmp_cached/search_isin",
       "command": "search_isin",
       "model": "SearchIsin",
@@ -211,7 +211,7 @@
     },
     {
       "aliases": [],
-      "arguments": ["symbol", "query"],
+      "arguments": ["symbol"],
       "canonical_route": "/fmp_cached/search_exchange_variants",
       "command": "search_exchange_variants",
       "model": "SearchExchangeVariants",

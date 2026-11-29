@@ -102,6 +102,11 @@ SPECS: dict[str, tuple[str, dict]] = {
             "industry": "Software - Application",
         },
     ),
+    # The documented parameter names (cusip / isin / symbol); "query" is ignored by
+    # FMP, which then answers with a fixed Apple sample.
+    "search-cusip": ("search-cusip", {"cusip": "594918104"}),
+    "search-isin": ("search-isin", {"isin": "US5949181045"}),
+    "search-exchange-variants": ("search-exchange-variants", {"symbol": "MSFT"}),
     # --- #1307: endpoints that had no fetcher ---------------------------------
     "insider-trading-latest": ("insider-trading/latest", {"page": 0, "limit": 5}),
     "insider-trading-reporting-name": (
@@ -139,6 +144,9 @@ SPECS: dict[str, tuple[str, dict]] = {
 # fixture name -> stem of the VCR cassette written beside the JSON fixture, so the
 # ``@pytest.mark.record_http`` test of the fetcher replays the same real answer.
 CASSETTES: dict[str, str] = {
+    "search-cusip": "search_cusip",
+    "search-isin": "search_isin",
+    "search-exchange-variants": "search_exchange_variants",
     "insider-trading-latest": "insider_trading_latest",
     "insider-trading-reporting-name": "insider_trading_reporting_name",
     "insider-trading-transaction-type": "insider_trading_transaction_types",

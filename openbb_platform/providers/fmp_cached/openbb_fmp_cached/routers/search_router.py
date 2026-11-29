@@ -96,8 +96,7 @@ async def search_cik(
 @_command(
     "SearchCusip",
     "Search securities by CUSIP text.",
-    {"cusip", "query"},
-    {"query"},
+    {"cusip"},
 )
 async def search_cusip(
     cc: CommandContext,
@@ -111,8 +110,7 @@ async def search_cusip(
 @_command(
     "SearchIsin",
     "Search securities by ISIN text.",
-    {"isin", "query"},
-    {"query"},
+    {"isin"},
 )
 async def search_isin(
     cc: CommandContext,
@@ -156,8 +154,7 @@ async def search_symbol(
 @_command(
     "SearchExchangeVariants",
     "Search exchange-specific symbol variants.",
-    {"symbol", "query"},
-    {"query"},
+    {"symbol"},
 )
 async def search_exchange_variants(
     cc: CommandContext,

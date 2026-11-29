@@ -140,8 +140,12 @@ def test_search_cik_uses_cik_query_field():
     assert FMPCachedSearchCikFetcher._query_field == "cik"
 
 
-def test_other_searches_use_query_field():
-    """All other 5 search fetchers send 'query='."""
+def test_each_search_sends_the_parameter_fmp_documents():
+    """symbol/name take ``query``; cusip, isin and exchange-variants have their own.
+
+    FMP ignores ``query=`` on the last three and answers with a fixed Apple sample
+    (recorded 2026-11-28: ``query=ZZZ`` returns Apple, ``cusip=ZZZ`` returns []).
+    """
     from openbb_fmp_cached.models.search_endpoints import (
         FMPCachedSearchCusipFetcher,
         FMPCachedSearchExchangeVariantsFetcher,
@@ -150,14 +154,15 @@ def test_other_searches_use_query_field():
         FMPCachedSearchSymbolFetcher,
     )
 
-    for fetcher in (
-        FMPCachedSearchSymbolFetcher,
-        FMPCachedSearchNameFetcher,
-        FMPCachedSearchCusipFetcher,
-        FMPCachedSearchIsinFetcher,
-        FMPCachedSearchExchangeVariantsFetcher,
-    ):
-        assert fetcher._query_field == "query", f"{fetcher.__name__} uses wrong field"
+    expected = {
+        FMPCachedSearchSymbolFetcher: "query",
+        FMPCachedSearchNameFetcher: "query",
+        FMPCachedSearchCusipFetcher: "cusip",
+        FMPCachedSearchIsinFetcher: "isin",
+        FMPCachedSearchExchangeVariantsFetcher: "symbol",
+    }
+    for fetcher, field in expected.items():
+        assert fetcher._query_field == field, f"{fetcher.__name__} uses wrong field"
 
 
 def test_all_six_registered_in_provider():

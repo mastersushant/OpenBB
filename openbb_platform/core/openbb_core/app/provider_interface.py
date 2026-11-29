@@ -249,14 +249,17 @@ class ProviderInterface(metaclass=SingletonMeta):
 
         QF: Callable = Query if query else FieldInfo  # type: ignore[assignment]
         # The date-window wire names "from"/"to" can only exist as aliases of
-        # from_date/to_date. Keep them, or a window shared by two providers silently
-        # turns into "from_date"/"to_date". Other aliases keep their long-standing
-        # behaviour: the merged field uses the Python name.
-        alias = getattr(current.default, "alias", None) or getattr(
-            incoming.default, "alias", None
+        # from_date/to_date. When BOTH providers declare the same one, keep it, or a
+        # window shared by two providers silently turns into "from_date"/"to_date".
+        # Other aliases keep their long-standing behaviour: the merged field uses
+        # the Python name.
+        current_alias = getattr(current.default, "alias", None)
+        alias = (
+            current_alias
+            if current_alias == getattr(incoming.default, "alias", None)
+            and current_alias in _KEPT_WIRE_ALIASES
+            else None
         )
-        if alias not in _KEPT_WIRE_ALIASES:
-            alias = None
         merged_default = QF(
             default=merged_default_value,
             title=providers,

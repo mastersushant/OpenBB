@@ -203,19 +203,24 @@ class DatabaseConfig:
         return params
 
 
-_connect_timeout_override: ContextVar[float | None] = ContextVar(
+_connect_timeout_override: ContextVar[dict[str, float] | None] = ContextVar(
     "fmp_cached_connect_timeout", default=None
 )
 
 
 @contextmanager
-def short_connect_timeout(seconds: float):
-    """Connect with ``seconds`` as the connect timeout inside the block.
+def short_connect_timeout(seconds: float, io_timeout: float | None = None):
+    """Use short timeouts for the connections opened inside the block.
 
-    For best-effort writes (the raw store) that must not hang on a dead server;
-    every other caller keeps the driver default.
+    ``seconds`` is the connect timeout; ``io_timeout`` (optional) the socket read
+    and write timeout. For best-effort writes (the raw store) that must not hang
+    on a dead or stalled server; every other caller keeps the driver defaults.
     """
-    token = _connect_timeout_override.set(seconds)
+    overrides = {"connect_timeout": seconds}
+    if io_timeout is not None:
+        overrides["read_timeout"] = io_timeout
+        overrides["write_timeout"] = io_timeout
+    token = _connect_timeout_override.set(overrides)
     try:
         yield
     finally:
@@ -241,8 +246,7 @@ class ConnectionPool:
     @contextmanager
     def get_connection(self):
         """Get MySQL database connection (context manager)."""
-        timeout = _connect_timeout_override.get()
-        extra: dict[str, Any] = {} if timeout is None else {"connect_timeout": timeout}
+        extra: dict[str, Any] = dict(_connect_timeout_override.get() or {})
         connection = pymysql.connect(
             **{**self.connection_params, **extra},
             cursorclass=pymysql.cursors.DictCursor,

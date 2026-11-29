@@ -101,6 +101,24 @@ class _SearchLimitQueryParams(_SearchQueryParams):
     )
 
 
+class _SearchCusipQueryParams(QueryParams):
+    """CUSIP search takes ``cusip=``; FMP ignores ``query=`` on this endpoint."""
+
+    cusip: str = Field(description="9-character CUSIP.")
+
+
+class _SearchIsinQueryParams(QueryParams):
+    """ISIN search takes ``isin=``; FMP ignores ``query=`` on this endpoint."""
+
+    isin: str = Field(description="12-character ISIN.")
+
+
+class _SearchExchangeVariantsQueryParams(QueryParams):
+    """Exchange variants take ``symbol=``; FMP ignores ``query=`` here."""
+
+    symbol: str = Field(description="Base ticker symbol.")
+
+
 class _SearchCikQueryParams(QueryParams):
     """CIK search takes ``cik=`` (not ``query=``) per FMP's spec."""
 
@@ -383,23 +401,24 @@ class FMPCachedSearchCikFetcher(
 
 
 class FMPCachedSearchCusipFetcher(
-    Fetcher[_SearchQueryParams, list[FMPCachedSearchCusipData]],
+    Fetcher[_SearchCusipQueryParams, list[FMPCachedSearchCusipData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/search-cusip`` (#1041)."""
 
     _path = "search-cusip"
     _data_cls = FMPCachedSearchCusipData
+    _query_field = "cusip"
     _alias_map = _CUSIP_ALIASES
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SearchQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SearchCusipQueryParams:
         """Coerce raw params dict into the typed query object."""
-        return _SearchQueryParams(**params)
+        return _SearchCusipQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SearchQueryParams,
+        query: _SearchCusipQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
@@ -408,30 +427,31 @@ class FMPCachedSearchCusipFetcher(
 
     @staticmethod
     def transform_data(
-        query: _SearchQueryParams, data: list, **kwargs: Any
+        query: _SearchCusipQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedSearchCusipData]:
         """Map raw rows to typed CUSIP-search data."""
         return FMPCachedSearchCusipFetcher._transform(data)
 
 
 class FMPCachedSearchIsinFetcher(
-    Fetcher[_SearchQueryParams, list[FMPCachedSearchResultData]],
+    Fetcher[_SearchIsinQueryParams, list[FMPCachedSearchResultData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/search-isin`` (#1042)."""
 
     _path = "search-isin"
     _data_cls = FMPCachedSearchResultData
+    _query_field = "isin"
     _alias_map = _SHARED_SEARCH_ALIASES
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SearchQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SearchIsinQueryParams:
         """Coerce raw params dict into the typed query object."""
-        return _SearchQueryParams(**params)
+        return _SearchIsinQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SearchQueryParams,
+        query: _SearchIsinQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
@@ -440,14 +460,14 @@ class FMPCachedSearchIsinFetcher(
 
     @staticmethod
     def transform_data(
-        query: _SearchQueryParams, data: list, **kwargs: Any
+        query: _SearchIsinQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedSearchResultData]:
         """Map raw rows to typed search-result data."""
         return FMPCachedSearchIsinFetcher._transform(data)
 
 
 class FMPCachedSearchExchangeVariantsFetcher(
-    Fetcher[_SearchQueryParams, list[FMPCachedExchangeVariantData]],
+    Fetcher[_SearchExchangeVariantsQueryParams, list[FMPCachedExchangeVariantData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/search-exchange-variants`` (#1044)."""
@@ -456,16 +476,17 @@ class FMPCachedSearchExchangeVariantsFetcher(
     _data_cls = FMPCachedExchangeVariantData
     # Loose passthrough — ConfigDict(extra=allow) lets us bank the row
     # without hard-coding the ~15 fields FMP returns for this endpoint.
+    _query_field = "symbol"
     _alias_map = {}
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SearchQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SearchExchangeVariantsQueryParams:
         """Coerce raw params dict into the typed query object."""
-        return _SearchQueryParams(**params)
+        return _SearchExchangeVariantsQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SearchQueryParams,
+        query: _SearchExchangeVariantsQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
@@ -476,7 +497,7 @@ class FMPCachedSearchExchangeVariantsFetcher(
 
     @staticmethod
     def transform_data(
-        query: _SearchQueryParams, data: list, **kwargs: Any
+        query: _SearchExchangeVariantsQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedExchangeVariantData]:
         """Map raw rows to typed exchange-variant data."""
         return FMPCachedSearchExchangeVariantsFetcher._transform(data)

@@ -179,3 +179,97 @@ def test_drain_waits_only_for_writes_of_any_loop(background):
 
     asyncio.run(later())
     assert len(background.statements) == 1
+
+
+# --- bounded queue, shutdown and process exit -------------------------------------
+
+
+@pytest.fixture
+def small_queue(monkeypatch):
+    """A one-slot queue in front of a worker that is stuck on its first write."""
+    import queue
+
+    monkeypatch.setattr(store, "_QUEUE", queue.Queue(maxsize=1))
+    monkeypatch.setattr(store._STATE, "worker", None)
+    monkeypatch.setattr(store._STATE, "drop_logged_until", None)
+    monkeypatch.setattr(store, "BACKGROUND_WRITES", True)
+    writer = BlockingWriter()
+    monkeypatch.setattr(store, "_WRITER", writer)
+    yield writer
+    writer.release.set()
+
+
+def test_a_full_queue_drops_the_write_with_one_warning_per_window(
+    small_queue, caplog, monkeypatch
+):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(store, "_monotonic", lambda: clock["t"])
+    rows = [{"x": 1}]
+    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+        store.schedule_persist("grades", {"symbol": "A"}, rows, b"[1]")
+        assert small_queue.started.wait(5)  # the worker holds write A
+        store.schedule_persist("grades", {"symbol": "B"}, rows, b"[1]")  # queued
+        for symbol in "CDE":  # queue full: dropped
+            store.schedule_persist("grades", {"symbol": symbol}, rows, b"[1]")
+        dropped = [r for r in caplog.records if "queue is full" in r.getMessage()]
+        assert len(dropped) == 1
+        clock["t"] += store.STORE_RETRY_S + 1
+        store.schedule_persist("grades", {"symbol": "F"}, rows, b"[1]")
+        dropped = [r for r in caplog.records if "queue is full" in r.getMessage()]
+        assert len(dropped) == 2
+    small_queue.release.set()
+    asyncio.run(store.drain())
+    assert len(small_queue.statements) == 2  # A and B only
+
+
+def test_dropped_writes_never_raise_and_leave_nothing_pending(small_queue):
+    rows = [{"x": 1}]
+    store.schedule_persist("grades", {"symbol": "A"}, rows, b"[1]")
+    assert small_queue.started.wait(5)
+    store.schedule_persist("grades", {"symbol": "B"}, rows, b"[1]")
+    before = len(store._PENDING)
+    for symbol in "CDE":
+        store.schedule_persist("grades", {"symbol": symbol}, rows, b"[1]")
+    assert len(store._PENDING) == before
+
+
+def test_a_worker_that_cannot_start_never_fails_the_fetch(monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(store, "_ensure_worker", broken)
+    before = set(store._PENDING)
+    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+        store.schedule_persist("grades", {"symbol": "A"}, [{"x": 1}], b"[1]")
+    assert set(store._PENDING) == before
+    assert [r for r in caplog.records if "not scheduled" in r.getMessage()]
+
+
+def test_a_stuck_write_does_not_keep_the_process_alive():
+    """The writer is a daemon thread: exit never joins a hung database write."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    provider = Path(store.__file__).resolve().parents[2]
+    code = (
+        "import threading\n"
+        "from openbb_fmp_cached.utils import raw_response_store as s\n"
+        "class W:\n"
+        "    def ensure_tables(self): pass\n"
+        "    def execute(self, *a): threading.Event().wait()\n"
+        "    def executemany(self, *a): pass\n"
+        "s._WRITER = W()\n"
+        "for i in range(5):\n"
+        "    s.schedule_persist('grades', {'symbol': str(i)}, [{'x': 1}], b'[1]')\n"
+        "print('scheduled')\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code.replace("\n", "\n")],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env={**__import__("os").environ, "PYTHONPATH": str(provider)},
+    )
+    assert result.returncode == 0, result.stderr[-400:]
+    assert "scheduled" in result.stdout

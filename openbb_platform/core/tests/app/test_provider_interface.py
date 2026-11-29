@@ -235,3 +235,14 @@ def test_merge_fields_keeps_a_shared_default_and_the_standard_behaviour():
         _limit_field("a", 10), _limit_field("b", None), query=True
     )
     assert standard.default.default == 10
+
+
+def test_merge_fields_keeps_the_window_alias_only_when_both_declare_it():
+    """One aliased, one not: the old behaviour (no alias) stays."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    for first, second in (("from", None), (None, "from"), ("from", "to")):
+        merged = ProviderInterface._merge_fields(
+            _window_field("fmp", first), _window_field("fmp_cached", second), query=True
+        )
+        assert merged.default.alias is None, (first, second)

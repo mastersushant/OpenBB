@@ -36,13 +36,23 @@ def test_default_connection_has_no_timeout_override(monkeypatch):
 
 def test_short_connect_timeout_applies_inside_the_context_only(monkeypatch):
     calls = _capture(monkeypatch)
-    with database.short_connect_timeout(2.0):
+    with database.short_connect_timeout(2.0, io_timeout=5.0):
         with database.get_connection_pool().get_connection():
             pass
     with database.get_connection_pool().get_connection():
         pass
     assert calls[0]["connect_timeout"] == 2.0
-    assert "connect_timeout" not in calls[1]
+    assert calls[0]["read_timeout"] == 5.0 and calls[0]["write_timeout"] == 5.0
+    assert not {"connect_timeout", "read_timeout", "write_timeout"} & set(calls[1])
+
+
+def test_connect_timeout_alone_leaves_io_timeouts_at_the_driver_default(monkeypatch):
+    calls = _capture(monkeypatch)
+    with database.short_connect_timeout(2.0):
+        with database.get_connection_pool().get_connection():
+            pass
+    assert calls[0]["connect_timeout"] == 2.0
+    assert "read_timeout" not in calls[0]
 
 
 def test_the_store_writer_connects_with_a_short_timeout(monkeypatch):
@@ -61,5 +71,11 @@ def test_the_store_writer_connects_with_a_short_timeout(monkeypatch):
     writer = raw_response_store._MySqlWriter()
     writer.execute("INSERT INTO t VALUES (%s)", (1,))
     writer.executemany("INSERT INTO t VALUES (%s)", [(1,)])
-    assert seen == [raw_response_store.WRITE_CONNECT_TIMEOUT_S] * 2
+    expected = {
+        "connect_timeout": raw_response_store.WRITE_CONNECT_TIMEOUT_S,
+        "read_timeout": raw_response_store.WRITE_IO_TIMEOUT_S,
+        "write_timeout": raw_response_store.WRITE_IO_TIMEOUT_S,
+    }
+    assert seen == [expected] * 2
+    assert raw_response_store.WRITE_IO_TIMEOUT_S == 5.0
     assert database._connect_timeout_override.get() is None

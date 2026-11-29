@@ -33,6 +33,24 @@ def _fixture(name: str) -> dict:
 # model, fixture, input params (python names), params FMP must receive
 CASES: list[tuple[str, str, dict[str, Any], dict[str, str]]] = [
     (
+        "SearchCusip",
+        "search-cusip",
+        {"cusip": "594918104"},
+        {"cusip": "594918104"},
+    ),
+    (
+        "SearchIsin",
+        "search-isin",
+        {"isin": "US5949181045"},
+        {"isin": "US5949181045"},
+    ),
+    (
+        "SearchExchangeVariants",
+        "search-exchange-variants",
+        {"symbol": "MSFT"},
+        {"symbol": "MSFT"},
+    ),
+    (
         "SearchName",
         "search-name",
         {"query": "Apple", "limit": 3, "exchange": "NASDAQ"},
