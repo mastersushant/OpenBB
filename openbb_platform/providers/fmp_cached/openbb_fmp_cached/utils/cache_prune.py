@@ -4,7 +4,7 @@ Usage::
 
     python -m openbb_fmp_cached.utils.cache_prune            # dry run
     python -m openbb_fmp_cached.utils.cache_prune --apply    # delete
-    python -m openbb_fmp_cached.utils.cache_prune --apply --table balance_sheet
+    python -m openbb_fmp_cached.utils.cache_prune --apply --table equity_quote
 
 Dry run is the default. Only tables in ``EXPIRABLE_CACHE_TABLES`` with an
 expiry rule are touched; see ``cache_schema.prune_expired_cache``. Output is a

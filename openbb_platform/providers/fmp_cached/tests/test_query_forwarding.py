@@ -45,6 +45,7 @@ Two complementary tests per fetcher:
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import inspect
 import re
 from importlib import import_module
@@ -162,9 +163,26 @@ def _assert_query_fields_forwarded(
     # - init_database: no-op so the wrapper doesn't crash trying to open MySQL
     # - {cache_helper_name}: return [] so every symbol routes to the fetch path
     # - upstream aextract_data: AsyncMock so the fetch call is captured
-    with patch(f"{fetcher_module_path}.init_database", return_value=None), patch(
-        f"{fetcher_module_path}.{cache_helper_name}", return_value=[]
-    ):
+    # - every create_*_table / ensure_* schema helper the module imported
+    #   (#1406): no unit test may create, migrate or ALTER a real table.
+    schema_helpers = [
+        name
+        for name in dir(mod)
+        if (name.startswith("create_") and name.endswith("_table"))
+        or name
+        in ("ensure_statement_history_key", "ensure_financial_ratios_unique_index")
+    ]
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch(f"{fetcher_module_path}.init_database", return_value=None)
+        )
+        stack.enter_context(
+            patch(f"{fetcher_module_path}.{cache_helper_name}", return_value=[])
+        )
+        for name in schema_helpers:
+            stack.enter_context(
+                patch(f"{fetcher_module_path}.{name}", return_value=False)
+            )
         with patch(
             f"{upstream_fetcher_class_path}.aextract_data",
             new_callable=AsyncMock,

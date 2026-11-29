@@ -6,11 +6,11 @@ that adds three things pytest-recorder doesn't do on its own:
 
 1. **Fails loud** when no FMP API key is present — otherwise the "recorded"
    cassette is empty from a 401 and the green "PASS" lies about coverage.
-2. **Clears matching L2 cache rows** BEFORE recording so cache-hits don't
-   short-circuit the HTTP call (verified failure for
-   ``FMPCachedEquityProfileFetcher`` — cached rows in the ``equity_profile``
-   table meant pytest-recorder saw zero traffic and wrote no cassette,
-   silently).
+2. **Never touches MySQL** (#1405). It used to delete matching L2 cache rows
+   so cache hits couldn't short-circuit the HTTP call. The test suite's DB
+   guard now refuses every MySQL connection (the opt-in env var is stripped from
+   the pytest child so recording always runs guarded), so the cache layer degrades to a
+   direct FMP call and the cassette is recorded without deleting anything.
 3. **--endpoint filtering** so contributors can re-record just one endpoint
    after an FMP API change instead of the whole set.
 
@@ -32,37 +32,16 @@ Runs against ``.venv_win`` python; assumes ``fmp_cached_api_key`` is in
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ALLOW_REAL_DB_ENV = "FMP_CACHED_TESTS_ALLOW_REAL_DB"
 FMP_CACHED = REPO_ROOT / "openbb_platform" / "providers" / "fmp_cached"
 TEST_FILE = FMP_CACHED / "tests" / "test_fmp_cached_fetchers.py"
 CASSETTE_DIR = FMP_CACHED / "tests" / "record" / "http" / "test_fmp_cached_fetchers"
-
-# Cache tables that may short-circuit HTTP when populated. Contributors
-# discovered via the equity_profile / etf_holdings recording failure —
-# `Fetcher.test(params)` returns success from L2 cache without emitting
-# an HTTP call, and pytest-recorder writes no cassette. Cleared before
-# each record run so the fetcher goes over the wire.
-#
-# Format: (test_function_substring, DELETE-SQL, tuple-of-args). Add rows
-# when you add a new @record_http test whose fetcher uses L2 cache.
-_CACHE_CLEAR_ROWS: list[tuple[str, str, tuple]] = [
-    ("equity_profile", "DELETE FROM equity_profile WHERE symbol = %s", ("AAPL",)),
-    ("etf_holdings", "DELETE FROM etf_holdings WHERE symbol = %s", ("SPY",)),
-    # #955 drain — etf_historical uses the equity_historical L2 table for
-    # the SPY 2024-01-01..2024-01-10 window; clear so pytest-recorder
-    # sees the HTTP call.
-    (
-        "etf_historical",
-        "DELETE FROM equity_historical WHERE symbol = %s AND date BETWEEN %s AND %s",
-        ("SPY", "2024-01-01", "2024-01-10"),
-    ),
-    # Other tests don't hit dedicated cache tables — they route through
-    # the generic HTTP path.
-]
 
 
 def _check_api_key() -> None:
@@ -86,30 +65,6 @@ def _check_api_key() -> None:
             f"error: fmp_cached_api_key looks too short ({len(key)} chars); "
             "recording would likely 401. Fix credentials first."
         )
-
-
-def _clear_cache_for(endpoint_filter: str | None) -> None:
-    """Delete cache rows for the endpoints about to be recorded.
-
-    ``endpoint_filter`` is None (clear all in the table) or a substring
-    (clear only matching rows). Fails soft — a missing table is expected
-    on first run.
-    """
-    try:
-        from openbb_fmp_cached.utils.database import execute_query  # noqa: PLC0415
-    except ImportError:
-        # Provider not installed in this env — nothing to clear.
-        return
-
-    for match, sql, args in _CACHE_CLEAR_ROWS:
-        if endpoint_filter and match not in endpoint_filter:
-            continue
-        try:
-            execute_query(sql, args)
-        except Exception as exc:  # noqa: BLE001
-            # Table might not exist yet; log and continue. The pytest run
-            # will fail loud if there's a real problem.
-            print(f"note: cache-clear for {match} skipped ({exc})", file=sys.stderr)
 
 
 def _existing_cassettes() -> set[str]:
@@ -140,7 +95,6 @@ def main() -> int:
     args = p.parse_args()
 
     _check_api_key()
-    _clear_cache_for(args.endpoint)
 
     # Build pytest command
     pytest_args = [
@@ -149,7 +103,7 @@ def main() -> int:
         "pytest",
         str(TEST_FILE),
         "-m",
-        "record_http",
+        "record_http and not integration",
         "--record=http",
     ]
     if not args.overwrite:
@@ -162,7 +116,10 @@ def main() -> int:
         return 0
 
     print("recording fixtures →", CASSETTE_DIR)
-    result = subprocess.run(pytest_args, cwd=REPO_ROOT)
+    # Always record guarded: the DB opt-in must never reach the child, or a cache
+    # hit would short-circuit the HTTP call and no cassette would be written.
+    env = {k: v for k, v in os.environ.items() if k != ALLOW_REAL_DB_ENV}
+    result = subprocess.run(pytest_args, cwd=REPO_ROOT, env=env, check=False)
     if result.returncode != 0:
         print(f"error: pytest returned {result.returncode}", file=sys.stderr)
         return result.returncode

@@ -1,5 +1,7 @@
 # Create GH Project "Pine Script Support" — session prompt
 
+> Abandoned 2026-11-28: historical prompt only. Do not execute, create a Pine project, or resume this work; `openbb_pine_support` is retained for reference.
+
 **Purpose:** Reusable prompt to hand to a Claude Code session that has your
 `rashmijain02/OpenBB` repo checked out. It creates a GitHub Project mirroring the
 shape of Project 1 (Portfolio Intelligence Engine), tuned for Pine Script
