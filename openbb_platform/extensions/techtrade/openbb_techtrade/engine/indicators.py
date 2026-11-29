@@ -33,76 +33,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date, timedelta
 
-from openbb_techtrade.models import IndicatorPanel
-
-
-@dataclass(frozen=True)
-class IndicatorConfig:
-    """Indicator periods for the panel builder (PRD §11 defaults).
-
-    A frozen, hashable bundle of the lookback periods / multipliers each
-    ``df.ta.*`` call is parameterised with. The defaults are the PRD §11 set;
-    pass a customised instance to :func:`build_indicator_panel` to override them.
-
-    Parameters
-    ----------
-    macd_fast : int
-        MACD fast EMA length (default ``12``).
-    macd_slow : int
-        MACD slow EMA length (default ``26``).
-    macd_signal : int
-        MACD signal EMA length (default ``9``).
-    adx_length : int
-        ADX smoothing length (default ``14``).
-    ema_fast : int
-        Fast trend-EMA length (default ``20``).
-    ema_slow : int
-        Slow trend-EMA length (default ``50``).
-    rsi_length : int
-        RSI length (default ``14``).
-    stoch_k : int
-        Stochastic ``%K`` length (default ``14``).
-    stoch_d : int
-        Stochastic ``%D`` smoothing length (default ``3``).
-    stoch_smooth_k : int
-        Stochastic ``%K`` smoothing length (default ``3``).
-    bb_length : int
-        Bollinger Bands length (default ``20``).
-    bb_std : float
-        Bollinger Bands standard-deviation multiple (default ``2.0``).
-    atr_length : int
-        Average True Range length (default ``14``).
-    kc_length : int
-        Keltner Channel length (default ``20``).
-    kc_scalar : float
-        Keltner Channel ATR multiple (default ``2.0``).
-    obv_slope_length : int
-        Look-back over which the OBV slope is measured (default ``10``).
-    cmf_length : int
-        Chaikin Money Flow length (default ``20``).
-    """
-
-    macd_fast: int = 12
-    macd_slow: int = 26
-    macd_signal: int = 9
-    adx_length: int = 14
-    ema_fast: int = 20
-    ema_slow: int = 50
-    rsi_length: int = 14
-    stoch_k: int = 14
-    stoch_d: int = 3
-    stoch_smooth_k: int = 3
-    bb_length: int = 20
-    bb_std: float = 2.0
-    atr_length: int = 14
-    kc_length: int = 20
-    kc_scalar: float = 2.0
-    obv_slope_length: int = 10
-    cmf_length: int = 20
-
+from openbb_techtrade.models import IndicatorConfig, IndicatorPanel
 
 #: The PRD §11 default indicator configuration used when no override is supplied.
 DEFAULT_CONFIG = IndicatorConfig()
