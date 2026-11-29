@@ -539,9 +539,11 @@ def compose_story_analytics_app(source_app: FastAPI) -> FastAPI:
     composed.router.routes = list(source_app.router.routes)
     composed.include_router(build_router())
     from openbb_mcp_server.story_adapters import (  # pylint: disable=import-outside-toplevel
+        filing_reconcile,
         xray_evidence,
     )
 
     composed.include_router(xray_evidence.build_router())
+    composed.include_router(filing_reconcile.build_router())
     composed.openapi_schema = None
     return composed

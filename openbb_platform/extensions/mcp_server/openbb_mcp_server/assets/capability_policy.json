@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "4e3c2a3bafff57fde94a9bf411dc6fbb735e9faf31c01392d920779191fb4aa8"
+    "sha256": "4a996c1d7ff222cfc1c120df6faa00d47307a9581800f7f3bc1f580e35870668"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -231,7 +231,11 @@
         "/api/v1/story/analytics/construction",
         "/api/v1/story/analytics/risk_contribution",
         "/api/v1/story/analytics/catalysts",
-        "/api/v1/story/analytics/xray_evidence"
+        "/api/v1/story/analytics/xray_evidence",
+        "/api/v1/story/analytics/filing/evidence",
+        "/api/v1/story/analytics/filing/reconciliation",
+        "/api/v1/story/analytics/filing/phases",
+        "/api/v1/story/analytics/filing/memo"
       ],
       "disposition": "direct",
       "access_class": "provider_read",
@@ -788,15 +792,21 @@
           "story_construction_targets",
           "story_risk_contribution",
           "story_catalyst_calendar",
-          "story_xray_evidence"
+          "story_xray_evidence",
+          "story_filing_evidence",
+          "story_vendor_reconciliation",
+          "story_phase_evidence",
+          "story_reconcile_memo"
         ],
-        "rationale": "Server-side basket look-through, sector roll-up, concentration, construction, risk attribution, catalysts and x-ray evidence for Portfolio read and ops profiles.",
+        "rationale": "Server-side basket look-through, sector roll-up, concentration, construction, risk attribution, catalysts, x-ray evidence and filing reconciliation for Portfolio read and ops profiles.",
         "verification_level": "policy_reviewed_runtime_inventory",
         "verification_evidence": [
           "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/analytics.py",
           "openbb_platform/extensions/mcp_server/tests/story_adapters/test_analytics.py",
           "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/xray_evidence.py",
-          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_xray_evidence.py"
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_xray_evidence.py",
+          "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/filing_reconcile.py",
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_filing_reconcile.py"
         ]
       },
       "platform-story-registry": {
