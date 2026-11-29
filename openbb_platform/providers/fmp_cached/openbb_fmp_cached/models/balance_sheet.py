@@ -207,9 +207,11 @@ def _get_cached_balance_sheet(
 ) -> list[dict[str, Any]]:
     """Read stored balance sheet rows for the requested period (#1303).
 
-    Returns the newest ``limit`` rows for the period when that many are
-    stored and the newest was written within the refresh interval, else
-    ``[]``. ``allow_stale`` returns whatever is stored (FMP-failure path).
+    Returns the newest ``limit`` rows for the period when the last fetch of
+    that period set (``fmp_statement_fetch_state``) ran within the refresh
+    interval, on the database clock, and covered the request; else ``[]``
+    and the caller asks FMP. ``allow_stale`` returns whatever is stored
+    (FMP-failure path).
     """
     return read_statement_cache(
         _TABLE,

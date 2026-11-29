@@ -419,79 +419,6 @@ def _record_key(table: str, item: dict[str, Any], period: str | None) -> tuple:
     return tuple(values[c] for c in columns)
 
 
-def _stored_key(table: str, row: dict[str, Any]) -> tuple:
-    _, columns = _key(table)
-    values = {
-        "symbol": str(row.get("symbol") or ""),
-        "date": str(row.get("date") or "")[:10],
-        "period": row.get("period"),
-        "currency": "" if row.get("currency") is None else str(row["currency"]),
-    }
-    return tuple(values[c] for c in columns)
-
-
-def _fiscal_year(payload: Any) -> str | None:
-    """FMP's fiscal year of a record (``fiscalYear``, else ``calendarYear``)."""
-    if not isinstance(payload, dict):
-        payload = _decode(payload)
-    if not payload:
-        return None
-    value = payload.get("fiscalYear") or payload.get("calendarYear")
-    return str(value).strip() or None if value is not None else None
-
-
-def _drop_superseded(
-    table: str,
-    periods: tuple[str, ...],
-    fresh: list[dict[str, Any]],
-    period: str | None,
-) -> int:
-    """Delete stored rows that a fresh record replaces (#1406).
-
-    A stored row is replaced only when the fresh response holds a record for
-    the same fiscal period (symbol, period and fiscal year) under a different
-    key, i.e. a corrected date or currency. Rows the response does not
-    mention are kept: durable history is never deleted for a gap. TTM rows
-    are keyed by date alone and never replaced here.
-    """
-    if not fresh or TTM_PERIOD in periods:
-        return 0
-    _, columns = _key(table)
-    replacements: dict[tuple[str, str], set[tuple]] = {}
-    for record in fresh:
-        year = _fiscal_year(record)
-        if year:
-            slot = (str(stored_period(record, period)), year)
-            replacements.setdefault(slot, set()).add(_record_key(table, record, period))
-    if not replacements:
-        return 0
-    symbol = str(fresh[0].get("symbol") or "").strip()
-    marks = ", ".join(["%s"] * len(periods))
-    rows = execute_query(
-        f"SELECT id, {', '.join(columns)}, data_json FROM {table} "  # noqa: S608
-        f"WHERE symbol = %s AND period IN ({marks})",
-        (symbol, *periods),
-    )
-    doomed = []
-    for row in rows or []:
-        keys = replacements.get(
-            (str(row.get("period")), _fiscal_year(row.get("data_json")) or "")
-        )
-        if keys and _stored_key(table, row) not in keys:
-            doomed.append(int(row["id"]))
-    if not doomed:
-        return 0
-    marks = ", ".join(["%s"] * len(doomed))
-    execute_query(
-        f"DELETE FROM {table} WHERE id IN ({marks})",  # noqa: S608
-        tuple(doomed),
-    )
-    logger.info(
-        "%s: replaced %d corrected rows for %s (#1406)", table, len(doomed), symbol
-    )
-    return len(doomed)
-
-
 def record_fetch_counts(
     table: str,
     symbols: Iterable[str],
@@ -499,13 +426,12 @@ def record_fetch_counts(
     records: list[dict[str, Any]],
     period: str | None = None,
 ) -> None:
-    """Reconcile a successful fetch with what is stored (#1406).
+    """Record a successful fetch in ``fmp_statement_fetch_state`` (#1406).
 
-    Per symbol and period set: removes rows FMP no longer returns inside the
-    returned date window (a corrected date or currency would otherwise be
-    served beside its replacement), then records how many rows FMP returned
-    for how many requested, which :func:`read_statement_cache` uses to decide
-    freshness and completeness. Best effort: a failure is logged, not raised.
+    Per symbol and period set: how many distinct keyable rows FMP returned
+    for how many requested, and when. :func:`read_statement_cache` uses it to
+    decide freshness and completeness. Never deletes data rows. Best effort:
+    a failure is logged, not raised.
     """
     safe_identifier(table)
     params = []
@@ -524,7 +450,6 @@ def record_fetch_counts(
                     if stored_period(r, period) in periods
                     and str(r.get("date") or "").strip()
                 ]
-                _drop_superseded(table, periods, fresh, period)
                 returned = len({_record_key(table, r, period) for r in fresh})
                 params.append(
                     (table, symbol, _segment_label(periods), int(limit), returned)
@@ -640,7 +565,7 @@ def read_statement_cache(
     Each segment is answered from the newest ``limit`` rows stored for its
     periods. Without ``allow_stale`` the cache answers only when, for every
     segment, the last successful fetch ran within ``refresh_after`` and
-    covered this request (see :func:`_segment_complete`); otherwise it
+    covered this request (see :func:`_segment_status`); otherwise it
     returns ``[]`` and the caller asks FMP. With
     ``allow_stale`` it returns whatever is stored (the last good copy, used
     when FMP fails).

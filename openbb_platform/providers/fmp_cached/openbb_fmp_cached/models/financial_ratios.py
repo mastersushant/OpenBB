@@ -285,9 +285,12 @@ def _get_cached_financial_ratios(
 ) -> list[dict[str, Any]]:
     """Read stored ratios: the newest TTM row and/or ``limit`` periods.
 
-    Answers only when every requested part is complete and refreshed within
-    the interval, else ``[]`` (#1303). ``allow_stale`` returns whatever is
-    stored (FMP-failure path).
+    Answers only when, for every requested part (TTM and/or periods), the
+    last fetch recorded in ``fmp_statement_fetch_state`` ran within the
+    refresh interval, on the database clock, and covered the request; a part
+    whose last fetch returned no rows is answered empty. Else ``[]`` and the
+    caller asks FMP (#1303). ``allow_stale`` returns whatever is stored
+    (FMP-failure path).
     """
     return read_statement_cache(
         _TABLE,

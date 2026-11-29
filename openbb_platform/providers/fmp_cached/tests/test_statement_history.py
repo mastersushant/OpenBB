@@ -842,17 +842,25 @@ def test_statement_ttm_rows_are_a_dated_history(seam, monkeypatch, recorded_fy):
     assert len(first) == len(second) == 5
 
 
-def test_corrected_period_date_replaces_the_old_row(seam, fetcher):
-    """Round 2 item 2: a row FMP no longer returns inside its window goes."""
+def test_corrected_period_date_keeps_both_rows(seam, fetcher):
+    """Owner scope: statement rows are never deleted, even when superseded.
+
+    A corrected date is a new key, so both rows are stored for now; read-side
+    dedupe by fiscal period is a follow-up issue.
+    """
     _bs("annual", 3)
     seam.age_fetches(_ago(days=2))
     fetcher.annual[1] = dict(fetcher.annual[1], date="2024-09-28")
 
-    rows = _bs("annual", 3)
+    _bs("annual", 3)
 
     stored = seam.rows("SELECT date FROM balance_sheet ORDER BY date DESC")
-    assert [r["date"] for r in stored] == ["2025-09-27", "2024-09-28", "2023-09-27"]
-    assert [r["date"] for r in rows] == ["2025-09-27", "2024-09-28", "2023-09-27"]
+    assert [r["date"] for r in stored] == [
+        "2025-09-27",
+        "2024-09-28",
+        "2024-09-27",
+        "2023-09-27",
+    ]
 
 
 def test_history_outside_the_returned_window_is_kept(seam, fetcher):
@@ -901,8 +909,8 @@ def _ratios(module, refresh=False):
     )
 
 
-def test_refresh_drops_a_superseded_currency_row(seam, monkeypatch):
-    """Round 2 item 2 under refresh=True: currency USD -> EUR replaces the row."""
+def test_refresh_never_deletes_data_rows(seam, monkeypatch):
+    """Owner scope: refresh=True expires the fetch state, never data rows."""
     row = {"symbol": "AAPL", "date": "2025-09-27", "period": "FY", "fiscalYear": "2025"}
     rows = [dict(row, reportedCurrency="USD")]
     module, _ = _ratios_env(seam, monkeypatch, rows)
@@ -911,7 +919,8 @@ def test_refresh_drops_a_superseded_currency_row(seam, monkeypatch):
 
     _ratios(module, refresh=True)
 
-    assert seam.rows("SELECT currency FROM financial_ratios") == [{"currency": "EUR"}]
+    currencies = seam.rows("SELECT currency FROM financial_ratios ORDER BY currency")
+    assert currencies == [{"currency": "EUR"}, {"currency": "USD"}]
 
 
 def test_ratios_without_currency_are_stored_and_served(seam, monkeypatch):
@@ -1146,15 +1155,15 @@ def test_quarter_missing_from_a_response_is_kept(seam, fetcher):
     assert [r["period"] for r in periods] == ["Q4", "Q3", "Q2"]
 
 
-def test_quarter_with_a_corrected_date_replaces_the_old_row(seam, fetcher):
+def test_quarter_with_a_corrected_date_keeps_both_rows(seam, fetcher):
     _bs("quarter", 3)
     seam.age_fetches(_ago(days=2))
     fetcher.quarter[2] = dict(fetcher.quarter[2], date="2025-03-30")
 
     _bs("quarter", 3)
 
-    q2 = seam.rows("SELECT date FROM balance_sheet WHERE period = 'Q2'")
-    assert q2 == [{"date": "2025-03-30"}]
+    q2 = seam.rows("SELECT date FROM balance_sheet WHERE period = 'Q2' ORDER BY date")
+    assert q2 == [{"date": "2025-03-29"}, {"date": "2025-03-30"}]
 
 
 def test_empty_fy_segment_does_not_serve_year_old_rows(seam, monkeypatch):

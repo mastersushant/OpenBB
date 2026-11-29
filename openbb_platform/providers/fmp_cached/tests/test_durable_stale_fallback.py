@@ -447,8 +447,11 @@ def test_institutional_uncovered_symbol_is_named(inst_env, caplog):
 # ---------------------------------------------------------------------------
 
 
-def test_etf_holdings_plan_error_is_raised_not_masked(etf_env, monkeypatch):
-    """Item 3: a 402 from FMP surfaces even though stored holdings exist."""
+def test_etf_holdings_plan_error_serves_stored_copy(etf_env, monkeypatch, caplog):
+    """Owner scope: ETF holdings keep serving stored rows on a 402 (one WARNING).
+
+    Surfacing key or plan errors here is a follow-up issue.
+    """
     from openbb_core.provider.utils.errors import UnauthorizedError
 
     async def rejected(query, credentials, **kwargs):
@@ -459,8 +462,11 @@ def test_etf_holdings_plan_error_is_raised_not_masked(etf_env, monkeypatch):
         etf_holdings.FMPEtfHoldingsFetcher, "aextract_data", staticmethod(rejected)
     )
     query = FMPEtfHoldingsQueryParams(symbol="SPY")
-    with pytest.raises(UnauthorizedError):
-        _run(etf_holdings.FMPCachedEtfHoldingsFetcher.aextract_data(query, None))
+    with caplog.at_level(logging.WARNING):
+        rows = _run(etf_holdings.FMPCachedEtfHoldingsFetcher.aextract_data(query, None))
+    assert sorted(r["symbol"] for r in rows) == ["AAPL", "MSFT"]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and STALE_MSG in warnings[0].getMessage()
 
 
 def test_etf_holdings_outage_still_serves_stored_copy(etf_env, monkeypatch):
@@ -478,7 +484,8 @@ def test_etf_holdings_outage_still_serves_stored_copy(etf_env, monkeypatch):
     assert sorted(r["symbol"] for r in rows) == ["AAPL", "MSFT"]
 
 
-def test_institutional_plan_error_is_raised_not_masked(inst_env, monkeypatch):
+def test_institutional_plan_error_serves_stored_copy(inst_env, monkeypatch):
+    """Owner scope: institutional ownership keeps serving stored rows on a 403."""
     from openbb_core.provider.utils.errors import UnauthorizedError
 
     async def rejected(query, credentials, **kwargs):
@@ -491,12 +498,12 @@ def test_institutional_plan_error_is_raised_not_masked(inst_env, monkeypatch):
         staticmethod(rejected),
     )
     query = FMPInstitutionalOwnershipQueryParams(symbol="AAPL", year=2025, quarter=2)
-    with pytest.raises(UnauthorizedError):
-        _run(
-            institutional_ownership.FMPCachedInstitutionalOwnershipFetcher.aextract_data(
-                query, {"fmp_api_key": "fake"}
-            )
+    rows = _run(
+        institutional_ownership.FMPCachedInstitutionalOwnershipFetcher.aextract_data(
+            query, {"fmp_api_key": "fake"}
         )
+    )
+    assert [r["investors"] for r in rows] == [9]
 
 
 def test_etf_all_tiers_failed_with_nothing_stored_warns_once(etf_env, caplog):

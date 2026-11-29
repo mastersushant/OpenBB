@@ -45,7 +45,6 @@ from openbb_fmp_cached.utils.database import (
 )
 from openbb_fmp_cached.utils.durable_cache import (
     STALE_OK_SECONDS,
-    is_auth_error,
     serve_stored_rows,
     symbols_missing_from,
 )
@@ -154,13 +153,8 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             return results
 
         # --- Step 2: Try FMP API ---
-        auth_errors: list[BaseException] = []
         fmp_results = await _try_fmp(
-            query,
-            symbols_to_fetch,
-            resolved_credentials,
-            auth_errors=auth_errors,
-            **kwargs,
+            query, symbols_to_fetch, resolved_credentials, **kwargs
         )
         if fmp_results:
             _store_institutional(
@@ -198,9 +192,6 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             )
             results.extend(sec_results)
 
-        # --- #1406: a broken key or plan surfaces instead of stored rows ---
-        if auth_errors and symbols_missing_from(symbols_to_fetch, sec_results or []):
-            raise auth_errors[0]
         # --- #1302: every source failed; the last good copy wins ---
         results.extend(
             serve_stored_rows(
@@ -568,15 +559,9 @@ async def _try_fmp(
     query: FMPInstitutionalOwnershipQueryParams,
     symbols: list[str],
     credentials: dict[str, str] | None,
-    *,
-    auth_errors: list[BaseException] | None = None,
     **kwargs: Any,
 ) -> list[dict]:
-    """Try fetching from the FMP institutional ownership endpoint.
-
-    A key or plan rejection is appended to ``auth_errors`` (#1406) so the
-    caller can raise it instead of serving stored rows.
-    """
+    """Try fetching from the FMP institutional ownership endpoint."""
     try:
         fetch_query = query.model_copy(update={"symbol": ",".join(symbols)})
         raw = await FMPInstitutionalOwnershipFetcher.aextract_data(
@@ -587,8 +572,6 @@ async def _try_fmp(
             return raw
     except Exception as exc:
         logger.warning("FMP institutional ownership failed: %s", exc)
-        if auth_errors is not None and is_auth_error(exc):
-            auth_errors.append(exc)
     return []
 
 

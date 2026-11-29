@@ -35,7 +35,6 @@ from openbb_fmp_cached.utils.database import (
 )
 from openbb_fmp_cached.utils.durable_cache import (
     STALE_OK_SECONDS,
-    is_auth_error,
     serve_stored_rows,
 )
 
@@ -174,14 +173,9 @@ async def _try_fmp(
     query: FMPEtfHoldingsQueryParams,
     symbol: str,
     credentials: dict[str, str] | None,
-    *,
-    auth_errors: list[BaseException] | None = None,
     **kwargs: Any,
 ) -> list[dict]:
     """FMP API tier. Returns [] on 402 / any error (never raises).
-
-    A key or plan rejection is appended to ``auth_errors`` (#1406) so the
-    caller can raise it instead of serving stored rows.
 
     bd-3ka: per-tier failures are logged at DEBUG here (never WARNING).
     The aggregate ALL-tiers-failed WARNING lives in aextract_data so
@@ -200,8 +194,6 @@ async def _try_fmp(
         # The aggregate WARNING at aextract_data fires only when EVERY
         # tier fails, so ops still sees real breakage.
         logger.debug("FMP etf_holdings %s failed: %s", symbol, exc)
-        if auth_errors is not None and is_auth_error(exc):
-            auth_errors.append(exc)
         return []
 
 
@@ -346,10 +338,7 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             return cached
 
         # Tier 1: FMP
-        auth_errors: list[BaseException] = []
-        fmp_rows = await _try_fmp(
-            query, symbol, credentials, auth_errors=auth_errors, **kwargs
-        )
+        fmp_rows = await _try_fmp(query, symbol, credentials, **kwargs)
         if fmp_rows:
             for r in fmp_rows:
                 r.setdefault("data_source", "fmp")
@@ -369,10 +358,6 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")
             return nport_rows
 
-        if auth_errors:
-            # #1406: a broken key or plan must surface, not hide behind
-            # stored rows.
-            raise auth_errors[0]
         # #1302: every tier failed; the last good copy wins.
         stored = serve_stored_rows(
             "etf_holdings",
