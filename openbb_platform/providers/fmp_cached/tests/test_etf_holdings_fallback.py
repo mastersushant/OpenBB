@@ -10,7 +10,7 @@ the fallback chain, JSON-blob cache via existing etf_holdings table.
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from openbb_fmp.models.etf_holdings import FMPEtfHoldingsFetcher  # noqa: F401
@@ -521,34 +521,40 @@ async def test_chain_fmp_winning_stores_with_fmp_tag():
 async def test_no_warning_when_issuer_rescues_after_fmp_402(caplog):
     """bd-3ka: Tier 1 (FMP) fails with 402, Tier 2 (issuer) recovers
     75 rows. The caller must see NO WARNING (this is the exact fingerprint
-    of the pre-fix behavior — plan-gated 402 looked like fatal auth error)."""
+    of the pre-fix behavior — plan-gated 402 looked like fatal auth error).
+    """
     import logging
+
     fmp_402 = Exception(
         "Unauthorized FMP request -> 402 -> Restricted Endpoint: "
         "This endpoint is not available under your current subscription"
     )
-    issuer_rows = [_etf_row("SYM%d" % i, data_source="issuer_ssga")
-                   for i in range(75)]
+    issuer_rows = [_etf_row("SYM%d" % i, data_source="issuer_ssga") for i in range(75)]
 
-    with patch("openbb_fmp_cached.models.etf_holdings._get_cached_etf_holdings",
-               return_value=[]), \
-         patch("openbb_fmp_cached.models.etf_holdings.init_database"), \
-         patch.object(FMPEtfHoldingsFetcher, "aextract_data",
-                      new=AsyncMock(side_effect=fmp_402)), \
-         patch("openbb_fmp_cached.models.etf_holdings_issuer.fetch_issuer_holdings",
-               return_value=issuer_rows), \
-         patch("openbb_fmp_cached.models.etf_holdings._store_etf_holdings"):
-        with caplog.at_level(logging.WARNING,
-                             logger="openbb_fmp_cached.models.etf_holdings"):
-            result = await FMPCachedEtfHoldingsFetcher.aextract_data(
-                _fake_query(), credentials={"fmp_api_key": "x"},
-            )
+    with patch(
+        "openbb_fmp_cached.models.etf_holdings._get_cached_etf_holdings",
+        return_value=[],
+    ), patch("openbb_fmp_cached.models.etf_holdings.init_database"), patch.object(
+        FMPEtfHoldingsFetcher, "aextract_data", new=AsyncMock(side_effect=fmp_402)
+    ), patch(
+        "openbb_fmp_cached.models.etf_holdings_issuer.fetch_issuer_holdings",
+        return_value=issuer_rows,
+    ), patch(
+        "openbb_fmp_cached.models.etf_holdings._store_etf_holdings"
+    ), caplog.at_level(
+        logging.WARNING, logger="openbb_fmp_cached.models.etf_holdings"
+    ):
+        result = await FMPCachedEtfHoldingsFetcher.aextract_data(
+            _fake_query(),
+            credentials={"fmp_api_key": "x"},
+        )
 
     assert len(result) == 75, "Tier 2 must rescue with 75 rows"
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert not warnings, (
-        "bd-3ka: fallback-rescue path must not emit WARNING; got "
-        + str([r.getMessage() for r in warnings])
+    assert (
+        not warnings
+    ), "bd-3ka: fallback-rescue path must not emit WARNING; got " + str(
+        [r.getMessage() for r in warnings]
     )
 
 
@@ -563,27 +569,35 @@ async def test_warning_when_all_tiers_fail(caplog):
     directly here so we don't hit SEC EDGAR from the unit suite.
     """
     import logging
+
     fmp_402 = Exception("Unauthorized FMP request -> 402 -> Restricted")
 
-    with patch("openbb_fmp_cached.models.etf_holdings._get_cached_etf_holdings",
-               return_value=[]), \
-         patch("openbb_fmp_cached.models.etf_holdings.init_database"), \
-         patch.object(FMPEtfHoldingsFetcher, "aextract_data",
-                      new=AsyncMock(side_effect=fmp_402)), \
-         patch("openbb_fmp_cached.models.etf_holdings_issuer.fetch_issuer_holdings",
-               return_value=[]), \
-         patch("openbb_fmp_cached.models.etf_holdings._try_nport",
-               new=AsyncMock(return_value=[])):
-        with caplog.at_level(logging.WARNING,
-                             logger="openbb_fmp_cached.models.etf_holdings"):
-            result = await FMPCachedEtfHoldingsFetcher.aextract_data(
-                _fake_query(), credentials={"fmp_api_key": "x"},
-            )
+    with patch(
+        "openbb_fmp_cached.models.etf_holdings._get_cached_etf_holdings",
+        return_value=[],
+    ), patch("openbb_fmp_cached.models.etf_holdings.init_database"), patch.object(
+        FMPEtfHoldingsFetcher, "aextract_data", new=AsyncMock(side_effect=fmp_402)
+    ), patch(
+        "openbb_fmp_cached.models.etf_holdings_issuer.fetch_issuer_holdings",
+        return_value=[],
+    ), patch(
+        "openbb_fmp_cached.models.etf_holdings._try_nport",
+        new=AsyncMock(return_value=[]),
+    ), caplog.at_level(
+        logging.WARNING, logger="openbb_fmp_cached.models.etf_holdings"
+    ):
+        result = await FMPCachedEtfHoldingsFetcher.aextract_data(
+            _fake_query(),
+            credentials={"fmp_api_key": "x"},
+        )
 
     assert result == [], "all tiers empty must yield []"
-    warnings = [r for r in caplog.records
-                if r.levelno >= logging.WARNING
-                and "all tiers exhausted" in r.getMessage().lower()]
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING
+        and "all tiers exhausted" in r.getMessage().lower()
+    ]
     assert len(warnings) == 1, (
         "bd-3ka: all-tiers-fail path must emit exactly one aggregate "
         "WARNING; got " + str([r.getMessage() for r in caplog.records])
@@ -613,9 +627,12 @@ async def test_warning_when_all_tiers_fail(caplog):
 def test_schema_drift_all_rows_fail_emits_warning(caplog):
     """bd-5in: when every row in a non-empty response fails validation
     (schema drift scenario), transform_data must emit a WARNING carrying
-    a sample of the underlying validation error."""
+    a sample of the underlying validation error.
+    """
     import logging
+
     from openbb_fmp_cached.models.etf_holdings import FMPCachedEtfHoldingsFetcher
+
     # Type-clash records that actually fail model_validate (an unknown
     # field like 'ticker' would silently accept as extra; forcing a
     # wrong type on a known scalar field is what triggers ValidationError).
@@ -624,19 +641,24 @@ def test_schema_drift_all_rows_fail_emits_warning(caplog):
         {"weight": "also_not_a_number", "symbol": "MSFT"},
         {"weight": "still_wrong", "symbol": "NVDA"},
     ]
-    with caplog.at_level(logging.WARNING,
-                         logger="openbb_fmp_cached.models.etf_holdings"):
+    with caplog.at_level(
+        logging.WARNING, logger="openbb_fmp_cached.models.etf_holdings"
+    ):
         result = FMPCachedEtfHoldingsFetcher.transform_data(
-            _fake_query(), bad_records,
+            _fake_query(),
+            bad_records,
         )
 
     assert result == [], "all-rows-fail must produce empty validated list"
-    warnings = [r for r in caplog.records
-                if r.levelno >= logging.WARNING
-                and "schema" in r.getMessage().lower()]
-    assert len(warnings) >= 1, (
-        "bd-5in: 100% validation failure must WARN about schema drift; got "
-        + str([r.getMessage() for r in caplog.records])
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and "schema" in r.getMessage().lower()
+    ]
+    assert (
+        len(warnings) >= 1
+    ), "bd-5in: 100% validation failure must WARN about schema drift; got " + str(
+        [r.getMessage() for r in caplog.records]
     )
 
 
@@ -645,41 +667,265 @@ def test_schema_drift_partial_still_succeeds_silently(caplog):
     drift or a few bad records), transform_data still returns the
     validated rows without emitting a WARNING. The all-fail WARNING is
     only for the schema-drift-affects-everything case — mixed failures
-    stay at DEBUG per existing tolerance."""
+    stay at DEBUG per existing tolerance.
+    """
     import logging
+
     from openbb_fmp_cached.models.etf_holdings import FMPCachedEtfHoldingsFetcher
+
     good = [_etf_row("AAPL"), _etf_row("MSFT")]
     # Bad record with type-clash on 'weight' — actually fails validation.
     bad = [{"weight": "not_a_number", "symbol": "NVDA"}]
-    with caplog.at_level(logging.WARNING,
-                         logger="openbb_fmp_cached.models.etf_holdings"):
+    with caplog.at_level(
+        logging.WARNING, logger="openbb_fmp_cached.models.etf_holdings"
+    ):
         result = FMPCachedEtfHoldingsFetcher.transform_data(
-            _fake_query(), good + bad,
+            _fake_query(),
+            good + bad,
         )
     assert len(result) == 2, "2 valid records must validate; 1 skipped"
-    warnings = [r for r in caplog.records
-                if r.levelno >= logging.WARNING
-                and "schema" in r.getMessage().lower()]
-    assert not warnings, (
-        "bd-5in: partial failures must NOT WARN (only all-fail case); got "
-        + str([r.getMessage() for r in caplog.records])
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and "schema" in r.getMessage().lower()
+    ]
+    assert (
+        not warnings
+    ), "bd-5in: partial failures must NOT WARN (only all-fail case); got " + str(
+        [r.getMessage() for r in caplog.records]
     )
 
 
 def test_schema_drift_empty_input_is_silent(caplog):
     """bd-5in: empty input list is not schema drift; must not emit any
     schema WARNING. Distinguishes 'endpoint returned []' from
-    'endpoint returned garbage'."""
+    'endpoint returned garbage'.
+    """
     import logging
+
     from openbb_fmp_cached.models.etf_holdings import FMPCachedEtfHoldingsFetcher
-    with caplog.at_level(logging.WARNING,
-                         logger="openbb_fmp_cached.models.etf_holdings"):
+
+    with caplog.at_level(
+        logging.WARNING, logger="openbb_fmp_cached.models.etf_holdings"
+    ):
         result = FMPCachedEtfHoldingsFetcher.transform_data(_fake_query(), [])
     assert result == []
-    warnings = [r for r in caplog.records
-                if r.levelno >= logging.WARNING
-                and "schema" in r.getMessage().lower()]
-    assert not warnings, (
-        "bd-5in: empty input must NOT WARN; got "
-        + str([r.getMessage() for r in caplog.records])
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and "schema" in r.getMessage().lower()
+    ]
+    assert not warnings, "bd-5in: empty input must NOT WARN; got " + str(
+        [r.getMessage() for r in caplog.records]
     )
+
+
+# ---------------------------------------------------------------------------
+# #184: single equities skip the tier walk (no all-tiers-exhausted WARNING)
+# ---------------------------------------------------------------------------
+
+_YUM_PROFILE = {
+    "symbol": "YUM",
+    "companyName": "Yum! Brands, Inc.",
+    "isEtf": False,
+    "isFund": False,
+    "sector": "Consumer Cyclical",
+}
+_SPY_PROFILE = {"symbol": "SPY", "isEtf": True, "isFund": False}
+
+
+def _profile_db(profile: dict | None):
+    """execute_query fake serving one equity_profile row (JSON string)."""
+
+    def _execute(sql, params=()):
+        assert "equity_profile" in sql and sql.lstrip().upper().startswith("SELECT")
+        if profile is None or params[0] != profile["symbol"]:
+            return []
+        return [{"data_json": json.dumps(profile)}]
+
+    return _execute
+
+
+async def _run_chain(symbol: str, profile: dict | None, caplog):
+    import logging
+
+    fmp = AsyncMock(side_effect=Exception("402 Restricted"))
+    nport = AsyncMock(return_value=[])
+    mod = "openbb_fmp_cached.models.etf_holdings"
+    with patch(f"{mod}._get_cached_etf_holdings", return_value=[]), patch(
+        f"{mod}.init_database"
+    ), patch(f"{mod}.execute_query", new=_profile_db(profile)), patch.object(
+        FMPEtfHoldingsFetcher, "aextract_data", new=fmp
+    ), patch(
+        "openbb_fmp_cached.models.etf_holdings_issuer.fetch_issuer_holdings",
+        return_value=[],
+    ) as issuer, patch(
+        f"{mod}._try_nport", new=nport
+    ), patch(
+        f"{mod}.serve_stored_rows", return_value=[]
+    ), caplog.at_level(
+        logging.DEBUG, logger=mod
+    ):
+        q = _fake_query().model_copy(update={"symbol": symbol})
+        result = await FMPCachedEtfHoldingsFetcher.aextract_data(
+            q, credentials={"fmp_api_key": "x"}
+        )
+    return result, fmp, issuer, nport
+
+
+@pytest.mark.asyncio
+async def test_single_equity_skips_tier_walk_without_warning(caplog):
+    """A cached single equity returns empty with no tier calls and no WARNING."""
+    import logging
+
+    result, fmp, issuer, nport = await _run_chain("YUM", _YUM_PROFILE, caplog)
+    assert result == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    fmp.assert_not_called()
+    issuer.assert_not_called()
+    nport.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_etf_all_tiers_fail_still_warns_once(caplog):
+    """A genuine ETF whose tiers all fail still warns exactly once."""
+    import logging
+
+    result, fmp, _, nport = await _run_chain("SPY", _SPY_PROFILE, caplog)
+    assert result == []
+    fmp.assert_called_once()
+    nport.assert_called_once()
+    warns = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warns) == 1 and "all tiers exhausted" in warns[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_unknown_symbol_without_profile_still_walks_tiers(caplog):
+    """No cached profile means the tier walk still runs."""
+    import logging
+
+    _, fmp, _, _ = await _run_chain("QQQ", None, caplog)
+    fmp.assert_called_once()
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+
+
+@pytest.mark.asyncio
+async def test_profile_lookup_db_error_still_walks_tiers(caplog):
+    """A blocked/failed profile lookup never short-circuits the tier walk."""
+    from openbb_fmp_cached.testing import RealDatabaseBlockedError
+
+    def boom(sql, params=()):
+        raise RealDatabaseBlockedError("blocked")
+
+    mod = "openbb_fmp_cached.models.etf_holdings"
+    fmp = AsyncMock(return_value=[_etf_row("AAPL", data_source="fmp")])
+    with patch(f"{mod}._get_cached_etf_holdings", return_value=[]), patch(
+        f"{mod}.init_database"
+    ), patch(f"{mod}._store_etf_holdings"), patch(
+        f"{mod}.execute_query", new=boom
+    ), patch.object(
+        FMPEtfHoldingsFetcher, "aextract_data", new=fmp
+    ):
+        result = await FMPCachedEtfHoldingsFetcher.aextract_data(
+            _fake_query(), credentials={"fmp_api_key": "x"}
+        )
+    assert len(result) == 1
+    fmp.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# _try_nport reads the local nport_index first (#68)
+# ---------------------------------------------------------------------------
+
+_IDX_MOD = "openbb_sec.utils.nport_index"
+_SEC = "openbb_sec.models.nport_disclosure.SecNportDisclosureFetcher"
+
+
+@pytest.fixture
+def nport_idx(monkeypatch):
+    """Stub ``openbb_sec.utils.nport_index`` so tests do not depend on which
+    ``openbb_sec`` copy is installed (a stale site-packages copy lacks it).
+    """
+    import sys
+    import types
+
+    stub = types.ModuleType(_IDX_MOD)
+    stub.holdings_for_fund = MagicMock(return_value=[])
+    monkeypatch.setitem(sys.modules, _IDX_MOD, stub)
+    return stub.holdings_for_fund
+
+
+def _index_row(ticker="AAPL", pct=7.5):
+    return {
+        "ticker": ticker,
+        "cusip": "037833100",
+        "isin": None,
+        "issuer_name": "Apple Inc.",
+        "units": 10,
+        "value_usd": 1000,
+        "pct_nav": pct,
+    }
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_hit_skips_sec(nport_idx):
+    """Index rows are returned (percent weight) and SEC is never called."""
+    nport_idx.return_value = [_index_row()]
+    with patch(
+        f"{_SEC}.aextract_data", new=AsyncMock(side_effect=AssertionError("SEC"))
+    ):
+        rows = await _try_nport("qqq")
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "AAPL"
+    assert rows[0]["weight"] == pytest.approx(7.5)
+    assert rows[0]["balance"] == 10.0
+    assert rows[0]["data_source"] == "sec_nport"
+    nport_idx.assert_called_once_with("qqq")
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_empty_falls_back_to_sec(nport_idx):
+    """No index rows -> the existing SEC fetcher path is used."""
+    import types
+
+    rec = types.SimpleNamespace(
+        model_dump=lambda: {"symbol": "msft", "weight": 0.05, "name": "MSFT"}
+    )
+    sec = AsyncMock(return_value=[])
+    nport_idx.return_value = []
+    with patch(f"{_SEC}.aextract_data", new=sec), patch(
+        f"{_SEC}.transform_data", return_value=[rec]
+    ):
+        rows = await _try_nport("qqq")
+    sec.assert_awaited_once()
+    assert rows[0]["symbol"] == "MSFT"
+    assert rows[0]["weight"] == pytest.approx(5.0)
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_error_falls_back_without_raising(nport_idx):
+    """A DB error in the index -> SEC path, no exception."""
+    nport_idx.side_effect = RuntimeError("db down")
+    sec = AsyncMock(return_value=[])
+    with patch(f"{_SEC}.aextract_data", new=sec), patch(
+        f"{_SEC}.transform_data", return_value=[]
+    ):
+        rows = await _try_nport("qqq")
+    sec.assert_awaited_once()
+    assert rows == []
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_module_missing_falls_back_to_sec(monkeypatch):
+    """A missing nport_index module (stale openbb_sec) -> SEC fetcher path."""
+    import sys
+
+    # None in sys.modules makes the import raise ImportError.
+    monkeypatch.setitem(sys.modules, _IDX_MOD, None)
+    sec = AsyncMock(return_value=[])
+    with patch(f"{_SEC}.aextract_data", new=sec), patch(
+        f"{_SEC}.transform_data", return_value=[]
+    ):
+        rows = await _try_nport("qqq")
+    sec.assert_awaited_once()
+    assert rows == []
