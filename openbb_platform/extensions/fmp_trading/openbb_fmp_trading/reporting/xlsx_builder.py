@@ -216,6 +216,22 @@ def _append_per_symbol_pnl_sheet(wb, events):
         ws.append([sym, str(data["pnl"]), data["fills"]])
 
 
+def _safe_cell(value: Any) -> Any:
+    """Neutralise spreadsheet formula injection in string cells.
+
+    Strings starting with ``=``, ``+``, ``-`` or ``@`` get a leading
+    apostrophe so openpyxl stores them as text, never as a formula.
+    """
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def _append_safe(ws, row: list) -> None:
+    """``ws.append`` with every string cell passed through ``_safe_cell``."""
+    ws.append([_safe_cell(v) for v in row])
+
+
 def _warn_empty(sheet: str, why: str) -> None:
     """Loud signal that a sheet has headers only (never fail silently)."""
     logger.warning("xlsx: %s sheet is empty (%s); header row only", sheet, why)
@@ -229,13 +245,14 @@ def _append_tick_summary_sheet(wb, events):
     for e in events:
         if getattr(e, "event_type", None) == "tick":
             p = getattr(e, "payload", {}) or {}
-            ws.append(
+            _append_safe(
+                ws,
                 [
                     str(getattr(e, "ts", "")),
                     p.get("watchlist_size", ""),
                     p.get("quotes_fetched", ""),
                     p.get("mode", ""),
-                ]
+                ],
             )
             rows += 1
     if not rows:
@@ -275,14 +292,22 @@ def _load_registered_alerts(alerts_path: Path | None) -> list[dict]:
 
 
 def _append_alert_log_sheet(wb, events, alerts_path=None):
-    """AlertLog: alerts fired in the journal + registered alerts in the store."""
+    """AlertLog: alerts fired in the journal + registered alerts in the store.
+
+    Journal-fired rows (status ``fired``, from AlertFiredEvents) and
+    registered alert rules (status ``active``/``inactive``, from the
+    alerts store) are intentionally listed separately: a rule can be
+    registered without having fired, and a fired event may reference a
+    rule that has since been removed. They are not de-duplicated.
+    """
     ws = wb.create_sheet("AlertLog")
     ws.append(["ts", "alert_id", "symbol", "condition", "status", "fired_count"])
     rows = 0
     for e in events:
         if getattr(e, "event_type", None) == "alert":
             p = getattr(e, "payload", {}) or {}
-            ws.append(
+            _append_safe(
+                ws,
                 [
                     str(getattr(e, "ts", "")),
                     p.get("alert_id", ""),
@@ -290,12 +315,13 @@ def _append_alert_log_sheet(wb, events, alerts_path=None):
                     p.get("condition", ""),
                     "fired",
                     "",
-                ]
+                ],
             )
             rows += 1
     for a in _load_registered_alerts(alerts_path):
         spec = a.get("spec") or {}
-        ws.append(
+        _append_safe(
+            ws,
             [
                 str(a.get("created_at", "")),
                 a.get("id", ""),
@@ -303,15 +329,53 @@ def _append_alert_log_sheet(wb, events, alerts_path=None):
                 _alert_spec_text(spec),
                 "active" if a.get("is_active", True) else "inactive",
                 a.get("fired_count", 0),
-            ]
+            ],
         )
         rows += 1
     if not rows:
         _warn_empty("AlertLog", "no fired alerts and no alerts in the store")
 
 
+_BUY_SIDES = frozenset({"buy", "buy_to_cover"})
+_SELL_SIDES = frozenset({"sell", "sell_short"})
+
+
+def _position_ledger_fills(events) -> list[tuple[Any, int, dict]]:
+    """Fill events joined to their order by ``order_ref`` and sorted.
+
+    The session's FillEvent payload may lack ``symbol``/``side`` (older
+    journals); those are resolved from the OrderEvent sharing the same
+    non-empty ``order_ref``. Sorted by fill timestamp, journal sequence
+    (position in ``events``) as the tiebreak.
+    """
+    orders: dict[str, dict] = {}
+    fills: list[tuple[Any, int, dict]] = []
+    for seq, e in enumerate(events):
+        kind = getattr(e, "event_type", None)
+        p = getattr(e, "payload", {}) or {}
+        if kind == "order" and p.get("order_ref"):
+            orders[str(p["order_ref"])] = p
+        elif kind == "fill":
+            fills.append((getattr(e, "ts", None), seq, dict(p)))
+    joined = []
+    for ts, seq, p in fills:
+        order = orders.get(str(p.get("order_ref") or ""), {})
+        for key in ("symbol", "side"):
+            if not p.get(key) and order.get(key):
+                p[key] = order[key]
+        joined.append((ts, seq, p))
+    joined.sort(key=lambda t: (str(t[0]), t[1]))
+    return joined
+
+
 def _append_position_ledger_sheet(wb, events):
-    """PositionLedger: running paper position per fill (Decimal, string cells)."""
+    """PositionLedger: running paper position per fill (Decimal, string cells).
+
+    ``avg_cost`` is the volume-weighted fill price and EXCLUDES fees;
+    commission is shown in its own column. Fills whose side cannot be
+    resolved (neither on the fill nor on its order) are skipped with a
+    WARNING rather than assumed to be buys.
+    """
     ws = wb.create_sheet("PositionLedger")
     ws.append(
         [
@@ -322,23 +386,28 @@ def _append_position_ledger_sheet(wb, events):
             "fill_price",
             "position_qty",
             "avg_cost",
+            "commission",
         ]
     )
     state: dict[str, tuple[Decimal, Decimal]] = {}
     rows = 0
-    for e in events:
-        if getattr(e, "event_type", None) != "fill":
+    for ts, _seq, p in _position_ledger_fills(events):
+        sym = str(p.get("symbol") or "")
+        side = str(p.get("side") or "").lower()
+        if side not in _BUY_SIDES and side not in _SELL_SIDES:
+            logger.warning(
+                "xlsx: PositionLedger skipped fill for %r: unknown side %r",
+                sym,
+                side,
+            )
             continue
-        p = getattr(e, "payload", {}) or {}
-        sym = p.get("symbol", "")
         try:
             qty = Decimal(str(p.get("qty", p.get("fill_qty"))))
             price = Decimal(str(p.get("fill_price", p.get("price"))))
         except (ArithmeticError, TypeError, ValueError):
             logger.warning("xlsx: PositionLedger skipped unparsable fill for %r", sym)
             continue
-        side = str(p.get("side", "")).lower()
-        signed = -abs(qty) if side == "sell" else qty
+        signed = -abs(qty) if side in _SELL_SIDES else abs(qty)
         held, cost = state.get(sym, (Decimal("0"), Decimal("0")))
         new = held + signed
         if new == 0:
@@ -348,16 +417,18 @@ def _append_position_ledger_sheet(wb, events):
         elif (held > 0) == (signed > 0):
             cost = (abs(held) * cost + abs(signed) * price) / abs(new)
         state[sym] = (new, cost)
-        ws.append(
+        _append_safe(
+            ws,
             [
-                str(getattr(e, "ts", "")),
+                str(ts or ""),
                 sym,
                 side,
                 str(qty),
                 str(price),
                 str(new),
                 str(cost),
-            ]
+                str(p.get("commission", "")),
+            ],
         )
         rows += 1
     if not rows:

@@ -46,10 +46,12 @@ def _fill(minute: int, side: str, qty: str, price: str) -> FillEvent:
         ts=_ts(minute),
         session_id="s",
         payload={
+            # Exact keys of IntradaySession._process_signal's FillEvent.
+            "order_ref": None,
             "symbol": "DEMO",
             "side": side,
-            "qty": qty,
             "fill_price": price,
+            "fill_qty": qty,
             "commission": "0",
         },
     )
@@ -129,6 +131,7 @@ def test_position_ledger_running_position(tmp_path):
     ws = _build(tmp_path, events)["PositionLedger"]
     assert [c.value for c in ws[1]] == [
         "ts", "symbol", "side", "qty", "fill_price", "position_qty", "avg_cost",
+        "commission",
     ]
     assert ws.max_row == 4
     assert [ws[r][5].value for r in (2, 3, 4)] == ["100", "200", "50"]

@@ -88,7 +88,8 @@ class IntradaySession:
 
     def close(self, flat_at_close: bool) -> None:
         """Emit SessionEndEvent. Called by the session runner at market close
-        or on abnormal shutdown."""
+        or on abnormal shutdown.
+        """
         self.journal.write(
             SessionEndEvent(
                 ts=datetime.now(timezone.utc),
@@ -101,7 +102,7 @@ class IntradaySession:
         )
 
     def _process_signal(self, plan: Any, tick: Any) -> list[Any]:
-        """The ONLY caller of ``self.broker.submit()`` in the entire codebase.
+        """Run one plan through risk and the broker (the ONLY ``broker.submit()`` caller).
 
         Chokepoint contract (PRD §8.6 / P7): every proposed order funnels
         through ``RiskManager.propose_trade()`` here — no other path submits.
@@ -172,7 +173,8 @@ class IntradaySession:
                 payload={
                     "order_ref": getattr(order, "ref", None),
                     "symbol": getattr(order, "symbol", None),
-                    "qty": str(getattr(order, "qty", "")),
+                    "side": getattr(order, "side", None),
+                    "qty": str(getattr(order, "qty", getattr(order, "quantity", ""))),
                     "intent": getattr(order, "intent", None),
                 },
             )
@@ -184,8 +186,16 @@ class IntradaySession:
                     session_id=self.session_id,
                     payload={
                         "order_ref": getattr(order, "ref", None),
+                        # symbol/side are additive (#147): the PositionLedger
+                        # needs them and real fills carry both.
+                        "symbol": getattr(fill, "symbol", None)
+                        or getattr(order, "symbol", None),
+                        "side": getattr(fill, "side", None)
+                        or getattr(order, "side", None),
                         "fill_price": str(getattr(fill, "price", "")),
-                        "fill_qty": str(getattr(fill, "qty", "")),
+                        "fill_qty": str(
+                            getattr(fill, "qty", getattr(fill, "quantity", ""))
+                        ),
                         "commission": str(getattr(fill, "commission", "")),
                     },
                 )
