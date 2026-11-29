@@ -34,7 +34,6 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-import pymysql
 from dateutil.relativedelta import relativedelta
 from openbb_core.provider.abstract.fetcher import Fetcher
 from openbb_core.provider.standard_models.equity_historical import (
@@ -315,29 +314,9 @@ class FMPCachedEquityHistoricalFetcher(
                 # Holidays remain as natural gaps in the final response for accuracy.
 
                 # Store new data in cache (sync call)
-                stored = True
                 if missing_data:
-                    try:
-                        stored = _store_in_database_cache(single_query, missing_data)
-                    except Exception as store_exc:  # noqa: BLE001
-                        # A non-connection write error (DataError, ...): keep the
-                        # fresh rows instead of refetching the whole range.
-                        logger.warning(
-                            "Cache write failed for %s: %s",
-                            symbol,
-                            _describe_error(store_exc),
-                        )
-                        stored = False
-                    if stored:
-                        logger.info(
-                            f"Cached {len(missing_data)} new records for {symbol}"
-                        )
-                if not stored:
-                    # The cache write failed (database unreachable): re-reading
-                    # the cache would silently drop the fresh rows.
-                    all_results.extend(cached_data)
-                    all_results.extend(missing_data)
-                    continue
+                    _store_in_database_cache(single_query, missing_data)
+                    logger.info(f"Cached {len(missing_data)} new records for {symbol}")
 
                 # Get complete data from cache after update (sync call)
                 try:
@@ -377,14 +356,7 @@ class FMPCachedEquityHistoricalFetcher(
                     single_query, fmp_credentials, **kwargs
                 )
                 if fallback_data:
-                    try:
-                        _store_in_database_cache(single_query, fallback_data)
-                    except Exception as store_exc:  # noqa: BLE001
-                        logger.warning(
-                            "Fallback cache write failed for %s: %s",
-                            symbol,
-                            _describe_error(store_exc),
-                        )
+                    _store_in_database_cache(single_query, fallback_data)
                 all_results.extend(fallback_data)
 
         logger.info(f"Returning {len(all_results)} total records for query")
@@ -1209,56 +1181,13 @@ def _fill_holiday_gaps(
     return fetched_data + filled_records
 
 
-# 1040 too many connections, 1053 server shutdown, 2002/2003 cannot connect,
-# 2006 gone away, 2013 lost connection, 2014 out of sync, 2055 lost connection
-_CONNECTION_ERROR_CODES = frozenset({1040, 1053, 2002, 2003, 2006, 2013, 2014, 2055})
-
-
-def _describe_error(exc: Exception) -> str:
-    """Return ``Type code: message`` (type only for the test-suite guard error)."""
-    if type(exc).__name__ == "RealDatabaseBlockedError":
-        return type(exc).__name__
-    code = exc.args[0] if exc.args else ""
-    return f"{type(exc).__name__} {code}: {exc}"
-
-
-def _merge_unsaved(
-    cached: list[dict[str, Any]], unsaved: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Add fresh rows that could not be cached to the re-read cache rows."""
-    if not unsaved:
-        return cached
-    have = {str(r.get("date"))[:10] for r in cached}
-    extra = [r for r in unsaved if str(r.get("date"))[:10] not in have]
-    return sorted(cached + extra, key=lambda r: str(r.get("date")))
-
-
-def _is_connection_failure(exc: Exception) -> bool:
-    """True when ``exc`` means MySQL is unreachable (not a failed statement)."""
-    if isinstance(exc, pymysql.err.InterfaceError):
-        return True
-    if type(exc).__name__ == "RealDatabaseBlockedError":  # test-suite guard
-        return True
-    code = exc.args[0] if exc.args else None
-    return code in _CONNECTION_ERROR_CODES
-
-
 def _store_in_database_cache(
-    query: FMPCachedEquityHistoricalQueryParams,
-    fmp_data: list[dict[str, Any]],
-    strict: bool = False,
-) -> bool:
-    """Store FMP data in equity_historical database table with transaction management.
-
-    Returns True when the rows were stored (or there was nothing to store) and
-    False when the database was unreachable; callers must then keep the fresh
-    data themselves instead of re-reading the cache. Errors that are not
-    connection-level (DataError, IntegrityError, ...) always raise. With
-    ``strict=True`` connection errors raise as well.
-    """
+    query: FMPCachedEquityHistoricalQueryParams, fmp_data: list[dict[str, Any]]
+) -> None:
+    """Store FMP data in equity_historical database table with transaction management."""
 
     if not fmp_data:
-        return True
+        return
 
     insert_query = """
     INSERT INTO equity_historical
@@ -1341,7 +1270,7 @@ def _store_in_database_cache(
         logger.info(
             "Store: no valid rows to insert for %s (all filtered)", query.symbol
         )
-        return True
+        return
 
     import time as _time
 
@@ -1360,20 +1289,7 @@ def _store_in_database_cache(
             len(batch_data),
             rows_affected,
         )
-        return True
 
-    except (pymysql.err.OperationalError, pymysql.err.InterfaceError) as e:
-        if strict or not _is_connection_failure(e):
-            raise
-        # Cache writes are best-effort: a down/unreachable database must not
-        # lose the fresh FMP data the caller is waiting for (#1405).
-        detail = _describe_error(e)
-        logger.warning(
-            "Failed to store data in equity_historical table for %s: %s",
-            query.symbol,
-            detail,
-        )
-        return False
     except Exception as e:
         logger.warning(
             f"Failed to store data in equity_historical table for {query.symbol}: {e}"
@@ -1923,7 +1839,6 @@ def get_latest_prices_sync(
 
         # Fetch any gaps via the synchronous FMP HTTP helper
         if missing_ranges and creds:
-            unsaved: list[dict[str, Any]] = []
             for gap_start, gap_end in missing_ranges:
                 gap_query = FMPCachedEquityHistoricalQueryParams(
                     symbol=sym,
@@ -1932,7 +1847,6 @@ def get_latest_prices_sync(
                     interval="1d",
                     adjustment="splits_only",
                 )
-                gap_data: list[dict[str, Any]] = []
                 try:
                     logger.info(
                         "Fetching gap for %s: %s → %s",
@@ -1942,18 +1856,15 @@ def get_latest_prices_sync(
                     )
                     gap_data = _fetch_from_fmp_sync(gap_query, creds)
                     if gap_data:
-                        if _store_in_database_cache(gap_query, gap_data):
-                            logger.info(
-                                "Cached %d rows for gap %s %s→%s",
-                                len(gap_data),
-                                sym,
-                                gap_start,
-                                gap_end,
-                            )
-                        else:
-                            unsaved.extend(gap_data)
+                        _store_in_database_cache(gap_query, gap_data)
+                        logger.info(
+                            "Cached %d rows for gap %s %s→%s",
+                            len(gap_data),
+                            sym,
+                            gap_start,
+                            gap_end,
+                        )
                 except Exception as exc:
-                    unsaved.extend(gap_data)  # fetched but not cached: keep it
                     logger.warning(
                         "Gap fetch/store failed for %s (%s→%s): %s",
                         sym,
@@ -1967,7 +1878,6 @@ def get_latest_prices_sync(
                 cached_data, _ = _analyze_cache_gaps(query)
             except Exception:
                 pass  # keep whatever we had before
-            cached_data = _merge_unsaved(cached_data, unsaved)
 
         # Pick the most-recent close on or before as_of_date
         if cached_data:
@@ -2063,7 +1973,6 @@ def get_equity_historical_sync(
 
     # Fill gaps via synchronous FMP HTTP helper
     if missing_ranges and creds:
-        unsaved: list[dict[str, Any]] = []
         for gap_start, gap_end in missing_ranges:
             gap_query = FMPCachedEquityHistoricalQueryParams(
                 symbol=symbol.strip(),
@@ -2072,7 +1981,6 @@ def get_equity_historical_sync(
                 interval=interval,
                 adjustment=adjustment,
             )
-            gap_data: list[dict[str, Any]] = []
             try:
                 logger.info(
                     "Fetching gap for %s: %s → %s",
@@ -2082,18 +1990,15 @@ def get_equity_historical_sync(
                 )
                 gap_data = _fetch_from_fmp_sync(gap_query, creds)
                 if gap_data:
-                    if _store_in_database_cache(gap_query, gap_data):
-                        logger.info(
-                            "Cached %d rows for gap %s %s→%s",
-                            len(gap_data),
-                            symbol,
-                            gap_start,
-                            gap_end,
-                        )
-                    else:
-                        unsaved.extend(gap_data)
+                    _store_in_database_cache(gap_query, gap_data)
+                    logger.info(
+                        "Cached %d rows for gap %s %s→%s",
+                        len(gap_data),
+                        symbol,
+                        gap_start,
+                        gap_end,
+                    )
             except Exception as exc:
-                unsaved.extend(gap_data)  # fetched but not cached: keep it
                 logger.warning(
                     "Gap fetch/store failed for %s (%s→%s): %s",
                     symbol,
@@ -2107,7 +2012,6 @@ def get_equity_historical_sync(
             cached_data, _ = _analyze_cache_gaps(query)
         except Exception:
             pass  # keep whatever we had before
-        cached_data = _merge_unsaved(cached_data, unsaved)
 
     logger.info(
         "get_equity_historical_sync: %s returned %d records (%s → %s)",

@@ -98,14 +98,14 @@ def setup_test_tables(setup_test_database):
 
         yield
 
-    # Clean up test data after each test
-    try:
-        execute_query(
-            "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
-            ("AAPL", "TEST%"),
-        )
-    except Exception:
-        pass  # Ignore cleanup errors
+        # Clean up test data after each test (still inside the scratch scope)
+        try:
+            execute_query(
+                "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
+                ("AAPL", "TEST%"),
+            )
+        except Exception:
+            pass  # Ignore cleanup errors
 
 
 class TestEquityHistoricalCachedFetcher:

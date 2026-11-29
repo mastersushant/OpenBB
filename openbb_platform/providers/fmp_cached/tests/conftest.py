@@ -1,6 +1,7 @@
 """Pytest configuration for FMP Cached provider tests."""
 
 import asyncio
+import os
 import importlib.util
 import sys
 from pathlib import Path
@@ -20,6 +21,15 @@ def pytest_configure(config):
 
 def pytest_collection_modifyitems(config, items):
     """Modify test collection to add markers automatically."""
+    if os.environ.get("FMP_CACHED_TESTS_ALLOW_REAL_DB") != "1":
+        # Integration tests need a real (scratch) MySQL; skip, don't fail (#1405).
+        skip_integration = pytest.mark.skip(
+            reason="integration test: set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and "
+            "provide the openbb_fmp_cache_scratch database"
+        )
+        for item in items:
+            if "integration" in item.keywords:
+                item.add_marker(skip_integration)
     for item in items:
         # Add unit marker to tests not marked otherwise
         if not any(

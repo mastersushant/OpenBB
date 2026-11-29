@@ -236,29 +236,3 @@ def test_readiness_evaluated_ok_is_status_only():
     assert ok(readiness={"data_status": "WARN"}).readiness_evaluated_ok()
     assert not ok(readiness={"data_status": "UNKNOWN"}).readiness_evaluated_ok()
     assert not ok(readiness={"target_date": "2026-11-27"}).readiness_evaluated_ok()
-
-
-def test_failed_cache_write_fails_the_symbol_refresh(monkeypatch):
-    """A cache write that cannot reach MySQL must not look like a refreshed symbol (#1405)."""
-    import datetime as dt
-
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    start, end = dt.date(2024, 1, 2), dt.date(2024, 1, 3)
-    monkeypatch.setattr(eh, "_analyze_cache_gaps", lambda q: ([], [(start, end)]))
-    monkeypatch.setattr(
-        eh,
-        "_fetch_from_fmp_sync",
-        lambda q, creds: [{"date": "2024-01-02", "open": 1, "close": 1}],
-    )
-    monkeypatch.setattr(
-        eh,
-        "execute_many",
-        lambda *a, **k: (_ for _ in ()).throw(
-            pymysql.err.OperationalError(2003, "down")
-        ),
-    )
-    with pytest.raises(pymysql.err.OperationalError):
-        tool._fetch_one_symbol_history_in_scope(  # noqa: SLF001
-            "AAPL", start_date=start, end_date=end, credentials={"fmp_api_key": "k"}
-        )

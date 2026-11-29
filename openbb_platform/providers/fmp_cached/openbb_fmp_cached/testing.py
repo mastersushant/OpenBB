@@ -25,7 +25,9 @@ What the guard does while installed:
   ``user_settings.json`` keep working); only the connection is refused.
 
 Opt in with ``FMP_CACHED_TESTS_ALLOW_REAL_DB=1`` (checked on every connection
-attempt) and only against a throwaway database, never the owner's cache.
+attempt) and only against a throwaway database. Even then only
+``SCRATCH_DATABASE`` may be connected to; every other named database, including
+the live ``openbb_fmp_cache`` and ``openbb_fmp_cache_test``, is refused.
 """
 
 from __future__ import annotations
@@ -39,7 +41,6 @@ import pymysql.connections  # type: ignore[import-untyped]
 import pymysql.err  # type: ignore[import-untyped]
 
 ALLOW_REAL_DB_ENV = "FMP_CACHED_TESTS_ALLOW_REAL_DB"
-LIVE_DATABASES = frozenset({"openbb_fmp_cache", "openbb_fmp_cache_test"})
 SCRATCH_DATABASE = "openbb_fmp_cache_scratch"
 BLOCKED_MESSAGE = (
     "real MySQL disabled in tests; set "

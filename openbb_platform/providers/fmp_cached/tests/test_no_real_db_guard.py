@@ -216,102 +216,8 @@ def test_database_less_connect_only_inside_scratch_creation(opted_in):
         pymysql.connect(host="127.0.0.1", user="u", password="p")
 
 
-def _eh_rows():
-    return [
-        {
-            "date": "2024-01-02",
-            "open": 1.0,
-            "high": 2.0,
-            "low": 0.5,
-            "close": 1.5,
-            "volume": 10,
-        }
-    ]
-
-
-def test_store_returns_false_on_connection_errors_and_logs_code(monkeypatch, caplog):
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    query = MagicMock(symbol="AAPL")
-    monkeypatch.setattr(
-        eh,
-        "execute_many",
-        MagicMock(side_effect=pymysql.err.OperationalError(2003, "cannot connect")),
-    )
-    with caplog.at_level("WARNING"):
-        assert eh._store_in_database_cache(query, _eh_rows()) is False  # noqa: SLF001
-    assert any("2003" in r.getMessage() for r in caplog.records)
-    with pytest.raises(pymysql.err.OperationalError):
-        eh._store_in_database_cache(query, _eh_rows(), strict=True)  # noqa: SLF001
-
-
-@pytest.mark.parametrize(
-    "exc",
-    [
-        pymysql.err.DataError(1264, "out of range"),
-        pymysql.err.IntegrityError(1062, "dup"),
-        pymysql.err.ProgrammingError(1146, "no table"),
-    ],
-)
-def test_store_reraises_non_connection_errors(monkeypatch, exc):
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    monkeypatch.setattr(eh, "execute_many", MagicMock(side_effect=exc))
-    with pytest.raises(type(exc)):
-        eh._store_in_database_cache(  # noqa: SLF001
-            MagicMock(symbol="AAPL"), _eh_rows()
-        )
-
-
-def _fetcher_env(monkeypatch, store):
-    import datetime as dt
-
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    start, end = dt.date(2024, 1, 2), dt.date(2024, 1, 3)
-    fresh = [{"date": "2024-01-02", "close": 1.5}]
-
-    async def fake_direct(*_a, **_k):
-        return [dict(r) for r in fresh]
-
-    monkeypatch.setattr(eh, "init_database", lambda *a, **k: True)
-    monkeypatch.setattr(eh, "_analyze_cache_gaps", lambda q: ([], [(start, end)]))
-    monkeypatch.setattr(eh, "_fetch_from_fmp_direct", fake_direct)
-    monkeypatch.setattr(eh, "_store_in_database_cache", store)
-    query = eh.FMPCachedEquityHistoricalQueryParams(
-        symbol="AAPL", start_date=start, end_date=end
-    )
-    return eh, query, fresh
-
-
-def test_fetcher_returns_fresh_rows_when_cache_write_fails(monkeypatch):
-    import asyncio
-
-    eh, query, fresh = _fetcher_env(monkeypatch, lambda *a, **k: False)
-    out = asyncio.run(
-        eh.FMPCachedEquityHistoricalFetcher.aextract_data(query, {"fmp_api_key": "k"})
-    )
-    assert [(r["date"], r["close"]) for r in out] == [
-        (r["date"], r["close"]) for r in fresh
-    ]
-
-
-def test_fetcher_returns_fresh_rows_when_store_raises_data_error(monkeypatch):
-    import asyncio
-
-    def boom(*_a, **_k):
-        raise pymysql.err.DataError(1264, "out of range")
-
-    eh, query, fresh = _fetcher_env(monkeypatch, boom)
-    out = asyncio.run(
-        eh.FMPCachedEquityHistoricalFetcher.aextract_data(query, {"fmp_api_key": "k"})
-    )
-    assert [(r["date"], r["close"]) for r in out] == [
-        (r["date"], r["close"]) for r in fresh
-    ]
-
-
-def test_root_conftest_installs_the_guard_for_every_suite():
+def test_root_conftest_installs_the_guard_for_every_suite(monkeypatch):
+    monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
     import importlib.util
     from pathlib import Path
 
@@ -328,35 +234,6 @@ def test_root_conftest_installs_the_guard_for_every_suite():
             pymysql.connect(host="127.0.0.1", user="u", password="p")
     finally:
         pymysql.connections.Connection.__init__ = before
-
-
-@pytest.mark.parametrize("code", [1054, 1205, 1213, 1045])
-def test_store_reraises_non_connection_operational_errors(monkeypatch, code):
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    monkeypatch.setattr(
-        eh,
-        "execute_many",
-        MagicMock(side_effect=pymysql.err.OperationalError(code, "not a connection")),
-    )
-    with pytest.raises(pymysql.err.OperationalError):
-        eh._store_in_database_cache(  # noqa: SLF001
-            MagicMock(symbol="AAPL"), _eh_rows()
-        )
-
-
-@pytest.mark.parametrize("code", [2002, 2003, 2006, 2013])
-def test_store_returns_false_only_for_connection_codes(monkeypatch, code):
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    monkeypatch.setattr(
-        eh,
-        "execute_many",
-        MagicMock(side_effect=pymysql.err.OperationalError(code, "gone")),
-    )
-    assert (
-        eh._store_in_database_cache(MagicMock(symbol="A"), _eh_rows()) is False
-    )  # noqa: SLF001
 
 
 def _load_provider_conftest():
@@ -401,7 +278,8 @@ def test_setup_test_tables_scopes_the_scratch_override_to_one_test():
     assert database._database_override.get() == before  # noqa: SLF001
 
 
-def test_session_setup_does_not_leave_the_override_set():
+def test_session_setup_does_not_leave_the_override_set(monkeypatch):
+    monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
     from openbb_fmp_cached.utils import database
 
     gen = _unwrap(_load_provider_conftest().setup_test_database)()
@@ -410,81 +288,8 @@ def test_session_setup_does_not_leave_the_override_set():
     gen.close()
 
 
-@pytest.mark.parametrize("code", [1040, 1053, 2014, 2055])
-def test_more_connection_codes_return_false(monkeypatch, code):
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    monkeypatch.setattr(
-        eh,
-        "execute_many",
-        MagicMock(side_effect=pymysql.err.OperationalError(code, "conn")),
-    )
-    assert (
-        eh._store_in_database_cache(MagicMock(symbol="A"), _eh_rows()) is False
-    )  # noqa: SLF001
-
-
-def test_fetcher_does_not_refetch_when_store_raises(monkeypatch, caplog):
-    import asyncio
-
-    calls = []
-
-    def boom(*_a, **_k):
-        raise pymysql.err.DataError(1264, "out of range")
-
-    eh, query, fresh = _fetcher_env(monkeypatch, boom)
-    original = eh._fetch_from_fmp_direct  # noqa: SLF001
-
-    async def counting(*a, **k):
-        calls.append(1)
-        return await original(*a, **k)
-
-    monkeypatch.setattr(eh, "_fetch_from_fmp_direct", counting)
-    with caplog.at_level("WARNING"):
-        out = asyncio.run(
-            eh.FMPCachedEquityHistoricalFetcher.aextract_data(
-                query, {"fmp_api_key": "k"}
-            )
-        )
-    assert len(calls) == 1, "the range must not be fetched twice"
-    assert [r["close"] for r in out] == [r["close"] for r in fresh]
-    assert any("1264" in r.getMessage() for r in caplog.records)
-
-
-def _sync_env(monkeypatch, store_result):
-    import datetime as dt
-
-    from openbb_fmp_cached.models import equity_historical as eh
-
-    start, end = dt.date(2024, 1, 2), dt.date(2024, 1, 3)
-    fresh = [{"date": "2024-01-02", "close": 7.5}]
-    monkeypatch.setattr(eh, "_analyze_cache_gaps", lambda q: ([], [(start, end)]))
-    monkeypatch.setattr(
-        eh, "_fetch_from_fmp_sync", lambda q, c: [dict(r) for r in fresh]
-    )
-    monkeypatch.setattr(eh, "_store_in_database_cache", store_result)
-    return eh, start, end
-
-
-@pytest.mark.parametrize("failure", ["false", "raises"])
-def test_get_equity_historical_sync_keeps_data_when_store_fails(monkeypatch, failure):
-    import inspect
-
-    def store(*_a, **_k):
-        if failure == "raises":
-            raise pymysql.err.DataError(1264, "x")
-        return False
-
-    eh, start, end = _sync_env(monkeypatch, store)
-    params = inspect.signature(eh.get_equity_historical_sync).parameters
-    kwargs = {"symbol": "AAPL", "start_date": start, "end_date": end}
-    if "credentials" in params:
-        kwargs["credentials"] = {"fmp_api_key": "k"}
-    out = eh.get_equity_historical_sync(**kwargs)
-    assert [r["close"] for r in out] == [7.5]
-
-
-def test_repo_root_conftest_guards_suites_outside_openbb_platform():
+def test_repo_root_conftest_guards_suites_outside_openbb_platform(monkeypatch):
+    monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
     import importlib.util
     from pathlib import Path
 
@@ -503,21 +308,8 @@ def test_repo_root_conftest_guards_suites_outside_openbb_platform():
         pymysql.connections.Connection.__init__ = before
 
 
-@pytest.mark.parametrize("failure", ["false", "raises"])
-def test_get_latest_prices_sync_keeps_data_when_store_fails(monkeypatch, failure):
-    def store(*_a, **_k):
-        if failure == "raises":
-            raise pymysql.err.DataError(1264, "x")
-        return False
-
-    eh, start, end = _sync_env(monkeypatch, store)
-    out = eh.get_latest_prices_sync(
-        ["AAPL"], as_of_date=end, credentials={"fmp_api_key": "k"}
-    )
-    assert [r["close"] for r in out] == [7.5]
-
-
-def test_fmp_cached_mcp_conftest_installs_the_guard_at_configure_time():
+def test_fmp_cached_mcp_conftest_installs_the_guard_at_configure_time(monkeypatch):
+    monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
     import importlib.util
     from pathlib import Path
 
