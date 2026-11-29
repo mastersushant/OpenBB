@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "workflow_id": "synthetic.scenario_baskets",
+  "version": "1.0.0",
+  "access_version": 1,
+  "title": "Synthetic what-if, Brinson and analyst-basket scenario versus doing nothing",
+  "capabilities": {
+    "platform:story_artifact_table": {
+      "server": "platform",
+      "tool": "story_artifact_table",
+      "schema_sha256": "f0a3ddbf38cd9a060173458b468b3b20345ed06f5c881688fbe19c39bfb11c3e",
+      "access": "artifact"
+    },
+    "platform:story_run_checkpoint": {
+      "server": "platform",
+      "tool": "story_run_checkpoint",
+      "schema_sha256": "f4788a8a81d670ab781587bb0fc37650b31b2fe43a7dd8e5e71664104a8ae46c",
+      "access": "artifact"
+    },
+    "platform:story_run_create": {
+      "server": "platform",
+      "tool": "story_run_create",
+      "schema_sha256": "3f847daaa6c38d4a61eec28bd415bca9263a55aa0938b9450b6bb5cb152af111",
+      "access": "artifact"
+    },
+    "platform:story_run_get": {
+      "server": "platform",
+      "tool": "story_run_get",
+      "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+      "access": "artifact"
+    },
+    "platform:story_run_outcome": {
+      "server": "platform",
+      "tool": "story_run_outcome",
+      "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+      "access": "artifact"
+    },
+    "platform:story_scenario_evidence": {
+      "server": "platform",
+      "tool": "story_scenario_evidence",
+      "schema_sha256": "bab60b29c8f0d6b5b23adf25b95ed389e3e1ac924d252ded71c3e0f4e068ee65",
+      "access": "analysis"
+    }
+  },
+  "stages": [
+    {
+      "id": "scenario",
+      "title": "Compare the scenario and the analyst basket with doing nothing",
+      "kind": "analysis",
+      "depends_on": [],
+      "capabilities": [
+        "platform:story_scenario_evidence"
+      ],
+      "inputs": [],
+      "outputs": [
+        "scenario_evidence"
+      ],
+      "optional": false
+    },
+    {
+      "id": "scenario_table",
+      "title": "Write the scenario evidence table",
+      "kind": "artifact",
+      "depends_on": [
+        "scenario"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "scenario",
+          "output": "scenario_evidence",
+          "from_stage": "scenario"
+        }
+      ],
+      "outputs": [
+        "scenario_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "checkpoint",
+      "title": "Checkpoint the results against this workflow digest",
+      "kind": "state",
+      "depends_on": [
+        "scenario_table"
+      ],
+      "capabilities": [
+        "platform:story_run_checkpoint"
+      ],
+      "inputs": [
+        {
+          "name": "scenario_table",
+          "output": "scenario_table",
+          "from_stage": "scenario_table"
+        }
+      ],
+      "outputs": [
+        "workflow_state"
+      ],
+      "optional": false
+    }
+  ],
+  "input_schemas": {},
+  "artifact_schemas": {},
+  "limitations": [
+    "Synthetic SYN-* holdings, prices, returns, benchmark and analyst basket (#1351); no provider data is read.",
+    "Every section keeps a do-nothing baseline; a fixture gap or provenance mismatch blocks that section with a closed code.",
+    "Simulation (basket backtest) is not run here; simulation sources must carry a legacy BackendSelection (#1358)."
+  ]
+}

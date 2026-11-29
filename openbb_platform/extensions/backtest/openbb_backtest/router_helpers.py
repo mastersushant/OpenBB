@@ -24,8 +24,17 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from openbb_backtest.errors import EngineSelectionError
-from openbb_backtest.models import BacktestConfig, BacktestResult
+from openbb_backtest import cutover
+from openbb_backtest.errors import (
+    BackendSelectionError,
+    EngineSelectionError,
+)
+from openbb_backtest.models import (
+    BackendSelection,
+    BackendSource,
+    BacktestConfig,
+    BacktestResult,
+)
 from openbb_backtest.settings import DEFAULT_SETTINGS
 
 if TYPE_CHECKING:
@@ -82,12 +91,84 @@ def resolve_engine(engine: str, *, path_dependent: bool = False) -> str:
     key = engine.strip().lower()
     if key == "auto":
         chosen = _EVENT if path_dependent else _VECTORIZED
-        logger.debug("engine=auto resolved to %s (path_dependent=%s)", chosen, path_dependent)
+        logger.debug(
+            "engine=auto resolved to %s (path_dependent=%s)", chosen, path_dependent
+        )
         return chosen
     try:
         return _ENGINE_ALIASES[key]
     except KeyError:
         raise EngineSelectionError(engine, available=_AVAILABLE_ENGINES) from None
+
+
+#: Backends the facade can dispatch to (#1356). ``legacy`` = the in-process
+#: vectorized/event engines; ``nautilus`` = the reviewed path via the worker.
+BACKENDS = ("legacy", "nautilus")
+
+
+def resolve_backend(
+    backend: str | None, config: BacktestConfig
+) -> tuple[str, BackendSource]:
+    """Resolve the backend and record where the choice came from.
+
+    Precedence mirrors bd-q7u5 for engines: an explicit ``backend`` parameter,
+    then ``config.backend``, then ``DEFAULT_SETTINGS.default_backend``. Returns
+    ``(backend, source)`` with ``source`` in ``param|config|default``. The choice
+    is never changed afterwards (no fallback).
+
+    Raises
+    ------
+    BackendSelectionError
+        If the selected backend is not one of :data:`BACKENDS`.
+    """
+    source: BackendSource
+    if backend is not None:
+        value, source = backend, "param"
+    elif config.backend is not None:
+        value, source = config.backend, "config"
+    else:
+        value, source = DEFAULT_SETTINGS.default_backend, "default"
+    key = value.strip().lower() if isinstance(value, str) else ""
+    if key not in BACKENDS:
+        raise BackendSelectionError(
+            f"Unknown backend '{value}' (from {source}). Choose one of: "
+            + ", ".join(BACKENDS)
+            + "."
+        )
+    return key, source
+
+
+def select_backend(
+    backend: str | None, config: BacktestConfig, capability: str
+) -> BackendSelection:
+    """Select the backend for one consumer capability under the cutover policy.
+
+    The request is the explicit ``backend`` parameter, then ``config.backend``;
+    with neither, the reviewed policy default applies (``source="default"``).
+    The consumer is the one set by :func:`cutover.consumer_scope`, else
+    ``backtest.<capability>`` (the ``obb.backtest`` route itself). A refused
+    request raises :class:`~openbb_backtest.errors.CutoverPolicyError`; the
+    choice is never changed afterwards (no fallback, #1358).
+    """
+    requested: str | None
+    source: BackendSource
+    if backend is not None:
+        requested, source = backend, "param"
+    elif config.backend is not None:
+        requested, source = config.backend, "config"
+    else:
+        requested, source = None, "default"
+    if requested is not None:
+        key = requested.strip().lower() if isinstance(requested, str) else ""
+        if key not in BACKENDS:
+            raise BackendSelectionError(
+                f"Unknown backend '{requested}' (from {source}). Choose one of: "
+                + ", ".join(BACKENDS)
+                + "."
+            )
+        requested = key
+    consumer = cutover.current_consumer() or f"backtest.{capability}"
+    return cutover.decide(consumer, capability, requested, source)
 
 
 def sanitize_result(result: BacktestResult) -> BacktestResult:

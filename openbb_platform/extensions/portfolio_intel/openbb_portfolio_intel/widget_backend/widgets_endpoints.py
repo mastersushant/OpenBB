@@ -28,6 +28,7 @@ import threading
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import HTTPException, Query, Request
 from openbb_core.api.dependency.jobs import get_job_service
@@ -1231,6 +1232,44 @@ def _latest_issuer_fiscal_period_and_release_date(
         return None
 
 
+#: Demo-only rating and revenue rows (#1274): sample values, no provider call.
+_ANALYST_DEMO_ROWS: tuple[dict[str, str | float], ...] = (
+    {
+        "metric": "Rating: Strong Buy / Buy",
+        "value": "12 / 14",
+        "note": "sample n=32 firms",
+    },
+    {
+        "metric": "Rating: Hold / Sell / Strong Sell",
+        "value": "5 / 1 / 0",
+        "note": "sample",
+    },
+    {
+        "metric": "Historical rev estimate (last Q)",
+        "value": "not read",
+        "note": "demo mode reads no estimate history",
+    },
+)
+
+
+def _eps_surprise_rows() -> list[dict[str, str | float]]:
+    """Return the sample EPS-surprise rows (computed from sample values)."""
+    rows: list[dict[str, str | float]] = []
+    for quarter, actual, estimate in (
+        ("Q3 2025", 1.55, 1.50),
+        ("Q2 2025", 1.52, 1.49),
+    ):
+        surprise_pct = (actual - estimate) / abs(estimate) * 100
+        rows.append(
+            {
+                "metric": f"{quarter} EPS Surprise",
+                "value": f"{surprise_pct:+.1f}%",
+                "note": f"actual {actual:.2f} vs est {estimate:.2f}",
+            }
+        )
+    return rows
+
+
 @app.get("/pi/equity/analyst-forecasts")
 @widget("table", demo=_SYMBOL_DEMO)
 @relabel("metric", FORECAST_ROW_LABELS, FORECAST_ROW_PATTERNS)
@@ -1257,6 +1296,17 @@ def equity_analyst_forecasts(
         {"metric": "Target range", "value": "215..280", "note": ""},
         {"metric": "Upside vs current", "value": "7.4%", "note": ""},
     ]
+
+    if pv.demo_mode() == "only":
+        # PI_DEMO_MODE=only (#1274): the labelled demo makes no provider,
+        # fmp_cached or MySQL call. The live sections below dialled MySQL and
+        # FMP directly and could hold the request open for the whole
+        # provider timeout, so Workspace spun on this widget.
+        ratings, revenue = _ANALYST_DEMO_ROWS[:2], _ANALYST_DEMO_ROWS[2:]
+        rows.extend(dict(row) for row in ratings)
+        rows.extend(_eps_surprise_rows())
+        rows.extend(dict(row) for row in revenue)
+        return rows
 
     # Rating distribution — live via #997
     # pylint: disable=import-outside-toplevel,broad-exception-caught,redefined-outer-name,reimported
@@ -1309,18 +1359,7 @@ def equity_analyst_forecasts(
             ]
         )
 
-    for quarter, actual, estimate in (
-        ("Q3 2025", 1.55, 1.50),
-        ("Q2 2025", 1.52, 1.49),
-    ):
-        surprise_pct = (actual - estimate) / abs(estimate) * 100
-        rows.append(
-            {
-                "metric": f"{quarter} EPS Surprise",
-                "value": f"{surprise_pct:+.1f}%",
-                "note": f"actual {actual:.2f} vs est {estimate:.2f}",
-            }
-        )
+    rows.extend(_eps_surprise_rows())
 
     # Revenue surprise (5C) — live via #998 opportunistic history
     # (#1025 / #1026). Only rendered when a historical snapshot exists;
@@ -2436,9 +2475,35 @@ _SNAPSHOT_STORE_LOCK = threading.Lock()
 _SQLITE_FALLBACK_RETRY_SECONDS = 30.0
 
 
+#: Snapshot reason in ``PI_DEMO_MODE=only`` (#1274).
+_SNAPSHOT_DEMO_ONLY = (
+    "PI_DEMO_MODE=only: the operator EOD snapshot store is not read and "
+    "TechTrade has no sample snapshots"
+)
+
+
+class _NoSnapshotStore:
+    """Read-only empty store served in ``PI_DEMO_MODE=only`` (#1274).
+
+    Demo-only runs (onboarding, tests, browser acceptance) must never open the
+    operator's MySQL or ``~/.portfolio_intel/snapshot.db`` store; every
+    snapshot widget then answers its explicit ``unavailable`` state.
+    """
+
+    def get_live(self, _dataset: str, _key: str) -> None:
+        """Return no live snapshot."""
+        return None
+
+    def get_live_many(self, _dataset: str, _keys: list[str]) -> dict:
+        """Return no live snapshots."""
+        return {}
+
+
 def _get_snapshot_store() -> SnapshotStore:
     """Cache the canonical store, but retry a fallback backend periodically."""
     global _SNAPSHOT_STORE_CACHE  # noqa: PLW0603  # pylint: disable=global-statement
+    if pv.demo_mode() == "only":
+        return _NoSnapshotStore()  # type: ignore[return-value]
     now = time.monotonic()
     with _SNAPSHOT_STORE_LOCK:
         cached = _SNAPSHOT_STORE_CACHE
@@ -2639,16 +2704,17 @@ def _validate_segment(segment: str) -> str:
     return normalized
 
 
+def _no_snapshot_message(context: str | None = None) -> str:
+    """Return the no-snapshot message; demo-only mode says why (#1274)."""
+    where = f" ({context})" if context else ""
+    if pv.demo_mode() == "only":
+        return f"No EOD snapshot available{where} — {_SNAPSHOT_DEMO_ONLY}."
+    return f"No EOD snapshot available{where} — run the post-close snapshot job."
+
+
 def _loud_empty_rows(context: str) -> list[dict]:
     """Return a single-row loud-empty marker when no snapshot is available."""
-    return [
-        {
-            "note": (
-                f"No EOD snapshot available ({context}) — "
-                "run the post-close snapshot job."
-            )
-        }
-    ]
+    return [{"note": _no_snapshot_message(context)}]
 
 
 def _fresh_empty_rows(context: str) -> list[dict]:
@@ -2727,7 +2793,11 @@ def _snapshot_provenance(meta: dict, has_snapshots: bool) -> Provenance:
         return Provenance(
             DataState.UNAVAILABLE,
             _SNAPSHOT_SOURCE,
-            "no EOD snapshot available; run the post-close snapshot job",
+            (
+                _SNAPSHOT_DEMO_ONLY
+                if pv.demo_mode() == "only"
+                else "no EOD snapshot available; run the post-close snapshot job"
+            ),
         )
     badge = str(meta.get("badge") or "EOD snapshot")
     if meta.get("is_partial"):
@@ -2861,7 +2931,7 @@ def tt_scan_export(request: Request) -> str:
     empty_message = (
         "Latest EOD snapshot completed with no materialized plans."
         if snapshots
-        else "No EOD snapshot available — run the post-close snapshot job."
+        else _no_snapshot_message()
     )
     return (
         "### Export Plans\n\n"
@@ -2946,6 +3016,10 @@ _EXC_NOTE_MAP: dict[str, str] = {
 # 60s TTL per spec §3 T12.1.
 _PROVIDER_HEALTH_CACHE: dict[str, dict[str, object]] = {}
 _PROVIDER_HEALTH_TTL_S: float = 60.0
+#: Provider-health reason in ``PI_DEMO_MODE=only`` (#1274).
+_HEALTH_NOT_PROBED = (
+    "PI_DEMO_MODE=only: providers are not probed, so no reachability is shown"
+)
 
 
 def _cached_health(track: str) -> list | None:
@@ -3046,6 +3120,22 @@ async def provider_health(request: Request) -> list[dict[str, object]]:
     dormant no-credentials fallback; it is simply no longer surfaced.
     """
     _require_auth(request)
+
+    if pv.demo_mode() == "only":
+        # PI_DEMO_MODE=only (#1274): no tier is probed, so no reachability
+        # is claimed; every row says so and the table is labelled demo.
+        pv.mark(DataState.DEMO, _HEALTH_NOT_PROBED, source=pv.STUB)
+        return [
+            {
+                "tier": tier,
+                "role": _TIER_ROLE.get(tier, ""),
+                "status": f"{_STATUS_BADGE['unknown']} not probed",
+                "latency_ms": 0,
+                "note": "demo_mode_only",
+                "serving": "",
+            }
+            for tier in dict.fromkeys(TRACK_A_DEFAULT)
+        ]
 
     # Cold cache: return a fully-``unknown`` strip immediately per spec
     # §T12.1 P0-1. The next request within the TTL window still hits
@@ -3173,6 +3263,8 @@ async def data_provenance(request: Request) -> str:
     if cached:
         healthy = sum(1 for h in cached if getattr(h, "status", "") == "healthy")
         providers = f"{healthy}/{len(cached)} healthy"
+    elif pv.demo_mode() == "only":
+        providers = "not probed (demo only)"
     else:
         providers = "probing…"
 
@@ -3333,7 +3425,7 @@ def tt_position_signal_card(request: Request, symbol: str = "AAPL") -> str:
         message = (
             _fresh_empty_rows(f"signal symbol={sym}")[0]["note"]
             if snapshots
-            else "No EOD snapshot available — run the post-close snapshot job."
+            else _no_snapshot_message()
         )
         return (
             f"## {sym} — Active Signal\n\n{_snapshot_markdown_header(meta)}\n\n"
@@ -3367,7 +3459,7 @@ def tt_position_plan_card(request: Request, symbol: str = "AAPL") -> str:
         message = (
             _fresh_empty_rows(f"plan symbol={sym}")[0]["note"]
             if snapshots
-            else "No EOD snapshot available — run the post-close snapshot job."
+            else _no_snapshot_message()
         )
         return (
             f"## {sym} — Trading Plan\n\n{_snapshot_markdown_header(meta)}\n\n"
@@ -3734,6 +3826,11 @@ def tt_execute_paper_status_markdown(request: Request) -> str:
     rather than an error — same discipline as the JSON version.
     """
     _require_auth(request)
+    if pv.demo_mode() == "only":
+        # PI_DEMO_MODE=only (#1274): never open the operator's paper engine
+        # (MySQL by default), so no real cash, positions or P&L can show.
+        pv.mark_unavailable(_PAPER_DEMO_ONLY)
+        return f"## Paper Trading Engine\n\n**Unavailable:** {_PAPER_DEMO_ONLY}."
 
     # pylint: disable=import-outside-toplevel
     try:
@@ -3767,62 +3864,94 @@ def tt_execute_paper_status_markdown(request: Request) -> str:
             "and P&L here."
         )
 
-    engine = get_default_engine(
-        db_path=db_path,
-        allow_fallback=False,
-        initialize=False,
-    )
     try:
-        if not engine.is_initialized():
-            return (
-                "## Paper Trading Engine\n\n"
-                "**No batches submitted yet.**\n\n"
-                "Submit a batch via the Execute Bridge widget "
-                "(`POST /tt/execute/write-batch`) to see cash, positions, "
-                "and P&L here."
-            )
-        acct = engine.get_account()
-        positions = engine.get_positions()
-        pending = engine.get_orders(status=OrderStatus.PENDING)
-        filled = engine.get_orders(status=OrderStatus.FILLED)
-
-        # Build the markdown body.
-        lines: list[str] = [
-            "## Paper Trading Engine",
-            "",
-            f"**Account** {account_display(str(acct.account_id))}",
-            "",
-            "| Field | Value |",
-            "| --- | --- |",
-            f"| Starting cash | ${acct.starting_cash} |",
-            f"| Cash | ${acct.cash} |",
-            f"| Realized P&L | ${acct.realized_pl} |",
-            "",
-            f"**Positions** ({len(positions)})",
-            "",
-        ]
-        if positions:
-            lines.append("| Symbol | Qty | Avg cost | Realized P&L |")
-            lines.append("| --- | ---: | ---: | ---: |")
-            for p in positions:
-                lines.append(
-                    f"| {p.symbol} | {p.quantity} | ${p.avg_cost} | ${p.realized_pl} |"
-                )
-        else:
-            lines.append("*No open positions.*")
-        lines.extend(
-            [
-                "",
-                f"**Orders**: {len(pending)} PENDING, {len(filled)} FILLED",
-                "",
-                "> Read-only view. Use the Execute Bridge widget to write "
-                "new batches; record fills via the widget action or a "
-                "Fidelity Activity CSV bulk import (P5).",
-            ]
+        engine = get_default_engine(
+            db_path=db_path,
+            allow_fallback=False,
+            initialize=False,
         )
-        return "\n".join(lines)
+    except Exception as exc:  # noqa: BLE001 - any driver/connect failure
+        return _paper_engine_unreachable(exc)
+    try:
+        return _render_paper_status(engine, OrderStatus)
+    except Exception as exc:  # noqa: BLE001 - a read on a dropped connection
+        return _paper_engine_unreachable(exc)
     finally:
-        engine.close()
+        try:
+            # PaperEngine is a typed facade; close() lives on the concrete engine
+            # (same as the existing close() calls below).
+            engine.close()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - closing a broken engine  # nosec B110
+            logger.debug("paper-status: engine close failed")
+
+
+_PAPER_UNREACHABLE = (
+    "the paper engine is unreachable (check PI_PAPER_ENGINE and its database)"
+)
+#: Paper-status reason in ``PI_DEMO_MODE=only`` (#1274).
+_PAPER_DEMO_ONLY = (
+    "PI_DEMO_MODE=only: the operator paper engine is not read, and there is "
+    "no sample paper account"
+)
+
+
+def _paper_engine_unreachable(exc: BaseException) -> str:
+    """Mark the response ``unavailable`` (#1269); never echo the driver text."""
+    logger.warning("paper-status: paper engine unreachable (%s)", type(exc).__name__)
+    pv.mark_unavailable(_PAPER_UNREACHABLE)
+    return f"## Paper Trading Engine\n\n**Unavailable:** {_PAPER_UNREACHABLE}."
+
+
+def _render_paper_status(engine: Any, order_status: Any) -> str:
+    """Return the paper-status markdown for a reachable engine."""
+    if not engine.is_initialized():
+        return (
+            "## Paper Trading Engine\n\n"
+            "**No batches submitted yet.**\n\n"
+            "Submit a batch via the Execute Bridge widget "
+            "(`POST /tt/execute/write-batch`) to see cash, positions, "
+            "and P&L here."
+        )
+    acct = engine.get_account()
+    positions = engine.get_positions()
+    pending = engine.get_orders(status=order_status.PENDING)
+    filled = engine.get_orders(status=order_status.FILLED)
+
+    # Build the markdown body.
+    lines: list[str] = [
+        "## Paper Trading Engine",
+        "",
+        f"**Account** {account_display(str(acct.account_id))}",
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| Starting cash | ${acct.starting_cash} |",
+        f"| Cash | ${acct.cash} |",
+        f"| Realized P&L | ${acct.realized_pl} |",
+        "",
+        f"**Positions** ({len(positions)})",
+        "",
+    ]
+    if positions:
+        lines.append("| Symbol | Qty | Avg cost | Realized P&L |")
+        lines.append("| --- | ---: | ---: | ---: |")
+        for p in positions:
+            lines.append(
+                f"| {p.symbol} | {p.quantity} | ${p.avg_cost} | ${p.realized_pl} |"
+            )
+    else:
+        lines.append("*No open positions.*")
+    lines.extend(
+        [
+            "",
+            f"**Orders**: {len(pending)} PENDING, {len(filled)} FILLED",
+            "",
+            "> Read-only view. Use the Execute Bridge widget to write "
+            "new batches; record fills via the widget action or a "
+            "Fidelity Activity CSV bulk import (P5).",
+        ]
+    )
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -4532,6 +4661,16 @@ def tt_execute_paper_status(request: Request) -> dict:
     state, not an error.
     """
     _require_auth(request)
+    if pv.demo_mode() == "only":
+        # PI_DEMO_MODE=only (#1274): the operator paper engine is not opened.
+        return {
+            "account": None,
+            "positions": [],
+            "pending_order_count": 0,
+            "filled_order_count": 0,
+            "data_state": DataState.UNAVAILABLE.value,
+            "note": _PAPER_DEMO_ONLY,
+        }
 
     # pylint: disable=import-outside-toplevel
     try:
