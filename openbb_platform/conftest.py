@@ -3,6 +3,7 @@
 # flake8: noqa: S101
 # pylint: disable=unused-argument,unused-import
 
+import importlib.util
 import os
 from pathlib import Path
 
@@ -11,9 +12,28 @@ import pytest  # noqa: F401
 ROOT_DIR = Path(__file__).parent
 
 
+def _install_fmp_cached_db_guard():
+    """Refuse real MySQL connections in every suite (#1405).
+
+    Loads the dependency-free guard by file path, so it works with any
+    ``sys.path`` or a stale editable install. Idempotent with the per-suite
+    fixtures; only a missing pymysql skips it.
+    """
+    if importlib.util.find_spec("pymysql") is None:
+        return
+    path = ROOT_DIR / "providers" / "fmp_cached" / "openbb_fmp_cached" / "testing.py"
+    spec = importlib.util.spec_from_file_location("_fmp_cached_db_guard_root", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load the test DB guard from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.install_db_guard()
+
+
 def pytest_configure():
-    """Set environment variables for testing."""
+    """Set environment variables for testing and guard the MySQL client."""
     os.environ["OPENBB_AUTO_BUILD"] = "true"
+    _install_fmp_cached_db_guard()
 
 
 def pytest_collection_modifyitems(config, items):

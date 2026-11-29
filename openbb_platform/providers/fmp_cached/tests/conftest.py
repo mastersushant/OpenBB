@@ -1,8 +1,12 @@
 """Pytest configuration for FMP Cached provider tests."""
 
 import asyncio
+import importlib.util
+import os
 import re
 import sqlite3
+import sys
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -18,8 +22,26 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "api: Tests requiring API access")
 
 
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _skip_unopted_integration(items):
+    """Skip this suite's integration tests (not other suites') unless opted in."""
+    if os.environ.get("FMP_CACHED_TESTS_ALLOW_REAL_DB") == "1":
+        return
+    skip_integration = pytest.mark.skip(
+        reason="integration test: set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and "
+        "provide the openbb_fmp_cache_scratch database"
+    )
+    for item in items:
+        path = Path(str(getattr(item, "path", ""))).resolve()
+        if _TESTS_DIR in path.parents and item.get_closest_marker("integration"):
+            item.add_marker(skip_integration)
+
+
 def pytest_collection_modifyitems(config, items):
     """Modify test collection to add markers automatically."""
+    _skip_unopted_integration(items)
     for item in items:
         # Add unit marker to tests not marked otherwise
         if not any(
@@ -44,6 +66,35 @@ def pytest_collection_modifyitems(config, items):
         # Add API marker to API-related tests
         if "fmp" in item.nodeid or "api" in item.nodeid:
             item.add_marker(pytest.mark.api)
+
+
+def _load_db_guard():
+    """Load the guard from this checkout by path (a stale install cannot win).
+
+    Registered as ``openbb_fmp_cached.testing`` so tests patch the module that is
+    actually installed.
+    """
+    name = "openbb_fmp_cached.testing"
+    path = Path(__file__).resolve().parents[1] / "openbb_fmp_cached" / "testing.py"
+    loaded = sys.modules.get(name)
+    if loaded is not None and Path(loaded.__file__).resolve() == path:
+        return loaded
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # tests import it by this name and patch it
+    spec.loader.exec_module(module)
+    return module
+
+
+_load_db_guard()  # register at import time, before any test module imports it
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_mysql():
+    """Refuse real MySQL connections unless FMP_CACHED_TESTS_ALLOW_REAL_DB=1 (#1405)."""
+    restore = _load_db_guard().install_db_guard()
+    yield
+    restore()
 
 
 @pytest.fixture(scope="session")
@@ -163,17 +214,29 @@ def pytest_addoption(parser):
 
 @pytest.fixture(scope="session")
 def setup_test_database():
-    """Set up test database once for the entire test session."""
-    import os
+    """Create the scratch database once per session when opted in.
 
-    from openbb_fmp_cached.utils.database import init_database
+    Never forces FMP_CACHE_TEST_MODE (it hard-codes the LIVE
+    ``openbb_fmp_cache_test`` database, #1405). Only this call may open a
+    database-less connection (CREATE DATABASE IF NOT EXISTS ...scratch). The
+    scratch override itself is per test (``setup_test_tables``), so later tests
+    never see a scratch pool.
+    """
+    from openbb_fmp_cached.testing import (
+        SCRATCH_DATABASE,
+        allow_scratch_database_creation,
+        real_db_allowed,
+    )
+    from openbb_fmp_cached.utils.database import database_override, init_database
 
-    # Force test database
-    os.environ["FMP_CACHE_TEST_MODE"] = "true"
-    os.environ["MYSQL_DATABASE"] = "openbb_fmp_cache_test"
-
-    # Initialize database and tables
-    init_database()
+    with database_override(SCRATCH_DATABASE):
+        if real_db_allowed():
+            with allow_scratch_database_creation():
+                init_database(auto_create=True)
+        else:
+            # Never connect: FMP_CACHE_AUTO_CREATE_DB=true in a dev env must not
+            # make every fixture-dependent unit test fail on the guard.
+            init_database(auto_create=False)
 
     yield
 
