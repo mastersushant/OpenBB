@@ -45,8 +45,10 @@ from openbb_fmp_cached.utils.database import (
 )
 from openbb_fmp_cached.utils.durable_cache import (
     STALE_OK_SECONDS,
+    fmp_rejection,
     serve_stored_rows,
     symbols_missing_from,
+    warn_fmp_rejection,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,8 +155,13 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             return results
 
         # --- Step 2: Try FMP API ---
+        rejections: list[BaseException] = []
         fmp_results = await _try_fmp(
-            query, symbols_to_fetch, resolved_credentials, **kwargs
+            query,
+            symbols_to_fetch,
+            resolved_credentials,
+            _rejections=rejections,
+            **kwargs,
         )
         if fmp_results:
             _store_institutional(
@@ -182,6 +189,8 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             ]
 
         if not symbols_to_fetch:
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return results
 
         # --- Step 4: Try SEC EDGAR 13F ---
@@ -203,6 +212,13 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
                 "all sources returned nothing",
             )
         )
+        # --- #1416: FMP rejected the key or plan ---
+        # Any returned row (cache hit, other source, stored copy) is a result
+        # and the rejection becomes a warning; with no rows it is an error.
+        if rejections:
+            if not results:
+                raise rejections[0]
+            warn_fmp_rejection(rejections[0], symbols_missing_from(symbols, results))
         return results
 
     @staticmethod
@@ -561,7 +577,12 @@ async def _try_fmp(
     credentials: dict[str, str] | None,
     **kwargs: Any,
 ) -> list[dict]:
-    """Try fetching from the FMP institutional ownership endpoint."""
+    """Try fetching from the FMP institutional ownership endpoint.
+
+    A key or plan rejection is recorded in the optional ``_rejections`` list
+    (kwarg) so the caller can surface it if no other source answers (#1416).
+    """
+    rejections = kwargs.pop("_rejections", None)
     try:
         fetch_query = query.model_copy(update={"symbol": ",".join(symbols)})
         raw = await FMPInstitutionalOwnershipFetcher.aextract_data(
@@ -571,7 +592,13 @@ async def _try_fmp(
             logger.info("FMP institutional ownership: fetched %d records", len(raw))
             return raw
     except Exception as exc:
-        logger.warning("FMP institutional ownership failed: %s", exc)
+        rejection = fmp_rejection(exc, "institutional_ownership", symbols)
+        if rejection is not None:
+            logger.warning("FMP institutional ownership failed: %s", rejection)
+            if rejections is not None:
+                rejections.append(rejection)
+        else:
+            logger.warning("FMP institutional ownership failed: %s", exc)
     return []
 
 

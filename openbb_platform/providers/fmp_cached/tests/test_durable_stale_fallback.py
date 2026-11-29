@@ -448,10 +448,11 @@ def test_institutional_uncovered_symbol_is_named(inst_env, caplog):
 
 
 def test_etf_holdings_plan_error_serves_stored_copy(etf_env, monkeypatch, caplog):
-    """Owner scope: ETF holdings keep serving stored rows on a 402 (one WARNING).
+    """#1416: a 402 still serves the stored rows (one log WARNING) and warns.
 
-    Surfacing key or plan errors here is a follow-up issue.
+    The rejection reaches the caller as a non-fatal ``OpenBBWarning``.
     """
+    from openbb_core.app.model.abstract.warning import OpenBBWarning
     from openbb_core.provider.utils.errors import UnauthorizedError
 
     async def rejected(query, credentials, **kwargs):
@@ -462,11 +463,13 @@ def test_etf_holdings_plan_error_serves_stored_copy(etf_env, monkeypatch, caplog
         etf_holdings.FMPEtfHoldingsFetcher, "aextract_data", staticmethod(rejected)
     )
     query = FMPEtfHoldingsQueryParams(symbol="SPY")
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING), pytest.warns(OpenBBWarning) as rec:
         rows = _run(etf_holdings.FMPCachedEtfHoldingsFetcher.aextract_data(query, None))
     assert sorted(r["symbol"] for r in rows) == ["AAPL", "MSFT"]
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and STALE_MSG in warnings[0].getMessage()
+    log_warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(log_warnings) == 1 and STALE_MSG in log_warnings[0].getMessage()
+    msg = str(rec[0].message)
+    assert "402" in msg and "SPY" not in msg and "Payment Required" not in msg
 
 
 def test_etf_holdings_outage_still_serves_stored_copy(etf_env, monkeypatch):
@@ -485,7 +488,8 @@ def test_etf_holdings_outage_still_serves_stored_copy(etf_env, monkeypatch):
 
 
 def test_institutional_plan_error_serves_stored_copy(inst_env, monkeypatch):
-    """Owner scope: institutional ownership keeps serving stored rows on a 403."""
+    """#1416: a 403 still serves the stored rows and emits a rejection warning."""
+    from openbb_core.app.model.abstract.warning import OpenBBWarning
     from openbb_core.provider.utils.errors import UnauthorizedError
 
     async def rejected(query, credentials, **kwargs):
@@ -498,12 +502,15 @@ def test_institutional_plan_error_serves_stored_copy(inst_env, monkeypatch):
         staticmethod(rejected),
     )
     query = FMPInstitutionalOwnershipQueryParams(symbol="AAPL", year=2025, quarter=2)
-    rows = _run(
-        institutional_ownership.FMPCachedInstitutionalOwnershipFetcher.aextract_data(
-            query, {"fmp_api_key": "fake"}
+    with pytest.warns(OpenBBWarning) as rec:
+        rows = _run(
+            institutional_ownership.FMPCachedInstitutionalOwnershipFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
         )
-    )
     assert [r["investors"] for r in rows] == [9]
+    msg = str(rec[0].message)
+    assert "403" in msg and "AAPL" not in msg and "Forbidden" not in msg
 
 
 def test_etf_all_tiers_failed_with_nothing_stored_warns_once(etf_env, caplog):

@@ -1,3 +1,4 @@
 * linguist-vendored
 *.py linguist-vendored=false
 text eol=lf
+openbb_platform/extensions/fmp_cached_mcp/openbb_fmp_cached_mcp/assets/*.json text eol=lf

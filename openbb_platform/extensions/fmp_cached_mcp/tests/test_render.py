@@ -283,3 +283,9 @@ def test_lone_surrogates_from_fmp_render_and_encode():
     assert out == '{"title":"Rally \\ud83d"}'
     out.encode("utf-8")
     assert js_dumps("\U0001f600") == '"\U0001f600"', "valid pairs stay as characters"
+
+
+def test_js_number_integer_beyond_double_range_is_null():
+    # JSON.parse reads 1e400-sized integers as Infinity -> stringify "null".
+    assert js_number(10**400) == "null"
+    assert js_number(-(10**400)) == "null"

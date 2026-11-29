@@ -6176,14 +6176,36 @@ def _resolve_rule_table(rule: CacheExpiryRule) -> str:
 
 def describe_db_error(exc: BaseException) -> str:
     """Return ``"<ExceptionType> <code>"`` without the driver's message text."""
-    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
-    return type(exc).__name__ + (f" {code}" if code is not None else "")
+    from openbb_fmp_cached.utils.database import (  # pylint: disable=import-outside-toplevel
+        describe_db_error as _describe,
+    )
+
+    return _describe(exc)
 
 
 def _is_missing_table(exc: BaseException) -> bool:
     """Return True for "table does not exist" (MySQL 1146, SQLite "no such table")."""
     code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
     return code == 1146 or "no such table" in str(exc).lower()
+
+
+def _optional_table_absent(table: str) -> bool:
+    """Return True when ``information_schema`` says ``table`` does not exist.
+
+    Asking first keeps the driver from logging a connection ERROR for the
+    optional table on hosts that never ran the MCP server (#1313). Any failure
+    of the probe itself (no ``information_schema``, e.g. SQLite) falls through
+    to the per-table handling in :func:`prune_expired_cache`.
+    """
+    try:
+        rows = execute_query(
+            "SELECT 1 AS present FROM information_schema.tables "
+            "WHERE table_schema = DATABASE() AND table_name = %s",
+            (table,),
+        )
+    except Exception:  # noqa: BLE001 - the probe is best effort
+        return False
+    return not rows
 
 
 def _database_now(utc: bool = False) -> datetime:
@@ -6311,16 +6333,21 @@ def prune_expired_cache(
     }
     if not resolved:
         return report
-    # The database clock is read up front: if it cannot be read, nothing can be
-    # pruned and the caller sees the connection error (CLI exit 2). The UTC
-    # clock (#1309) is read per rule, so its failure is reported per table.
+    # Every clock the selected rules need (session and UTC, #1309) is read up
+    # front: if one cannot be read, nothing can be pruned and the caller sees
+    # the connection error (CLI exit 2) rather than a per-table error (#1313).
     clocks: dict[bool, datetime] = {}
-    if any(not rule.utc_clock for rule, _ in resolved):
-        clocks[False] = _database_now()
+    for utc in sorted({rule.utc_clock for rule, _ in resolved}):
+        clocks[utc] = _database_now(utc=utc)
     for rule, table in resolved:
+        if rule.optional and _optional_table_absent(table):
+            report["tables"][rule.label] = {
+                "ttl_seconds": rule.ttl_seconds,
+                "rows": 0,
+                "missing": True,
+            }
+            continue
         try:
-            if rule.utc_clock not in clocks:
-                clocks[rule.utc_clock] = _database_now(utc=rule.utc_clock)
             cutoff = clocks[rule.utc_clock] - timedelta(seconds=rule.ttl_seconds)
             entry = _prune_rule(rule, table, cutoff, dry_run, batch_size)
         except Exception as exc:  # noqa: BLE001 - one table must not stop the rest

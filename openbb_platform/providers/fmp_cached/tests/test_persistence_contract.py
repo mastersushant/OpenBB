@@ -49,8 +49,6 @@ _BACKLOG = {
     "CalendarSplits",
     "CashFlowStatementGrowth",
     "CompanyFilings",
-    "CryptoHistorical",
-    "CurrencyHistorical",
     "CurrencyPairs",
     "DiscoveryFilings",
     "EquityQuoteBatchShort",
@@ -64,7 +62,6 @@ _BACKLOG = {
     "HistoricalEmployees",
     "HistoricalEps",
     "IncomeStatementGrowth",
-    "IndexHistorical",
     "KeyExecutives",
     "NportDisclosure",
     "PricePerformance",
@@ -91,9 +88,9 @@ def test_every_registration_has_explicit_persistence_evidence():
     )
     fallbacks = _fallbacks()
     assert len(registered) == 193
-    assert len(fallbacks) == 58
+    assert len(fallbacks) == 55
     assert set(descriptor["non_persistent_fallbacks"]) == fallbacks
-    assert len(registered - fallbacks) == 135
+    assert len(registered - fallbacks) == 138
 
 
 def test_conversion_priorities_cover_every_fallback_without_claiming_cache():

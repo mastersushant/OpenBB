@@ -1,10 +1,16 @@
-"""Cached crypto_historical model for FMP."""
+"""Cached crypto_historical model for FMP, with the EOD ``light`` variant (#1305)."""
 
-from openbb_fmp.models.crypto_historical import FMPCryptoHistoricalFetcher
-from openbb_fmp_cached.models.base_cached import create_cached_fetcher_class
-
-# Create cached version of FMP crypto_historical fetcher
-FMPCachedCryptoHistoricalFetcher = create_cached_fetcher_class(
+from openbb_fmp.models.crypto_historical import (
+    FMPCryptoHistoricalData,
     FMPCryptoHistoricalFetcher,
-    "crypto_historical"
+    FMPCryptoHistoricalQueryParams,
+)
+
+from openbb_fmp_cached.models.light_variant import create_light_capable_fetcher
+
+FMPCachedCryptoHistoricalFetcher = create_light_capable_fetcher(
+    FMPCryptoHistoricalFetcher,
+    FMPCryptoHistoricalQueryParams,
+    FMPCryptoHistoricalData,
+    "CryptoHistorical",
 )

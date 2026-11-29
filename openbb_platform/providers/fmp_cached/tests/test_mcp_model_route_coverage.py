@@ -212,7 +212,7 @@ async def test_every_provider_owned_command_is_callable_with_synthetic_data(row)
     assert result.results == [{"model": row["model"]}]
 
 
-def test_58_fallback_descriptors_are_explicitly_non_persistent():
+def test_fallback_descriptors_are_explicitly_non_persistent():
     """Credential-only wrappers are never reported as durable cache stores."""
     document = json.loads(
         (_ASSETS / "persistence_descriptors.json").read_text(encoding="utf-8")
@@ -223,7 +223,7 @@ def test_58_fallback_descriptors_are_explicitly_non_persistent():
         if fetcher.__module__ == "openbb_fmp_cached.models.base_cached"
         and fetcher.__name__.startswith("Fallback")
     }
-    assert len(runtime) == 58
+    assert len(runtime) == 55
     assert runtime == set(document["non_persistent_fallbacks"])
     assert document["descriptor"]["persistent"] is False
     assert document["descriptor"]["strategy"] == "credential_translation_only"

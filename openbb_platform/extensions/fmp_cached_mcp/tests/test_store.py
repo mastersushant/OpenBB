@@ -1024,6 +1024,19 @@ def test_feed_rows_sharing_a_link_are_all_kept(env):
     ), "stored rows keep FMP key order"
 
 
+def test_feed_upsert_keeps_the_first_seen_time(env):
+    """#1313: re-listing an item must not re-stamp fetched_at (id = whole row)."""
+    _, _, store, clock = env
+    rows = [{"link": "https://x/1", "title": "a"}]
+    store.put_feed_items("/senate-latest", rows)
+    first = store.dump("fmp_mcp_feed_item")[0]["fetched_at"]
+    clock.advance(seconds=600)
+    store.put_feed_items("/senate-latest", rows + [{"link": "https://x/2"}])
+    kept = {k["item_id"]: k["fetched_at"] for k in store.dump("fmp_mcp_feed_item")}
+    assert len(kept) == 2
+    assert first in kept.values() and len(set(kept.values())) == 2
+
+
 def test_past_date_feed_calls_still_keep_their_items(env):
     pol = resolve_policy(
         "secFilings",

@@ -335,7 +335,8 @@ def test_mcp_store_tables_are_not_entity_tables():
     )
 
 
-def test_a_failed_clock_read_is_reported_not_raised(seam, monkeypatch):
+def test_a_failed_clock_read_raises_before_any_delete(seam, monkeypatch):
+    """#1313: a clock that cannot be read is a connection problem, not a table error."""
     real = seam
 
     def no_utc(query, params=()):
@@ -344,9 +345,9 @@ def test_a_failed_clock_read_is_reported_not_raised(seam, monkeypatch):
         return real(query, params)
 
     monkeypatch.setattr(cache_schema, "execute_query", no_utc)
-    report = cache_schema.cleanup_expired_cache()
-    assert "fmp_mcp_ephemeral" in report["errors"]
-    assert seam.count("equity_quote", "symbol = 'STALE'") == 0, "other tables pruned"
+    with pytest.raises(RuntimeError):
+        cache_schema.cleanup_expired_cache()
+    assert seam.count("equity_quote", "symbol = 'STALE'") == 1, "nothing pruned"
 
 
 def test_cutoff_uses_the_database_clock(seam, monkeypatch):
@@ -691,6 +692,18 @@ def test_utc_stamped_rule_uses_the_utc_clock(seam, monkeypatch):
     assert seam.count("fmp_mcp_ephemeral", "cache_key = 'k-expired'") == 0
 
 
+def test_utc_clock_failure_surfaces_as_connection_error(monkeypatch):
+    """#1313: with the DB down, a UTC-only prune must raise (CLI exit 2), not
+    be reported as a per-table error (exit 1)."""
+
+    def down(query, params=()):
+        raise ConnectionError("db down")
+
+    monkeypatch.setattr(cache_schema, "execute_query", down)
+    with pytest.raises(ConnectionError):
+        cache_schema.prune_expired_cache(tables=["fmp_mcp_ephemeral"])
+
+
 def test_only_the_mcp_ephemeral_rule_is_utc_stamped():
     utc = {r.table for r in cache_schema.CACHE_EXPIRY_RULES if r.utc_clock}
     assert utc == {"fmp_mcp_ephemeral"}
@@ -702,6 +715,30 @@ def test_prune_skips_the_mcp_table_on_databases_without_it(seam):
     report = cache_schema.cleanup_expired_cache()
     assert report["errors"] == {}
     assert report["tables"]["fmp_mcp_ephemeral"]["rows"] == 0
+
+
+def test_missing_optional_table_is_probed_without_touching_it(seam, monkeypatch):
+    """#1313: information_schema says it is absent, so no statement hits the
+    table (a failing statement would log a connection ERROR on every prune)."""
+    real = seam
+    touched = []
+
+    def probe(query, params=()):
+        if "information_schema.tables" in query.lower():
+            return []
+        if "fmp_mcp_ephemeral" in query:
+            touched.append(query)
+        return real(query, params)
+
+    monkeypatch.setattr(cache_schema, "execute_query", probe)
+    report = cache_schema.prune_expired_cache(tables=["fmp_mcp_ephemeral"])
+    assert report["errors"] == {}
+    assert report["tables"]["fmp_mcp_ephemeral"] == {
+        "ttl_seconds": 0,
+        "rows": 0,
+        "missing": True,
+    }
+    assert touched == []
 
 
 def test_create_all_flattened_tables_does_not_create_mcp_tables(monkeypatch):

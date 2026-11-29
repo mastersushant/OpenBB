@@ -60,11 +60,12 @@ def main() -> int:
         emap[tool["name"]] = eps
 
     ASSETS.mkdir(parents=True, exist_ok=True)
-    (ASSETS / "tools.json").write_text(
-        json.dumps(inv["tools"], indent=1, ensure_ascii=False) + "\n", "utf-8"
+    # Bytes, not write_text: text mode writes CRLF on Windows and the assets are LF.
+    (ASSETS / "tools.json").write_bytes(
+        (json.dumps(inv["tools"], indent=1, ensure_ascii=False) + "\n").encode("utf-8")
     )
-    (ASSETS / "endpoint_map.json").write_text(
-        json.dumps(emap, indent=1, ensure_ascii=False) + "\n", "utf-8"
+    (ASSETS / "endpoint_map.json").write_bytes(
+        (json.dumps(emap, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
     )
     print(f"tools={len(inv['tools'])} endpoints={sum(len(v) for v in emap.values())}")
     return 0

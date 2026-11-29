@@ -133,3 +133,29 @@ class TestDatabaseConfig:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_connection_error_log_omits_driver_message(caplog):
+    """#1313: the driver message can carry the DB user and host."""
+    import logging
+
+    import pymysql
+    from openbb_fmp_cached.utils.database import ConnectionPool
+
+    class _Conn:
+        def close(self):
+            pass
+
+    pool = ConnectionPool.__new__(ConnectionPool)
+    pool.database = None
+    pool.config = type("C", (), {"connection_params": {}})()
+    with patch("pymysql.connect", return_value=_Conn()):
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(pymysql.err.OperationalError):
+                with pool.get_connection():
+                    raise pymysql.err.OperationalError(
+                        1045, "Access denied for 'secret-user'@'secret-host'"
+                    )
+    text = caplog.text
+    assert "secret-user" not in text and "secret-host" not in text
+    assert "OperationalError 1045" in text
