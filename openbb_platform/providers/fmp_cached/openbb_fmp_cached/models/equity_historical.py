@@ -1084,7 +1084,10 @@ def _get_basic_market_holidays(start_year: int, end_year: int) -> set[date]:
 
     for year in range(start_year, end_year + 1):
         # New Year's Day
-        holidays.add(_observed(date(year, 1, 1)))
+        # NYSE Rule 7.2: a Saturday Jan 1 is NOT observed on the prior Friday
+        # (Dec 31 stays open); only a Sunday Jan 1 moves (to Monday).
+        if date(year, 1, 1).weekday() != 5:
+            holidays.add(_observed(date(year, 1, 1)))
         # Martin Luther King Jr. Day — 3rd Monday in January
         holidays.add(_nth_weekday(year, 1, 0, 3))  # Monday=0
         # Presidents' Day — 3rd Monday in February
