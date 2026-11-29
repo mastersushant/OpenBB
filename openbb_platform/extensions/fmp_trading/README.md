@@ -82,6 +82,7 @@ Full per-subcommand reference: [`docs/cli_reference.md`](docs/cli_reference.md).
 |---|---|---|
 | `FMP_TRADING_REPORTS_ROOT` | Jail root for `report()` output. `output_dir` outside this path is rejected. | `Analysis/exports/` (relative to cwd) |
 | `ANTHROPIC_API_KEY` | Required for `[agent]` extra's `ClaudeAgentBackend`. | — |
+| `OPENBB_FMP_TRADING_AGENT_MODEL` | Claude model ID for `ClaudeAgentBackend` (default `claude-opus-5-5`). Any failure falls back to the deterministic path. | `claude-opus-5-5` |
 
 ## Config Examples
 
