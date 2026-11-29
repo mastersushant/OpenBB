@@ -180,8 +180,36 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     if result.diverged_at_tick is not None:
         print(f"  Diverged at tick : {result.diverged_at_tick}")
         return 6
-    print(f"  Diverged at tick : (no divergence)")
+    print("  Diverged at tick : (no divergence)")
     return 0
+
+
+def _cmd_alert(args: argparse.Namespace) -> int:
+    """openbb-daytrade alert {create,list,delete} over the session AlertManager."""
+    from openbb_fmp_trading.core.alert_manager import get_manager
+    from openbb_fmp_trading.routers.alert_router import build_spec
+
+    manager = get_manager()
+    if args.alert_cmd == "create":
+        try:
+            spec = build_spec(
+                args.kind, args.symbol, args.crosses, args.price,
+                args.threshold_pct, args.window, args.ratio_vs_avg, args.avg_window,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(manager.create(spec).id)
+        return 0
+    if args.alert_cmd == "list":
+        for a in manager.list(active_only=not args.all):
+            print(f"{a.id}  {a.spec.kind}  {a.spec.symbol}  fired={a.fired_count}")
+        return 0
+    if manager.delete(args.id):
+        print(f"deleted {args.id}")
+        return 0
+    print(f"ERROR: unknown alert id {args.id}", file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -255,6 +283,24 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     replay_p.set_defaults(func=_cmd_replay)
+
+    alert_p = sub.add_parser("alert", help="Manage intraday alerts (P4.3)")
+    alert_sub = alert_p.add_subparsers(dest="alert_cmd", required=True)
+    ac = alert_sub.add_parser("create", help="Create an alert")
+    ac.add_argument("--kind", required=True,
+                    choices=["price_threshold", "percent_change", "volume_spike"])
+    ac.add_argument("--symbol", required=True)
+    ac.add_argument("--crosses", choices=["up", "down"])
+    ac.add_argument("--price")
+    ac.add_argument("--threshold-pct", type=float)
+    ac.add_argument("--window", choices=["session", "1h", "5m"])
+    ac.add_argument("--ratio-vs-avg", type=float)
+    ac.add_argument("--avg-window", type=int, default=20)
+    al = alert_sub.add_parser("list", help="List alerts")
+    al.add_argument("--all", action="store_true", help="Include inactive alerts")
+    ad = alert_sub.add_parser("delete", help="Delete an alert")
+    ad.add_argument("--id", required=True)
+    alert_p.set_defaults(func=_cmd_alert)
 
     args = parser.parse_args(argv)
     return args.func(args)
