@@ -215,6 +215,13 @@ class FMPCachedEquityHistoricalData(EquityHistoricalData):
         """Normalize percent."""
         return v / 100 if v else None
 
+    @model_validator(mode="after")
+    def _ohlc_unless_light(self, info):
+        """open/high/low stay required unless the row comes from a light request."""
+        from openbb_fmp_cached.models.light_variant import require_ohlc_unless_light
+
+        return require_ohlc_unless_light(self, info)
+
 
 class FMPCachedEquityHistoricalFetcher(
     Fetcher[
@@ -478,8 +485,9 @@ class FMPCachedEquityHistoricalFetcher(
         """Transform the raw data to FMPCachedEquityHistoricalData objects."""
         if not data:
             raise EmptyDataError("No data returned from FMP for the given query.")
+        context = {"eod_light": query.adjustment == "light"}
         return [
-            FMPCachedEquityHistoricalData.model_validate(d)
+            FMPCachedEquityHistoricalData.model_validate(d, context=context)
             for d in sorted(
                 data,
                 key=lambda x: (

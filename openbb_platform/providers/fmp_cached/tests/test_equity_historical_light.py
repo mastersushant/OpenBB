@@ -55,7 +55,8 @@ def test_light_requires_daily_interval():
 
 def test_data_model_accepts_light_row_without_ohlc():
     row = FMPCachedEquityHistoricalData.model_validate(
-        {"symbol": "AAPL", "date": "2024-01-02", "close": 100.25, "volume": 1000}
+        {"symbol": "AAPL", "date": "2024-01-02", "close": 100.25, "volume": 1000},
+        context={"eod_light": True},
     )
     assert row.close == 100.25
     assert row.open is None and row.high is None and row.low is None
