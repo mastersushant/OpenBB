@@ -133,15 +133,14 @@ from openbb_fmp_cached.models.balance_sheet import FMPCachedBalanceSheetFetcher
 # Import cached wrapper utility
 from openbb_fmp_cached.models.base_cached import create_cached_fetcher_class
 from openbb_fmp_cached.models.cash_flow import FMPCachedCashFlowStatementFetcher
-from openbb_fmp_cached.models.economic_indicators import (
-    FMPCachedEconomicIndicatorsFetcher,
-)
 from openbb_fmp_cached.models.crypto_historical import FMPCachedCryptoHistoricalFetcher
 from openbb_fmp_cached.models.currency_historical import (
     FMPCachedCurrencyHistoricalFetcher,
 )
+from openbb_fmp_cached.models.economic_indicators import (
+    FMPCachedEconomicIndicatorsFetcher,
+)
 from openbb_fmp_cached.models.equity_historical import FMPCachedEquityHistoricalFetcher
-from openbb_fmp_cached.models.index_historical import FMPCachedIndexHistoricalFetcher
 from openbb_fmp_cached.models.equity_intraday_historical import (
     FMPCachedEquityIntradayHistoricalFetcher,
 )
@@ -164,6 +163,7 @@ from openbb_fmp_cached.models.income_statement import FMPCachedIncomeStatementFe
 from openbb_fmp_cached.models.index_constituents import (
     FMPCachedIndexConstituentsFetcher,
 )
+from openbb_fmp_cached.models.index_historical import FMPCachedIndexHistoricalFetcher
 from openbb_fmp_cached.models.institutional_ownership import (
     FMPCachedInstitutionalOwnershipFetcher,
 )

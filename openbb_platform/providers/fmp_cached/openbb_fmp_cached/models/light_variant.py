@@ -10,7 +10,7 @@ alike; commodity symbols (e.g. ``GCUSD``) have no dedicated route in
 fmp_cached and go through the equity route with ``adjustment="light"``.
 """
 
-# pylint: disable=import-outside-toplevel
+# pylint: disable=import-outside-toplevel,cyclic-import
 
 import logging
 from typing import Any, Literal
@@ -58,11 +58,14 @@ def create_light_capable_fetcher(  # noqa: C901
         @model_validator(mode="before")
         @classmethod
         def _light_is_daily(cls, values):
-            if isinstance(values, dict) and values.get("adjustment") == "light":
-                if values.get("interval", "1d") != "1d":
-                    raise ValueError(
-                        "adjustment='light' is only available for the daily ('1d') interval."
-                    )
+            if (
+                isinstance(values, dict)
+                and values.get("adjustment") == "light"
+                and values.get("interval", "1d") != "1d"
+            ):
+                raise ValueError(
+                    "adjustment='light' is only available for the daily ('1d') interval."
+                )
             return values
 
     class LightData(upstream_data):  # type: ignore[valid-type,misc]

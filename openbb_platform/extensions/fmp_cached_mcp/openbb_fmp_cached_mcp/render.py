@@ -56,7 +56,9 @@ class Rendered:
     is_error: bool
 
 
-def js_number(value: float | int) -> str:  # pylint: disable=too-many-return-statements
+def js_number(  # noqa: PLR0911  # pylint: disable=too-many-return-statements
+    value: float | int,
+) -> str:
     """Format a number like JavaScript's ``Number.prototype.toString``."""
     if isinstance(value, bool):
         return "true" if value else "false"

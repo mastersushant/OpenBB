@@ -5,6 +5,7 @@ from openbb_fmp.models.crypto_historical import (
     FMPCryptoHistoricalFetcher,
     FMPCryptoHistoricalQueryParams,
 )
+
 from openbb_fmp_cached.models.light_variant import create_light_capable_fetcher
 
 FMPCachedCryptoHistoricalFetcher = create_light_capable_fetcher(

@@ -5,6 +5,7 @@ from openbb_fmp.models.index_historical import (
     FMPIndexHistoricalFetcher,
     FMPIndexHistoricalQueryParams,
 )
+
 from openbb_fmp_cached.models.light_variant import create_light_capable_fetcher
 
 FMPCachedIndexHistoricalFetcher = create_light_capable_fetcher(

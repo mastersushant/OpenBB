@@ -5,6 +5,7 @@ from openbb_fmp.models.currency_historical import (
     FMPCurrencyHistoricalFetcher,
     FMPCurrencyHistoricalQueryParams,
 )
+
 from openbb_fmp_cached.models.light_variant import create_light_capable_fetcher
 
 FMPCachedCurrencyHistoricalFetcher = create_light_capable_fetcher(
