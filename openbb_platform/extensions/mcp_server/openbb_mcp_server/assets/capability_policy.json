@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "4a996c1d7ff222cfc1c120df6faa00d47307a9581800f7f3bc1f580e35870668"
+    "sha256": "1bcc96c7ce9d64ccfe0a386c5ef6ae905092563e869fe688c34abc0c36f2141c"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -105,12 +105,29 @@
       "scopes": ["portfolio-venv-core-in-process", "live-intelligence-custom"],
       "paths": [
         "/api/v1/backtest/bundle/ingest",
+        "/api/v1/fmp_trading/alert/create",
+        "/api/v1/fmp_trading/alert/delete",
+        "/api/v1/fmp_trading/alert/evaluate",
         "/api/v1/techtrade/export",
         "/api/v1/techtrade/tune"
       ],
       "disposition": "direct",
       "access_class": "filesystem_write",
       "admitted_profiles": ["portfolio-ops"]
+    },
+    {
+      "id": "fmp-trading-reads",
+      "priority": 95,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "paths": [
+        "/api/v1/fmp_trading/alert/history",
+        "/api/v1/fmp_trading/alert/list_alerts",
+        "/api/v1/fmp_trading/market_snapshot"
+      ],
+      "disposition": "direct",
+      "access_class": "provider_read",
+      "admitted_profiles": ["portfolio-read", "portfolio-ops"],
+      "reason": "Read-only intraday alert listing, alert history and market snapshot; alert create, delete and evaluate mutate state and stay portfolio-ops only."
     },
     {
       "id": "operator-cache-jobs",
@@ -720,6 +737,7 @@
       "operator-filesystem-writes": "jobs-and-cache-operations",
       "operator-job-control": "jobs-and-cache-operations",
       "operator-cache-jobs": "jobs-and-cache-operations",
+      "fmp-trading-reads": "daytrade-specialist",
       "public-manifests": "intelligence-widgets",
       "coverage-metadata": "fmp-routing-waves",
       "public-health-and-about": "intelligence-widgets",
