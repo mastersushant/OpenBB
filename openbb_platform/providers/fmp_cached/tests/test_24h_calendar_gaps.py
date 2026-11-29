@@ -1002,14 +1002,14 @@ def _quiet_token_run(clocks):
 
 
 def test_quiet_sparse_token_converges_until_the_next_interval_boundary():
-    ei._NO_NEW_BARS.clear()
+    ei._CONFIRMED_HOLES.clear()
     same_slot = [D(2025, 1, 6, 20, 1), D(2025, 1, 6, 20, 2), D(2025, 1, 6, 20, 4)]
     # one refetch that adds no new bars, then HITs inside the same 5min slot
     assert _quiet_token_run(same_slot) == 1
-    ei._NO_NEW_BARS.clear()
+    ei._CONFIRMED_HOLES.clear()
     next_slot = same_slot + [D(2025, 1, 6, 20, 6)]
     assert _quiet_token_run(next_slot) == 2  # new slot: tries again
-    ei._NO_NEW_BARS.clear()
+    ei._CONFIRMED_HOLES.clear()
 
 
 def test_edge_shortfall_on_thin_forex_days_is_not_a_gap():
@@ -1071,7 +1071,7 @@ def test_failed_symbol_file_load_backs_off_then_retries_and_warns_once(
 
 def test_no_new_bars_memo_ignores_bars_after_the_requested_end():
     """FMP returns whole days: bars after the window end must not count."""
-    ei._NO_NEW_BARS.clear()
+    ei._CONFIRMED_HOLES.clear()
     start, end = D(2025, 1, 6, 11, 0), D(2025, 1, 6, 12, 0)
     cached = _synthetic("ADAUSD", start, D(2025, 1, 6, 11, 20))
     last = D(2025, 1, 6, 11, 20)
@@ -1092,21 +1092,23 @@ def test_no_new_bars_memo_ignores_bars_after_the_requested_end():
         patch.object(ei, "_safe_upsert_intraday_rows", return_value=False),
         patch.object(ei, "_invalidate_same_session_tail"),
     ):
+        # the last poll is the next day, still inside end + 1 day
         for moment in (
             D(2025, 1, 6, 12, 7),
             D(2025, 1, 6, 12, 8),
             D(2025, 1, 6, 12, 9),
+            D(2025, 1, 7, 11, 0),
         ):
             clock[0] = moment
             asyncio.run(
                 ei.FMPCachedEquityIntradayHistoricalFetcher.aextract_data(q, None)
             )
     assert fetch.call_count == 1
-    ei._NO_NEW_BARS.clear()
+    ei._CONFIRMED_HOLES.clear()
 
 
 def test_historical_sparse_window_uses_the_wide_end_tolerance_without_memo():
-    ei._NO_NEW_BARS.clear()  # stable across processes: no in-memory memo
+    ei._CONFIRMED_HOLES.clear()  # stable across processes: no in-memory memo
     start, end = D(2024, 12, 6, 0, 0), D(2024, 12, 6, 23, 55)
     rows = _synthetic("ADAUSD", start, D(2024, 12, 6, 23, 0))
     month_later = D(2025, 1, 6, 12, 0)
@@ -1130,3 +1132,175 @@ def test_holidays_are_only_looked_up_for_equities():
         assert spy.call_count == 0
         eh._detect_missing_ranges(*args)
         assert 0 < spy.call_count <= 2  # once in the detector, once in the count
+
+
+# --------------------------------------------------------------------------
+# review round 6
+# --------------------------------------------------------------------------
+
+
+def _poll(symbol, start, end, cached, fresh, moments, interval="5min"):
+    """Poll aextract_data at each moment against a fixed cache; count fetches."""
+    ei._CONFIRMED_HOLES.clear()
+    fetch = AsyncMock(return_value=fresh)
+    q = _query(symbol, interval, start, end)
+    clock = [moments[0]]
+    with (
+        patch(EXEC, return_value=cached),
+        patch.object(ei, "init_database"),
+        patch.object(ei, "_ny_now", side_effect=lambda: clock[0]),
+        patch.object(getattr(ei, FETCH), "aextract_data", fetch),
+        patch.object(ei, "_safe_upsert_intraday_rows", return_value=False),
+        patch.object(ei, "_invalidate_same_session_tail"),
+    ):
+        for moment in moments:
+            clock[0] = moment
+            asyncio.run(
+                ei.FMPCachedEquityIntradayHistoricalFetcher.aextract_data(q, None)
+            )
+    ei._CONFIRMED_HOLES.clear()
+    return fetch.call_count
+
+
+def _as_fresh(symbol, rows):
+    return [
+        {
+            "symbol": symbol,
+            "date": r["ts"].strftime("%Y-%m-%d %H:%M:%S"),
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1,
+        }
+        for r in rows
+    ]
+
+
+def test_vendor_hole_in_old_btc_history_converges_after_one_refetch():
+    start, end = D(2025, 1, 1, 0, 0), D(2025, 1, 2, 23, 55)
+    rows = _synthetic(
+        "BTCUSD",
+        start,
+        end,
+        skip=lambda t: D(2025, 1, 1, 12, 0) <= t < D(2025, 1, 1, 12, 30),
+    )
+    assert (
+        _analyze("BTCUSD", "5min", start, end, rows, now=D(2025, 1, 20, 12, 0))[1]
+        is True
+    )
+    moments = [D(2025, 1, 20, 12, 0), D(2025, 1, 20, 12, 7), D(2025, 1, 21, 9, 0)]
+    assert _poll("BTCUSD", start, end, rows, _as_fresh("BTCUSD", rows), moments) == 1
+
+
+def test_window_starting_before_vendor_history_converges_after_one_refetch():
+    start, end = D(2025, 1, 1, 0, 0), D(2025, 1, 2, 23, 55)
+    rows = _synthetic("BTCUSD", D(2025, 1, 1, 6, 0), end)
+    assert (
+        _analyze("BTCUSD", "5min", start, end, rows, now=D(2025, 1, 20, 12, 0))[1]
+        is True
+    )
+    moments = [D(2025, 1, 20, 12, 0), D(2025, 1, 20, 12, 7), D(2025, 1, 21, 9, 0)]
+    assert _poll("BTCUSD", start, end, rows, _as_fresh("BTCUSD", rows), moments) == 1
+
+
+def test_a_hole_the_refetch_does_fill_is_not_confirmed():
+    start, end = D(2025, 1, 1, 0, 0), D(2025, 1, 2, 23, 55)
+    full = _synthetic("BTCUSD", start, end)
+    holed = _synthetic(
+        "BTCUSD",
+        start,
+        end,
+        skip=lambda t: D(2025, 1, 1, 12, 0) <= t < D(2025, 1, 1, 12, 30),
+    )
+    moments = [D(2025, 1, 20, 12, 0), D(2025, 1, 20, 12, 7)]
+    # cache still shows the hole (writes not persisted) but FMP now has the bars
+    assert _poll("BTCUSD", start, end, holed, _as_fresh("BTCUSD", full), moments) == 2
+
+
+def test_closed_forex_market_confirms_a_quiet_pair_until_the_reopen():
+    start, end = D(2025, 1, 3, 0, 0), D(2025, 1, 5, 23, 55)
+    rows = _synthetic("USDTRY", start, D(2025, 1, 3, 10, 0))
+    last = D(2025, 1, 3, 10, 0)
+    fresh = _fresh("USDTRY", last, last, timedelta(minutes=5))
+    saturday = [D(2025, 1, 4, 12, 0), D(2025, 1, 4, 20, 0), D(2025, 1, 5, 9, 0)]
+    assert _poll("USDTRY", start, end, rows, fresh, saturday) == 1
+    reopened = saturday + [D(2025, 1, 5, 17, 5)]
+    assert _poll("USDTRY", start, end, rows, fresh, reopened) == 2
+
+
+def _store_batch(rows, today):
+    captured = []
+    q = eh.FMPCachedEquityHistoricalQueryParams(
+        symbol="BTCUSD",
+        start_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 4),
+        interval="1d",
+    )
+    with (
+        patch.object(eh, "_today_new_york", return_value=today),
+        patch.object(
+            eh,
+            "execute_many",
+            side_effect=lambda sql, batch: captured.extend(batch) or len(batch),
+        ),
+    ):
+        eh._store_in_database_cache(q, rows)
+    return [row[1] for row in captured]
+
+
+def _daily(day):
+    return {
+        "symbol": "BTCUSD",
+        "date": day,
+        "open": 1,
+        "high": 2,
+        "low": 1,
+        "close": 2,
+        "volume": 3,
+    }
+
+
+def test_todays_unfinished_daily_bar_is_not_stored_as_final():
+    rows = [_daily("2025-01-03"), _daily("2025-01-04")]
+    assert _store_batch(rows, date(2025, 1, 4)) == [date(2025, 1, 3)]  # BTC Saturday
+    assert _store_batch(rows, date(2025, 1, 5)) == [date(2025, 1, 3), date(2025, 1, 4)]
+
+
+def test_todays_unfinished_daily_bar_is_still_returned_to_the_caller():
+    q = eh.FMPCachedEquityHistoricalQueryParams(
+        symbol="BTCUSD",
+        start_date=date(2025, 1, 3),
+        end_date=date(2025, 1, 4),
+        interval="1d",
+    )
+    row3, row4 = _daily("2025-01-03"), _daily("2025-01-04")
+    analyses = [([], [(date(2025, 1, 3), date(2025, 1, 4))]), ([row3], [])]
+    with (
+        patch.object(eh, "init_database"),
+        patch.object(eh, "_today_new_york", return_value=date(2025, 1, 4)),
+        patch.object(eh, "_analyze_cache_gaps", side_effect=analyses),
+        patch.object(
+            eh, "_fetch_from_fmp_direct", AsyncMock(return_value=[row3, row4])
+        ),
+        patch.object(eh, "_store_in_database_cache"),
+    ):
+        rows = asyncio.run(
+            eh.FMPCachedEquityHistoricalFetcher.aextract_data(q, {"fmp_api_key": "x"})
+        )
+    assert [r["date"] for r in rows] == ["2025-01-03", "2025-01-04"]
+
+
+def test_a_response_with_no_bars_inside_the_window_confirms_nothing():
+    start, end = D(2025, 1, 1, 0, 0), D(2025, 1, 2, 23, 55)
+    rows = _synthetic(
+        "BTCUSD",
+        start,
+        end,
+        skip=lambda t: D(2025, 1, 1, 12, 0) <= t < D(2025, 1, 1, 12, 30),
+    )
+    outside = _fresh(
+        "BTCUSD", D(2025, 1, 3, 0, 0), D(2025, 1, 3, 0, 10), timedelta(minutes=5)
+    )
+    moments = [D(2025, 1, 20, 12, 0), D(2025, 1, 20, 12, 7)]
+    assert _poll("BTCUSD", start, end, rows, outside, moments) == 2

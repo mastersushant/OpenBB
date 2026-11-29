@@ -33,6 +33,7 @@ Database Schema:
 import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from dateutil.relativedelta import relativedelta
 from openbb_core.provider.abstract.fetcher import Fetcher
@@ -351,6 +352,15 @@ class FMPCachedEquityHistoricalFetcher(
 
                     # Always use complete_data from cache as it includes both previous cache + newly stored data
                     all_results.extend(complete_data)
+                    # The still-forming current-session bar is not stored, so
+                    # add it from the fetched data.
+                    cached_days = {str(row.get("date")) for row in complete_data}
+                    all_results.extend(
+                        row
+                        for row in missing_data
+                        if _is_unfinished_day(row.get("date"))
+                        and str(row.get("date")) not in cached_days
+                    )
                 except Exception as cache_error:
                     logger.error(
                         f"Second cache analysis failed for {symbol}: {cache_error}"
@@ -1249,6 +1259,23 @@ def _fill_holiday_gaps(
     return fetched_data + filled_records
 
 
+def _today_new_york() -> date:
+    return datetime.now(ZoneInfo("America/New_York")).date()
+
+
+def _is_unfinished_day(value: Any) -> bool:
+    """Return True when a row date is the current (still forming) session."""
+    try:
+        day = (
+            datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+            if not isinstance(value, date)
+            else value
+        )
+    except ValueError:
+        return False
+    return day >= _today_new_york()
+
+
 def _store_in_database_cache(
     query: FMPCachedEquityHistoricalQueryParams, fmp_data: list[dict[str, Any]]
 ) -> None:
@@ -1274,6 +1301,7 @@ def _store_in_database_cache(
 
     # Prepare batch data
     batch_data = []
+    today = _today_new_york()
     for row in fmp_data:
         # Extract and convert data
         date_str = row.get("date")
@@ -1294,6 +1322,12 @@ def _store_in_database_cache(
                 logger.warning(f"Invalid date format: {date_str}")
                 continue
         else:
+            continue
+
+        if date_obj >= today:
+            # The current session's bar is still forming: never cache it as
+            # final (crypto and forex trade through the weekend, equities
+            # until the close); it is refetched, and returned, per request.
             continue
 
         # Check if this is a filled record (has metadata from _fill_holiday_gaps)

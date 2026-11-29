@@ -47,7 +47,6 @@ from openbb_fmp_cached.utils.session_calendar import (
     forex_next_open,
     gap_tolerances,
     is_24h_symbol,
-    is_sparse_symbol,
 )
 
 logger = logging.getLogger(__name__)
@@ -201,16 +200,10 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                 fresh = await FMPEquityIntradayHistoricalFetcher.aextract_data(
                     fetch_query, fmp_credentials, **kwargs
                 )
-                if (
-                    tail_from is not None
-                    and is_sparse_symbol(symbol)
-                    # FMP returns whole days: only bars inside the window count
-                    and not any(
-                        (_row_ts(row) or tail_from) > tail_from
-                        for row in _filter_fresh_rows(fresh or [], fetch_query)
+                if fresh and is_24h_symbol(symbol):
+                    _confirm_holes(
+                        symbol, single_query, fetch_query, cached_rows, fresh
                     )
-                ):
-                    _note_no_new_bars(symbol, query.interval, tail_from, _ny_now())
                 persisted = False
                 if fresh:
                     persisted = _safe_upsert_intraday_rows(
@@ -450,9 +443,7 @@ def _analyze_intraday_cache_detail(
         symbol = str(query.symbol)
         clock = now or _ny_now()
 
-        def continuous_gap(
-            end_ts: datetime, at: datetime, check_end_edge: bool = True
-        ) -> bool:
+        def continuous_gap(end_ts: datetime, at: datetime) -> bool:
             return _has_continuous_gap(
                 cached,
                 start=start,
@@ -460,15 +451,9 @@ def _analyze_intraday_cache_detail(
                 delta=interval_delta,
                 symbol=symbol,
                 now=at,
-                check_end_edge=check_end_edge,
             )
 
-        accepted = (
-            not has_invalid
-            and is_sparse_symbol(symbol)
-            and _end_edge_accepted(symbol, query.interval, cached[-1]["date"], clock)
-        )
-        if not (has_invalid or continuous_gap(requested_last, clock, not accepted)):
+        if not (has_invalid or continuous_gap(requested_last, clock)):
             return cached, False, None
         tail_from = _tail_start(
             cached, invalid_ts, lambda last: not continuous_gap(last, last)
@@ -681,31 +666,80 @@ _NEW_YORK = ZoneInfo("America/New_York")
 # A window that ended this long ago can no longer change.
 _HISTORICAL_WINDOW_AGE = timedelta(days=1)
 
-# (symbol, interval) -> (last cached bar, until): a refetch for that tail
-# returned nothing newer, so a sparse symbol with no recent trades is accepted
-# as current until the next interval boundary instead of refetching forever.
-_NO_NEW_BARS: dict[tuple[str, str], tuple[datetime, datetime]] = {}
+Hole = tuple[datetime, datetime]  # bars missing strictly between the two
+
+# (symbol, interval delta) -> {hole: until}. A refetch that returned nothing
+# inside a reported hole proves FMP has no bars there, so the hole is not
+# reported again: for good (``None``) once the window is historical, else
+# until the window can gain bars.
+_CONFIRMED_HOLES: dict[tuple[str, timedelta], dict[Hole, datetime | None]] = {}
 
 
 def _ny_now() -> datetime:
     return datetime.now(_NEW_YORK).replace(tzinfo=None)
 
 
-def _note_no_new_bars(
-    symbol: str, interval: str, last_bar: datetime, now: datetime
+def _is_confirmed(symbol: str, delta: timedelta, hole: Hole, now: datetime) -> bool:
+    until = _CONFIRMED_HOLES.get((symbol.upper(), delta), {}).get(hole, now)
+    return until is None or now < until
+
+
+def _confirm_until(
+    symbol: str, delta: timedelta, window_end: datetime, now: datetime
+) -> datetime | None:
+    """Return when a confirmed hole may be reported again (``None`` = never)."""
+    if now - window_end > _HISTORICAL_WINDOW_AGE:
+        return None
+    if window_end <= now:
+        return window_end + _HISTORICAL_WINDOW_AGE
+    if classify_symbol(symbol) == "forex" and forex_is_closed(now):
+        return forex_next_open(now)
+    return _floor_to_grid(now, delta) + delta
+
+
+def _confirm_holes(
+    symbol: str,
+    query: FMPCachedEquityIntradayHistoricalQueryParams,
+    fetch_query: FMPCachedEquityIntradayHistoricalQueryParams,
+    cached: list[dict[str, Any]],
+    fresh: list[dict[str, Any]],
 ) -> None:
-    delta = _interval_delta(interval)
-    _NO_NEW_BARS[(symbol.upper(), interval)] = (
-        last_bar,
-        _floor_to_grid(now, delta) + delta,
-    )
+    """Remember reported holes that the refetch returned no bars for."""
+    bounds = _requested_bounds(query)
+    inside = [_row_ts(row) for row in _filter_fresh_rows(fresh, fetch_query)]
+    if bounds is None or not cached or not inside:
+        return  # an empty response proves nothing
+    start, window_end = bounds
+    delta = _interval_delta(query.interval)
+    now = _ny_now()
+    for hole in _continuous_holes(
+        cached,
+        start=start,
+        end=window_end,
+        delta=delta,
+        symbol=symbol,
+        now=now,
+    ):
+        after, before = hole
+        if _is_confirmed(symbol, delta, hole, now):
+            continue
+        if not any(ts and after < ts < before for ts in inside):
+            _CONFIRMED_HOLES.setdefault((symbol.upper(), delta), {})[hole] = (
+                _confirm_until(symbol, delta, window_end, now)
+            )
 
 
-def _end_edge_accepted(
-    symbol: str, interval: str, last_bar: datetime, now: datetime
-) -> bool:
-    memo = _NO_NEW_BARS.get((symbol.upper(), interval))
-    return bool(memo and memo[0] == last_bar and now < memo[1])
+def _requested_bounds(
+    query: FMPCachedEquityIntradayHistoricalQueryParams,
+) -> tuple[datetime, datetime] | None:
+    """Return (start, last requested instant) as the cache analysis sees them."""
+    start = _local_naive(query.start_date)
+    end = _local_naive(query.end_date)
+    if start is None or end is None:
+        return None
+    if getattr(query, "_end_date_date_only", False):
+        return start, end + timedelta(days=1) - timedelta(seconds=1)
+    return start, end
 
 
 def _elapsed(earlier: datetime, later: datetime) -> timedelta:
@@ -743,9 +777,26 @@ def _has_continuous_gap(
     delta: timedelta,
     symbol: str,
     now: datetime,
-    check_end_edge: bool = True,
 ) -> bool:
-    """Gap check for 24h assets: bars every ``delta`` while the market is open.
+    """Return True when a 24h symbol has an unconfirmed gap (see holes below)."""
+    return any(
+        not _is_confirmed(symbol, delta, hole, now)
+        for hole in _continuous_holes(
+            rows, start=start, end=end, delta=delta, symbol=symbol, now=now
+        )
+    )
+
+
+def _continuous_holes(
+    rows: list[dict[str, Any]],
+    *,
+    start: datetime,
+    end: datetime,
+    delta: timedelta,
+    symbol: str,
+    now: datetime,
+) -> list[Hole]:
+    """Return the holes of a 24h asset: bars every ``delta`` while the market is open.
 
     Crypto is open continuously. Forex skips its closures (weekly, plus the
     New Year window). The grid is anchored at midnight, like the bars FMP
@@ -780,17 +831,18 @@ def _has_continuous_gap(
             return _missing_open_time(earlier, later, delta)
         return _elapsed(earlier, later)
 
+    holes: list[Hole] = []
     if shortfall(expected_first, timestamps[0]) > tolerances.start:
-        return True
-    if check_end_edge and shortfall(timestamps[-1], expected_last) > tolerances.end:
-        return True
+        holes.append((expected_first - delta, timestamps[0]))
+    if shortfall(timestamps[-1], expected_last) > tolerances.end:
+        holes.append((timestamps[-1], expected_last + delta))
     for current, following in zip(timestamps, timestamps[1:]):
         expected_next = current + delta
         if forex and forex_is_closed(expected_next):
             expected_next = forex_next_open(expected_next)
         if shortfall(expected_next, following) > tolerances.interior:
-            return True
-    return False
+            holes.append((current, following))
+    return holes
 
 
 def _has_session_gap(
