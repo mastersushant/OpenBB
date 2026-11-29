@@ -1,0 +1,590 @@
+r"""Tools/ingest_sec_nport.py -- SEC Form N-PORT-P ingest into the local N-PORT index (#69).
+
+Fills ``sec_nport_filings`` / ``sec_nport_holdings`` (DDL and upsert SQL live in
+``openbb_sec.utils.nport_index``; this tool carries no ``CREATE TABLE`` of its own)
+so the ``fmp_cached`` ETF-holdings N-PORT fallback has data to read.
+
+Modes
+=====
+``incremental``
+    For each CIK: submissions API (``data.sec.gov``) discovers NPORT-P / NPORT-P/A
+    accessions, accessions already in ``sec_nport_filings`` are skipped, every new
+    one is fetched from the accession archive, parsed
+    (``openbb_sec.utils.nport_parser``) and upserted (filing + holdings in one
+    transaction).
+``bulk``
+    Discover the quarterly data-set ZIP (``bulk_url_discovery``; raises loudly on
+    an empty page), download it to a temp file (G6: ``zipfile`` needs a seekable
+    source), read the TSV members, group holdings by accession, flush in
+    ~``BULK_BATCH_ROWS``-row batches on accession boundaries and persist a resume
+    cursor (``record_resume_cursor``) after every committed batch. A re-run after
+    a crash skips accessions up to and including the cursor; a completed run
+    clears the cursor. Assumes the holdings TSV is grouped by accession (the SEC
+    layout); upserts are idempotent either way.
+
+Rules
+=====
+* Every SEC request goes through ``sec_http.get`` (User-Agent from
+  ``user_settings.json`` / ``SEC_USER_AGENT``; missing config is a hard error).
+* Nothing is ever deleted; every write is an upsert, one transaction per batch.
+* ``--dry-run`` performs no download of filings/ZIP and no DB write.
+
+Usage
+=====
+
+    python -m portfolio_utils.ingest_sec_nport --mode incremental --cik 0000884394
+    python -m portfolio_utils.ingest_sec_nport --mode bulk --quarter 2026Q1 --etf-only
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import io
+import logging
+import os
+import sys
+import tempfile
+import time
+import zipfile
+from datetime import date, datetime, timezone
+
+from openbb_sec.utils import nport_index, nport_parser, sec_http
+from openbb_sec.utils.bulk_url_discovery import (
+    BulkDiscoveryEmpty,
+    discover_quarter_zips,
+)
+
+logger = logging.getLogger("ingest_sec_nport")
+
+BULK_BATCH_ROWS = 2000
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{accn}.txt"
+NPORT_FORMS = ("NPORT-P", "NPORT-P/A")
+_EMPTY_TOKENS = {"", "N/A", "NA", "NONE", "NULL"}
+
+csv.field_size_limit(1 << 24)
+
+
+# ----------------------------------------------------------------------- helpers
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def archive_url(cik: str, accession: str) -> str:
+    """Accession-archive URL for a filing (``cik`` without zero padding)."""
+    return ARCHIVE_URL.format(
+        cik=int(cik), nodash=accession.replace("-", ""), accn=accession
+    )
+
+
+def parse_bulk_date(text: str | None) -> date | None:
+    """Parse ``31-DEC-2025`` or ISO dates; ``None`` for blank/unparseable."""
+    text = (text or "").strip()
+    for fmt in ("%d-%b-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _clean(text: str | None, *, zeros: bool = False) -> str | None:
+    value = (text or "").strip()
+    if value.upper() in _EMPTY_TOKENS or (zeros and set(value) == {"0"}):
+        return None
+    return value
+
+
+def _num(text: str | None) -> float | None:
+    try:
+        return float((text or "").strip().replace(",", ""))
+    except ValueError:
+        return None
+
+
+def bulk_row_to_holding(row: dict, isin: str | None = None) -> dict:
+    """Map one ``FUND_REPORTED_HOLDING`` TSV row to an ``NportHolding`` dict."""
+    issuer = (row.get("ISSUER_NAME") or "").strip() or None
+    asset = _clean(row.get("ASSET_CAT"))
+    cusip = _clean(row.get("ISSUER_CUSIP"), zeros=True)
+    lei = _clean(row.get("ISSUER_LEI"))
+    isin = _clean(isin)
+    return {
+        "accession_number": row["ACCESSION_NUMBER"],
+        "holding_key": nport_parser.derive_holding_key(
+            issuer_name=issuer, asset_category=asset, cusip=cusip, isin=isin, lei=lei
+        ),
+        "issuer_name": issuer,
+        "ticker": None,
+        "cusip": cusip,
+        "isin": isin,
+        "lei": lei,
+        "asset_category": asset,
+        "units": _num(row.get("BALANCE")),
+        "value_usd": _num(row.get("CURRENCY_VALUE")),
+        "pct_nav": _num(row.get("PERCENTAGE")),
+        "payoff_direction": _clean(row.get("PAYOFF_PROFILE")),
+        "derivative_flag": False,
+    }
+
+
+def holding_tuple(h: dict) -> tuple:
+    """``NportHolding`` -> the 13-tuple ``nport_index.upsert_holdings`` expects."""
+    return (
+        h["accession_number"],
+        h["holding_key"],
+        h.get("issuer_name") or "",
+        h.get("ticker"),
+        h.get("cusip"),
+        h.get("isin"),
+        h.get("lei"),
+        h.get("asset_category"),
+        h.get("units"),
+        h.get("value_usd"),
+        h.get("pct_nav"),
+        h.get("payoff_direction"),
+        1 if h.get("derivative_flag") else 0,
+    )
+
+
+def filing_tuple(
+    *,
+    accession: str,
+    cik: str,
+    series_id: str,
+    class_id: str | None,
+    report_date: date,
+    filing_date,
+    is_amendment: bool,
+    source: str,
+    raw_url: str | None = None,
+    sha256: str | None = None,
+    blob: str | None = None,
+) -> tuple:
+    """Build the 12-tuple ``nport_index.upsert_filing`` expects."""
+    return (
+        accession,
+        str(cik).zfill(10),
+        series_id,
+        class_id,
+        report_date,
+        filing_date,
+        1 if is_amendment else 0,
+        source,
+        _now(),
+        raw_url,
+        sha256,
+        blob,
+    )
+
+
+# ------------------------------------------------------------------------- store
+class MysqlStore:
+    """MySQL-backed store (fmp_cached pool). Tests substitute a fake."""
+
+    @staticmethod
+    def _db():
+        return nport_index._db()  # noqa: SLF001
+
+    def etf_series(self) -> set[tuple[str, str]]:
+        """Return ``(cik, series_id)`` pairs flagged ETF (not UIT)."""
+        rows = self._db().execute_query(
+            "SELECT cik, series_id FROM sec_nport_fund_map "
+            "WHERE is_etf = 1 AND is_uit = 0"
+        )
+        return {(r["cik"], r["series_id"]) for r in rows or []}
+
+    def known_accessions(self, cik: str) -> set[str]:
+        """Return accessions already indexed for ``cik``."""
+        rows = self._db().execute_query(
+            "SELECT accession_number FROM sec_nport_filings WHERE cik = %s", (cik,)
+        )
+        return {r["accession_number"] for r in rows or []}
+
+    def write(self, filing_rows: list[tuple], holding_rows: list[tuple]):
+        """Upsert filings + holdings in ONE transaction (all-or-nothing)."""
+        pool = self._db().get_connection_pool()
+        with pool.get_connection() as conn:
+            conn.autocommit(False)
+            try:
+                with conn.cursor() as cur:
+                    if filing_rows:
+                        cur.executemany(nport_index.UPSERT_FILING_SQL, filing_rows)
+                    if holding_rows:
+                        cur.executemany(nport_index.UPSERT_HOLDINGS_SQL, holding_rows)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.autocommit(True)
+        return len(filing_rows), len(holding_rows)
+
+    def get_cursor(self, quarter: str) -> str | None:
+        """Last committed accession of an unfinished bulk run, else ``None``."""
+        rows = self._db().execute_query(
+            "SELECT mode, last_accession_seen FROM sec_nport_ingest_runs "
+            "WHERE quarter = %s AND mode IN ('bulk', 'bulk-cursor') "
+            "ORDER BY id DESC LIMIT 1",
+            (quarter,),
+        )
+        if not rows or rows[0]["mode"] != "bulk-cursor":
+            return None  # nothing yet, or the last run completed
+        return rows[0]["last_accession_seen"]
+
+    def save_cursor(self, quarter: str, member: str, accession: str) -> None:
+        """Persist the bulk resume cursor."""
+        nport_index.record_resume_cursor(quarter, member, accession)
+
+    def finish_run(self, quarter, mode, sha, fund_count, holding_count) -> None:
+        """Record a completed run (clears the bulk cursor)."""
+        nport_index.record_ingest_run(quarter, mode, sha, fund_count, holding_count)
+
+
+def make_store(args: argparse.Namespace):
+    """Create the store (and the tables, unless dry-running)."""
+    if args.database:
+        os.environ["DB_NAME"] = args.database  # before the first _db() call
+    if not args.dry_run:
+        nport_index.init_nport_index()
+    return MysqlStore()
+
+
+# ------------------------------------------------------------------- incremental
+def discover_new_filings(cik: str, known: set[str]) -> list[dict]:
+    """Submissions API -> NPORT-P(/A) filings not yet in the index."""
+    resp = sec_http.get(SUBMISSIONS_URL.format(cik=cik))
+    resp.raise_for_status()
+    recent = (resp.json().get("filings") or {}).get("recent") or {}
+    out = []
+    for i, accn in enumerate(recent.get("accessionNumber") or []):
+        form = (recent.get("form") or [""] * (i + 1))[i]
+        if form not in NPORT_FORMS or accn in known:
+            continue
+        out.append(
+            {
+                "accession": accn,
+                "form": form,
+                "filing_date": (recent.get("filingDate") or [None] * (i + 1))[i],
+                "report_date": (recent.get("reportDate") or [None] * (i + 1))[i],
+            }
+        )
+    return out
+
+
+def run_incremental(args, store, deadline: float | None) -> dict:
+    """Incremental mode. Returns a stats dict."""
+    stats = {"discovered": 0, "ingested": 0, "holdings": 0, "skipped": 0, "errors": 0}
+    etf = store.etf_series() if args.etf_only else set()
+    ciks = [str(c).strip().zfill(10) for c in args.cik or [] if str(c).strip()]
+    if not ciks:
+        ciks = sorted({c for c, _ in etf})
+    budget = args.limit
+    for cik in ciks:
+        new = discover_new_filings(cik, store.known_accessions(cik))
+        stats["discovered"] += len(new)
+        if args.dry_run:
+            continue
+        for item in new:
+            if budget is not None and budget <= 0:
+                return stats
+            if deadline is not None and time.monotonic() > deadline:
+                logger.warning("max-runtime reached; stopping")
+                return stats
+            budget = None if budget is None else budget - 1
+            _ingest_one(cik, item, args, store, etf, stats)
+            if args.sleep > 0:
+                time.sleep(args.sleep)
+    return stats
+
+
+def _ingest_one(cik, item, args, store, etf, stats) -> None:
+    accn = item["accession"]
+    url = archive_url(cik, accn)
+    try:
+        resp = sec_http.get(url)
+        resp.raise_for_status()
+        raw = resp.content
+    except sec_http.SecHttpConfigError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- one bad filing never stops the run
+        logger.error("fetch failed for %s: %s", accn, exc)
+        stats["errors"] += 1
+        return
+    filing, holdings = nport_parser.parse_submission_envelope(
+        raw, accession_number=accn, source=nport_index.SOURCE_NPORT_ARCHIVE
+    )
+    series = filing.get("series_id")
+    report = filing.get("report_date") or parse_bulk_date(item.get("report_date"))
+    if not holdings or not series or report is None:
+        logger.warning(
+            "%s: unparseable or empty (holdings=%d); skipped", accn, len(holdings)
+        )
+        stats["skipped"] += 1
+        return
+    if args.etf_only and (cik, series) not in etf:
+        stats["skipped"] += 1
+        return
+    f_row = filing_tuple(
+        accession=accn,
+        cik=filing.get("cik") or cik,
+        series_id=series,
+        class_id=filing.get("class_id"),
+        report_date=report,
+        filing_date=item.get("filing_date") or filing.get("filing_date"),
+        is_amendment=bool(filing.get("is_amendment")) or item["form"].endswith("/A"),
+        source=nport_index.SOURCE_NPORT_ARCHIVE,
+        raw_url=url,
+        sha256=hashlib.sha256(raw).hexdigest(),
+        blob=raw.decode("utf-8", "replace") if args.with_raw else None,
+    )
+    try:
+        store.write([f_row], [holding_tuple(h) for h in holdings])
+    except Exception as exc:  # noqa: BLE001 -- rolled back; keep going
+        logger.error("write rolled back for %s: %s", accn, exc)
+        stats["errors"] += 1
+        return
+    stats["ingested"] += 1
+    stats["holdings"] += len(holdings)
+
+
+# -------------------------------------------------------------------------- bulk
+def _member(zf: zipfile.ZipFile, name: str) -> str | None:
+    for n in zf.namelist():
+        if os.path.basename(n).upper() == name:
+            return n
+    return None
+
+
+def _rows(zf: zipfile.ZipFile, member: str):
+    with zf.open(member) as raw:
+        text = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline="")
+        yield from csv.DictReader(text, delimiter="\t")
+
+
+def _bulk_filings(zf, etf_only_set: set | None) -> dict[str, dict]:
+    """Join SUBMISSION + REGISTRANT + FUND_REPORTED_INFO -> filing meta per accession."""
+    sub = {}
+    m = _member(zf, "SUBMISSION.TSV")
+    if m is None:
+        raise RuntimeError("SUBMISSION.tsv missing from the N-PORT ZIP")
+    for r in _rows(zf, m):
+        if (r.get("SUB_TYPE") or "").strip() in NPORT_FORMS:
+            sub[r["ACCESSION_NUMBER"]] = r
+    cik = {
+        r["ACCESSION_NUMBER"]: r.get("CIK")
+        for r in _rows(zf, _member(zf, "REGISTRANT.TSV"))
+    }
+    series = {
+        r["ACCESSION_NUMBER"]: r.get("SERIES_ID")
+        for r in _rows(zf, _member(zf, "FUND_REPORTED_INFO.TSV"))
+    }
+    out = {}
+    for accn, r in sub.items():
+        c, s = (cik.get(accn) or "").strip(), (series.get(accn) or "").strip()
+        rep = parse_bulk_date(r.get("REPORT_DATE") or r.get("REPORT_ENDING_PERIOD"))
+        if not (c and s and rep):
+            continue
+        c = c.zfill(10)
+        if etf_only_set is not None and (c, s) not in etf_only_set:
+            continue
+        out[accn] = {
+            "cik": c,
+            "series": s,
+            "report_date": rep,
+            "filing_date": parse_bulk_date(r.get("FILING_DATE")),
+            "is_amendment": r["SUB_TYPE"].strip().endswith("/A"),
+        }
+    return out
+
+
+def _download(url: str, path: str) -> str:
+    sha = hashlib.sha256()
+    resp = sec_http.get(url, stream=True)
+    resp.raise_for_status()
+    with open(path, "wb") as fh:
+        for chunk in resp.iter_content(chunk_size=1 << 20):
+            sha.update(chunk)
+            fh.write(chunk)
+    return sha.hexdigest()
+
+
+def run_bulk(args, store, deadline: float | None) -> int:
+    """Bulk mode. Returns the process exit code."""
+    zips = discover_quarter_zips()
+    url = zips.get(args.quarter)
+    if url is None:
+        logger.error(
+            "quarter %s not published; available: %s", args.quarter, sorted(zips)
+        )
+        return 1
+    print(f"  {args.quarter} -> {url}")  # noqa: T201
+    if args.dry_run:
+        print("  DRY RUN -- nothing downloaded or written.")  # noqa: T201
+        return 0
+    etf = store.etf_series() if args.etf_only else None
+    cursor = store.get_cursor(args.quarter)
+    fd, path = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        sha = _download(url, path)
+        with zipfile.ZipFile(path) as zf:
+            return _bulk_load(zf, args, store, etf, cursor, sha, deadline)
+    finally:
+        os.unlink(path)
+
+
+def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
+    filings = _bulk_filings(zf, etf)
+    isins = {}
+    ident = _member(zf, "IDENTIFIERS.TSV")
+    if ident:
+        isins = {
+            r["HOLDING_ID"]: r.get("IDENTIFIER_ISIN")
+            for r in _rows(zf, ident)
+            if _clean(r.get("IDENTIFIER_ISIN"))
+        }
+    member = _member(zf, "FUND_REPORTED_HOLDING.TSV")
+    if member is None:
+        raise RuntimeError("FUND_REPORTED_HOLDING.tsv missing from the N-PORT ZIP")
+
+    quarter = args.quarter
+    pend_f: list[tuple] = []
+    pend_h: list[tuple] = []
+    totals = {"funds": 0, "holdings": 0}
+    state = {"skipping": cursor is not None, "seen": False, "stopped": False}
+
+    def flush(last_accn: str) -> bool:
+        """Commit the pending batch + cursor. Returns False to stop the run."""
+        store.write(pend_f, pend_h)
+        store.save_cursor(quarter, member, last_accn)
+        totals["funds"] += len(pend_f)
+        totals["holdings"] += len(pend_h)
+        pend_f.clear()
+        pend_h.clear()
+        if deadline is not None and time.monotonic() > deadline:
+            logger.warning("max-runtime reached after %s; cursor saved", last_accn)
+            state["stopped"] = True
+            return False
+        return True
+
+    def finalize(accn: str, group: list[dict]) -> bool:
+        meta = filings[accn]
+        group = nport_parser.apply_lot_suffix(group)
+        pend_f.append(
+            filing_tuple(
+                accession=accn,
+                cik=meta["cik"],
+                series_id=meta["series"],
+                class_id=None,
+                report_date=meta["report_date"],
+                filing_date=meta["filing_date"],
+                is_amendment=meta["is_amendment"],
+                source=nport_index.SOURCE_NPORT_BULK,
+            )
+        )
+        pend_h.extend(holding_tuple(h) for h in group)
+        return len(pend_h) < BULK_BATCH_ROWS or flush(accn)
+
+    done = 0
+    cur_accn, group = None, []
+    ok = True
+    for row in _rows(zf, member):
+        accn = row["ACCESSION_NUMBER"]
+        if accn not in filings:
+            continue
+        if state["skipping"]:
+            if accn == cursor:
+                state["seen"] = True
+                continue
+            if not state["seen"]:
+                continue
+            state["skipping"] = False
+        if accn != cur_accn:
+            if cur_accn is not None:
+                ok = finalize(cur_accn, group)
+                done += 1
+                if not ok or (args.limit is not None and done >= args.limit):
+                    cur_accn = None
+                    break
+            cur_accn, group = accn, []
+        group.append(bulk_row_to_holding(row, isins.get(row.get("HOLDING_ID"))))
+    else:
+        if cur_accn is not None:
+            ok = finalize(cur_accn, group)
+    limited = args.limit is not None and done >= args.limit
+    if state["skipping"] and not state["seen"]:
+        logger.error(
+            "resume cursor %s not found in %s; nothing ingested", cursor, member
+        )
+        return 1
+    if pend_f and not state["stopped"]:
+        flush(pend_f[-1][0])
+    if not state["stopped"] and not limited:
+        store.finish_run(quarter, "bulk", sha, totals["funds"], totals["holdings"])
+    print(f"  funds={totals['funds']} holdings={totals['holdings']}")  # noqa: T201
+    return 0
+
+
+# -------------------------------------------------------------------------- main
+def build_parser() -> argparse.ArgumentParser:
+    """CLI definition (11 flags per #69)."""
+    p = argparse.ArgumentParser(description="Ingest SEC N-PORT-P filings (#69).")
+    p.add_argument("--mode", choices=("bulk", "incremental"), required=True)
+    p.add_argument("--quarter", help="bulk: e.g. 2026Q1")
+    p.add_argument("--cik", action="append", help="incremental: CIK (repeatable)")
+    p.add_argument(
+        "--etf-only", action="store_true", help="only ETFs in sec_nport_fund_map"
+    )
+    p.add_argument("--limit", type=int, default=None, help="cap accessions this run")
+    p.add_argument(
+        "--sleep", type=float, default=0.2, help="seconds between SEC requests"
+    )
+    p.add_argument("--dry-run", action="store_true", help="discover only; no writes")
+    p.add_argument("--database", default=None, help="target MySQL database")
+    p.add_argument(
+        "--with-raw", action="store_true", help="store raw XML on the filing"
+    )
+    p.add_argument("--max-runtime", type=float, default=None, help="seconds, then stop")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point. Returns the process exit code."""
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    if args.mode == "bulk" and not args.quarter:
+        logger.error("--quarter is required for bulk mode")
+        return 2
+    if args.mode == "incremental" and not (args.cik or args.etf_only):
+        logger.error("incremental mode needs --cik and/or --etf-only")
+        return 2
+    started = time.monotonic()
+    deadline = started + args.max_runtime if args.max_runtime else None
+    try:
+        store = make_store(args)
+        if args.mode == "bulk":
+            return run_bulk(args, store, deadline)
+        stats = run_incremental(args, store, deadline)
+    except sec_http.SecHttpConfigError as exc:
+        logger.error("SEC User-Agent not configured: %s", exc)
+        return 1
+    except BulkDiscoveryEmpty as exc:
+        logger.error("bulk discovery found nothing: %s", exc)
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        logger.error("ingest aborted: %s", exc)
+        return 1
+    for name, value in stats.items():
+        print(f"  {name:<10}: {value}")  # noqa: T201
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
