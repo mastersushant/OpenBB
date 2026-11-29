@@ -198,7 +198,7 @@ call, runs the fixture-recording test, and writes the YAML cassette.
 **Common failure modes** (see #955 drain for the full list):
 
 - Pydantic date coercion: `Fetcher.test` asserts `getattr(query, "start_date") == "2024-01-01"`; model coerces to `date`. Pass `date(2024, 1, 1)` in the test (or `datetime()` if model coerces to datetime). See `test_fmp_cached_equity_intraday_historical_fetcher` for the datetime variant.
-- Missing cache-clear row: if the endpoint uses a dedicated L2 table (e.g. `etf_holdings`), add a `_CACHE_CLEAR_ROWS` entry in `pi_fmp_record.py` so pytest-recorder sees the HTTP call.
+- Missing cache-clear row: if the endpoint uses a dedicated L2 table (e.g. `etf_holdings`), add a `_CACHE_CLEAR_ROWS` entry in `pi_fmp_record.py` so pytest-recorder sees the HTTP call. Row deletion only happens with `--allow-db-writes` and must only target a throwaway database (#1405).
 
 ### 7. Coverage gate integration
 

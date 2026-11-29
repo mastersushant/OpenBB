@@ -150,6 +150,7 @@ class TestEquityHistoricalCachedFetcher:
 class TestGapDetectionLogic:
     """Test the intelligent gap detection system."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_analyze_cache_gaps_empty_cache(self, sample_query, setup_test_tables):
         """Test gap analysis with empty cache."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -165,6 +166,7 @@ class TestGapDetectionLogic:
         assert missing_ranges[0][0] >= sample_query.start_date
         assert missing_ranges[0][1] == sample_query.end_date
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_analyze_cache_gaps_complete_cache(self, sample_query, setup_test_tables):
         """Test gap analysis with complete cache coverage."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -294,6 +296,7 @@ class TestGapDetectionLogic:
         # May have minimal or no gaps (weekends/holidays excluded)
         assert len(missing_ranges) >= 0
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_analyze_cache_gaps_partial_cache(self, sample_query, setup_test_tables):
         """Test gap analysis with partial cache coverage."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -718,6 +721,7 @@ class TestTradingDayLogic:
 class TestDatabaseOperations:
     """Test database storage and retrieval operations."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_store_in_database_cache(
         self, sample_query, sample_fmp_data, setup_test_tables
     ):
@@ -747,6 +751,7 @@ class TestDatabaseOperations:
         # Should not raise an error
         _store_in_database_cache(sample_query, [])
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_store_in_database_cache_invalid_dates(
         self, sample_query, setup_test_tables
     ):
@@ -790,6 +795,7 @@ class TestDatabaseOperations:
         # Should return dict with statistics key
         assert isinstance(stats, dict)
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_clean_old_cache(self, setup_test_tables):
         """Test cleaning old cache entries."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -836,6 +842,7 @@ class TestMultiSymbolSupport:
         assert "GOOGL" in symbols
         assert "MSFT" in symbols
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_mixed_cache_states(self, setup_test_tables):
         """Test handling symbols with different cache states."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -879,6 +886,7 @@ class TestMultiSymbolSupport:
 class TestErrorHandling:
     """Test error handling and fallback mechanisms."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_database_connection_resilience(self, setup_test_tables):
         """Test that database operations handle errors gracefully."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -894,6 +902,7 @@ class TestErrorHandling:
                 or "doesn't exist" in str(e).lower()
             )
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_cache_analysis_with_no_data(self, setup_test_tables):
         """Test cache analysis when no data exists."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -944,6 +953,7 @@ class TestErrorHandling:
 class TestPerformanceOptimizations:
     """Test performance-related optimizations."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_gap_detection_efficiency(self, setup_test_tables):
         """Test that gap detection efficiently identifies missing data ranges."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -1159,6 +1169,7 @@ class TestHolidayGapFilling:
         assert christmas_record["_fill_source_date"] == "2024-12-26"
         assert christmas_record["close"] == 153.0
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_filled_data_persists_in_database(self, setup_test_tables):
         """Test that filled data is correctly stored and retrieved from database."""
         from openbb_fmp_cached.utils.database import execute_query

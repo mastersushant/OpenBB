@@ -25,6 +25,11 @@ Usage:
   # Force re-record even if cassette exists (default is no-overwrite)
   python scripts/pi_fmp_record.py --endpoint etf_holdings --overwrite
 
+  # Also delete matching L2 cache rows first (DESTRUCTIVE: deletes rows from
+  # whichever MySQL database user_settings.json / DB_* point at; only use
+  # against a throwaway database, never the live cache)
+  python scripts/pi_fmp_record.py --endpoint etf_holdings --allow-db-writes
+
 Runs against ``.venv_win`` python; assumes ``fmp_cached_api_key`` is in
 ``~/.openbb_platform/user_settings.json``.
 """
@@ -133,6 +138,13 @@ def main() -> int:
         help="Force re-record even if cassette exists (default preserves existing).",
     )
     p.add_argument(
+        "--allow-db-writes",
+        action="store_true",
+        help="DESTRUCTIVE: delete matching cache rows from the configured MySQL "
+        "database before recording. Off by default (#1405); use only against a "
+        "throwaway database.",
+    )
+    p.add_argument(
         "--dry-run",
         action="store_true",
         help="Print what would run, don't execute.",
@@ -140,7 +152,15 @@ def main() -> int:
     args = p.parse_args()
 
     _check_api_key()
-    _clear_cache_for(args.endpoint)
+    if args.allow_db_writes:
+        _clear_cache_for(args.endpoint)
+    else:
+        print(
+            "note: not clearing L2 cache rows (pass --allow-db-writes to delete "
+            "them from the configured MySQL database; throwaway DBs only). "
+            "Cached endpoints may produce no cassette.",
+            file=sys.stderr,
+        )
 
     # Build pytest command
     pytest_args = [

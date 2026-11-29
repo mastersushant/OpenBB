@@ -135,3 +135,20 @@ The historical spec (#508) mentioned `tests/fixtures/fmp/` as the
 fixture path. The repo convention is `tests/record/http/` per
 pytest-recorder. A README stub at `tests/fixtures/fmp/README.md`
 redirects anyone looking at the historical path.
+
+## Tests never touch a real MySQL database (#1405)
+
+`tests/conftest.py` installs an autouse session guard
+(`openbb_fmp_cached.testing.install_db_guard`). While it is active:
+
+- any attempt to open a pymysql connection raises
+  `RuntimeError: real MySQL disabled in tests; set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and use a throwaway database`;
+- `HOME`/`USERPROFILE` point at an empty temp dir, so `user_settings.json`
+  credentials are ignored, and `DB_*` point at an unreachable endpoint.
+
+Use mocks or the SQLite seam. A test that genuinely needs MySQL must be marked
+`@pytest.mark.integration` and run only with `FMP_CACHED_TESTS_ALLOW_REAL_DB=1`
+against a throwaway database, never `openbb_fmp_cache` / `openbb_fmp_cache_test`
+on a host that holds real data. The same guard is installed for the
+`fmp_cached_mcp`, `mcp_server` and `portfolio_utils` test suites.
+`scripts/pi_fmp_record.py` only deletes cache rows when given `--allow-db-writes`.

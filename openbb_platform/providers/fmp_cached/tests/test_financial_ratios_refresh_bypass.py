@@ -26,7 +26,6 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
 from openbb_fmp.models.financial_ratios import FMPFinancialRatiosQueryParams
 from openbb_fmp_cached.models import financial_ratios
 
@@ -106,6 +105,7 @@ def test_aextract_data_default_serves_cache_when_available():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration  # reaches the real MySQL DB; see #1405
 def test_aextract_data_refresh_true_bypasses_cache():
     """refresh=True must ignore any cached rows and refetch from FMP (bd-ygoh)."""
     query = FMPFinancialRatiosQueryParams(symbol="AAPL")
@@ -167,6 +167,7 @@ def test_aextract_data_refresh_true_bypasses_cache():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration  # reaches the real MySQL DB; see #1405
 def test_aextract_data_refresh_kwarg_stripped_before_upstream_call():
     """The refresh kwarg is a cache-layer flag; it MUST NOT reach FMP's fetcher (bd-ygoh).
 

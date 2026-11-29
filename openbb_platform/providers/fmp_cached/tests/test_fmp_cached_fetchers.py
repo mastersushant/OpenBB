@@ -718,6 +718,7 @@ def test_fmp_cached_treasury_rates_fetcher(credentials=test_credentials):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration  # reaches the real MySQL DB; see #1405
 @pytest.mark.record_http
 def test_fmp_cached_aftermarket_quote_fetcher(credentials=test_credentials):
     """Test FMP cached aftermarket quote fetcher (#955)."""
@@ -919,6 +920,7 @@ def test_fmp_cached_economic_calendar_fetcher(credentials=test_credentials):
     )
 
 
+@pytest.mark.integration  # reaches the real MySQL DB; see #1405
 @pytest.mark.record_http
 def test_fmp_cached_equity_intraday_historical_fetcher(credentials=test_credentials):
     """Test FMP cached equity intraday historical fetcher (#955 drain).

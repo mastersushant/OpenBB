@@ -43,6 +43,16 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.api)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_mysql():
+    """Refuse real MySQL connections unless FMP_CACHED_TESTS_ALLOW_REAL_DB=1 (#1405)."""
+    from openbb_fmp_cached.testing import install_db_guard
+
+    restore = install_db_guard()
+    yield
+    restore()
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     """Create an instance of the default event loop for the test session."""
