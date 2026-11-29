@@ -271,7 +271,7 @@ class TradePlan(Data):
 # NOTE (#77): IndicatorConfig lives here (a leaf module) so TuningReport can type
 # ``candidate`` with it; engine.indicators re-exports it for existing importers.
 @dataclass(frozen=True)
-class IndicatorConfig:
+class IndicatorConfig:  # pylint: disable=too-many-instance-attributes
     """Indicator periods for the panel builder (PRD §11 defaults).
 
     A frozen, hashable bundle of the lookback periods / multipliers each

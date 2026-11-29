@@ -29,11 +29,15 @@ bodies (not at module top level) to keep importing this module light, matching t
 lazy-import convention used throughout the techtrade engine.
 """
 
+# pylint: disable=import-outside-toplevel,protected-access
+# Lazy imports keep module import light; _compute_*_ext helpers are same-package internals.
+
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
 from datetime import date, timedelta
+from typing import Any
 
 from openbb_techtrade.models import IndicatorConfig, IndicatorPanel
 
@@ -41,7 +45,7 @@ from openbb_techtrade.models import IndicatorConfig, IndicatorPanel
 DEFAULT_CONFIG = IndicatorConfig()
 
 
-def _get(row: object, key: str) -> object:
+def _get(row: object, key: str) -> Any:
     """Read ``key`` from an OHLCV row exposing either dict keys or attributes.
 
     OHLCV rows arrive as provider data objects (attribute access) in the live path
@@ -105,7 +109,7 @@ def ohlcv_to_frame(rows: list) -> object:
     return pd.DataFrame(data, columns=["open", "high", "low", "close", "volume"])
 
 
-def _col(df: object, prefix: str) -> str | None:
+def _col(df: Any, prefix: str) -> str | None:
     """Return the first column of ``df`` whose name starts with ``prefix``.
 
     DataFrame-returning indicators are addressed by prefix rather than exact name
@@ -167,7 +171,7 @@ def _last_finite(series: object) -> float | None:
     return fvalue if math.isfinite(fvalue) else None
 
 
-def _df_last_finite(df: object, prefix: str) -> float | None:
+def _df_last_finite(df: Any, prefix: str) -> float | None:
     """Last finite value of the ``prefix``-matched column of ``df``.
 
     Convenience that combines :func:`_col` (prefix column selection) with
@@ -215,7 +219,7 @@ def _sign(value: float) -> int:
     return 0
 
 
-def _compute_trend(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_trend(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the trend family on the ``as_of`` bar (omitting non-finite values).
 
     Populates ``macd_hist`` (MACD histogram), ``adx``, ``ema_fast``, ``ema_slow``
@@ -266,7 +270,7 @@ def _compute_trend(df: object, config: IndicatorConfig) -> dict[str, float]:
     return out
 
 
-def _compute_momentum(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_momentum(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the momentum family on the ``as_of`` bar (omitting non-finite values).
 
     Populates ``rsi`` plus the Stochastic ``stoch_k`` / ``stoch_d``. All calls use
@@ -303,7 +307,7 @@ def _compute_momentum(df: object, config: IndicatorConfig) -> dict[str, float]:
     return out
 
 
-def _compute_volatility(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_volatility(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the volatility family on the ``as_of`` bar (omitting non-finite values).
 
     Populates Bollinger ``bb_pctb`` (%B), ``atr``, and the Keltner ``kc_upper`` /
@@ -347,7 +351,7 @@ def _compute_volatility(df: object, config: IndicatorConfig) -> dict[str, float]
     return out
 
 
-def _compute_volume(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_volume(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the volume family on the ``as_of`` bar (omitting non-finite values).
 
     Populates ``obv_slope`` (the slope of On-Balance Volume over the configured
@@ -382,7 +386,7 @@ def _compute_volume(df: object, config: IndicatorConfig) -> dict[str, float]:
     return out
 
 
-def _compute_candles(df: object) -> dict[str, int]:
+def _compute_candles(df: Any) -> dict[str, int]:
     """Detect candlestick patterns firing on the ``as_of`` (last) bar.
 
     Runs ``df.ta.cdl_pattern(name="all")`` (no ``talib`` kwarg -- that call does not
@@ -480,7 +484,7 @@ def build_indicator_panel(
     file write, not per symbol). The lookup module imports neither ``tuneta`` nor
     ``openbb_backtest``, so it is safe to call on a bare techtrade install.
     """
-    import pandas_ta_classic  # noqa: F401 - registers the pandas ``.ta`` accessor
+    import pandas_ta_classic  # noqa: F401  # pylint: disable=unused-import  # registers the pandas ``.ta`` accessor
 
     if config is None:
         # Lazy import: avoids a hot-path import cycle if any future tuning module
@@ -529,7 +533,7 @@ def _default_ohlcv_fetcher(
     as_of: date,
     *,
     lookback: int = 260,
-    calendar: str = "XNYS",
+    calendar: str = "XNYS",  # pylint: disable=unused-argument  # kept for seam signature parity
 ) -> list:
     """Fetch a symbol's recent OHLCV history from live fmp_cached (integration-only).
 
