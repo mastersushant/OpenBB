@@ -158,8 +158,12 @@ class Order(Data):
         default=None, description="Stop price for stop orders."
     )
     tif: Literal["day", "gtc"] = Field(default="day", description="Time in force.")
-    intent: Literal["entry", "exit_stop", "exit_target", "exit_time", "exit_signal"] = (
-        Field(description="Why the order exists in the plan.")
+    intent: Literal[
+        "entry", "entry_limit", "exit_stop", "exit_target", "exit_time", "exit_signal"
+    ] = Field(description="Why the order exists in the plan.")
+    expiry_bars: int | None = Field(
+        default=None,
+        description="Bars a resting entry_limit stays live before it cancels.",
     )
 
 
@@ -216,6 +220,23 @@ class Recommendation(Data):
         default_factory=list, description="Top contributing factors, ranked."
     )
     caveats: str = Field(description="Caveats / risk notes for the call.")
+    entry_limit_price: Decimal | None = Field(
+        default=None,
+        description=(
+            "Patient (limit) entry: max(EMA-20, entry - ATR); None when no pullback "
+            "entry applies (breakout preset, flat / short plan, or no room above the stop)."
+        ),
+    )
+    entry_limit_expiry_bars: int = Field(
+        default=3, description="Bars the limit entry stays live before it is stale."
+    )
+    limit_position_size: Decimal | None = Field(
+        default=None,
+        description="Shares sized to the same risk budget at the tighter limit stop.",
+    )
+    limit_risk_reward: float | None = Field(
+        default=None, description="Reward-to-risk ratio if filled at the limit entry."
+    )
 
 
 class TradePlan(Data):

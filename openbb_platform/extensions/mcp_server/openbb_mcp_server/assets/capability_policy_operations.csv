@@ -212,6 +212,7 @@ portfolio-venv-core-in-process,GET,/api/v1/techtrade/scan,activatable,techtrade_
 portfolio-venv-core-in-process,POST,/api/v1/techtrade/export,activatable,techtrade_export,False,
 portfolio-venv-core-in-process,POST,/api/v1/techtrade/validate,activatable,techtrade_validate,False,
 portfolio-venv-core-in-process,POST,/api/v1/techtrade/tune,activatable,techtrade_tune,False,
+portfolio-venv-core-in-process,GET,/api/v1/techtrade/replay,activatable,techtrade_replay,False,
 portfolio-venv-core-in-process,GET,/api/v1/techtrade/about,activatable,techtrade_about,False,
 portfolio-venv-core-in-process,GET,/api/v1/uscongress/bills,activatable,uscongress_bills,False,CongressBills
 portfolio-venv-core-in-process,GET,/api/v1/uscongress/bill_text_urls,activatable,uscongress_bill_text_urls,False,

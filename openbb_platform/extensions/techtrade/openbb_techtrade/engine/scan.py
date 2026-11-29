@@ -37,6 +37,7 @@ from datetime import date
 from decimal import Decimal
 
 from openbb_techtrade.engine.execution import build_recommendation
+from openbb_techtrade.engine.journaling import emit, plan_id_for, plan_scope
 from openbb_techtrade.engine.movers import list_movers, resolve_session
 from openbb_techtrade.engine.plan import build_plans
 from openbb_techtrade.execution.broker import (
@@ -82,7 +83,7 @@ def _rank_key(plan: TradePlan) -> tuple[float, str, str]:
     return (-round(abs(score), _RANK_EPSILON), plan.symbol, plan.segment)
 
 
-def scan_segments(
+def scan_segments(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # public command signature
     metric: str = "pct_change",
     top_n: int = 10,
     *,
@@ -156,22 +157,42 @@ def scan_segments(
     risk_kwargs = {"risk": risk} if risk is not None else {}
 
     mover_lists = list_movers(
-        segment=None, metric=metric, top_n=top_n, as_of=session,
+        segment=None,
+        metric=metric,
+        top_n=top_n,
+        as_of=session,
         candidate_fetcher=candidate_fetcher,
     )
 
     plans: list[TradePlan] = []
     for mover_list in mover_lists:
+        for mover in mover_list.movers:
+            emit(
+                "mover_ranked",
+                segment=mover_list.segment,
+                metric=metric,
+                as_of=mover_list.as_of,
+                symbol=mover.symbol,
+                rank=mover.rank,
+                pct_change=mover.pct_change,
+                volume=mover.volume,
+            )
         symbols = [mover.symbol for mover in mover_list.movers]
         if not symbols:
             continue
         try:
             segment_plans = build_plans(
-                symbols=symbols, segment=mover_list.segment, preset=preset,
-                as_of=session, signal_fetcher=signal_fetcher, level_fetcher=level_fetcher,
+                symbols=symbols,
+                segment=mover_list.segment,
+                preset=preset,
+                as_of=session,
+                signal_fetcher=signal_fetcher,
+                level_fetcher=level_fetcher,
                 **risk_kwargs,
             )
-        except Exception as exc:  # noqa: BLE001 - skip-and-continue isolation (design Q-E)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - skip-and-continue isolation (design Q-E)
             warnings.warn(
                 ScanSegmentWarning(mover_list.segment, exc),
                 stacklevel=2,
@@ -185,10 +206,18 @@ def scan_segments(
         actionable = [_with_fills(plan, bars, broker) for plan in actionable]
 
     ranked = sorted(actionable, key=_rank_key)
-    return ranked[:limit] if limit is not None else ranked
+    selected = ranked[:limit] if limit is not None else ranked
+    # Journal the final selection so a replay returns exactly what this scan returned (#157).
+    emit(
+        "scan_completed",
+        plan_ids=[plan_id_for(plan.segment, plan.symbol) for plan in selected],
+    )
+    return selected
 
 
-def _with_fills(plan: TradePlan, bars: dict[str, list], broker: BrokerInterface | None) -> TradePlan:
+def _with_fills(
+    plan: TradePlan, bars: dict[str, list], broker: BrokerInterface | None
+) -> TradePlan:
     """Return ``plan`` with paper fills attached for its symbol's forward window (skip on failure).
 
     Looks up the plan's symbol in ``bars``; when a non-empty forward window and order list are both
@@ -214,6 +243,14 @@ def _with_fills(plan: TradePlan, bars: dict[str, list], broker: BrokerInterface 
     window = bars.get(plan.symbol)
     if not window or not plan.orders:
         return plan
+    with plan_scope(plan_id_for(plan.segment, plan.symbol)):
+        return _fill_plan(plan, window, broker)
+
+
+def _fill_plan(
+    plan: TradePlan, window: list, broker: BrokerInterface | None
+) -> TradePlan:
+    """Simulate and attach fills for ``plan`` (journal events inherit the active plan scope)."""
     try:
         fills = simulate_orders(plan.orders, window, broker=broker)
     except Exception as exc:  # noqa: BLE001 - per-symbol fill isolation (design Q-E)
@@ -223,4 +260,10 @@ def _with_fills(plan: TradePlan, bars: dict[str, list], broker: BrokerInterface 
     # #80 / Q-D filled branch: rebuild the Recommendation off the realized entry so the
     # narrative + R:R + risk_pct_of_notional reflect the actual fill (#77 Q-F freeze + drift).
     refreshed = build_recommendation(filled_plan)
+    emit(
+        "recommendation_built",
+        symbol=plan.symbol,
+        filled=True,
+        recommendation=refreshed,
+    )
     return filled_plan.model_copy(update={"recommendation": refreshed})

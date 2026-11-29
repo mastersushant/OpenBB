@@ -25,13 +25,17 @@ see the real :class:`TradePlan` class (not a stringized annotation) to emit its 
 generated package -- mirroring ``quantitative_router``'s ``data: list[Data]`` convention.
 """
 
+# pylint: disable=import-outside-toplevel  # lazy imports keep the router light and avoid import cycles
+
 from openbb_core.app.model.example import APIEx, PythonEx
 from openbb_core.app.model.obbject import OBBject
 from openbb_core.app.router import Router
 
 from openbb_techtrade.models import Order, TradePlan
 
-router = Router(prefix="", description="Assemble per-symbol technical trade plans and orders.")
+router = Router(
+    prefix="", description="Assemble per-symbol technical trade plans and orders."
+)
 
 
 @router.command(
@@ -82,10 +86,22 @@ def plan(
     OBBject
         OBBject whose ``results`` is a list[TradePlan], one per ranked signal.
     """
-    from openbb_techtrade.engine.plan import build_plans
+    from openbb_techtrade.engine.plan import (
+        build_plans,
+    )
+    from openbb_techtrade.engine.seams import (
+        active_seams,
+    )
 
     return OBBject(
-        results=build_plans(symbols=symbols, segment=segment, preset=preset, risk=risk, as_of=as_of)
+        results=build_plans(
+            symbols=symbols,
+            segment=segment,
+            preset=preset,
+            risk=risk,
+            as_of=as_of,
+            **active_seams("signal_fetcher", "level_fetcher"),
+        )
     )
 
 
@@ -101,7 +117,11 @@ def plan(
         ),
     ],
 )
-def orders(plan: TradePlan) -> OBBject:
+def orders(
+    plan: TradePlan,
+) -> (
+    OBBject
+):  # pylint: disable=redefined-outer-name  # command argument name is public API
     """Materialize the broker-ready order legs of a single trade plan (PRD §9.2, issue #77).
 
     Re-validates the supplied ``plan`` (an in-memory :class:`TradePlan` or one deserialized from
@@ -118,7 +138,9 @@ def orders(plan: TradePlan) -> OBBject:
     OBBject
         OBBject whose ``results`` is a list[Order] (empty for a flat plan).
     """
-    from openbb_techtrade.engine.plan import materialize_orders
+    from openbb_techtrade.engine.plan import (
+        materialize_orders,
+    )
 
     return OBBject(results=materialize_orders(plan))
 
@@ -136,7 +158,11 @@ def orders(plan: TradePlan) -> OBBject:
         ),
     ],
 )
-def simulate(orders: list[Order], bars: list) -> OBBject:
+def simulate(
+    orders: list[Order], bars: list
+) -> (
+    OBBject
+):  # pylint: disable=redefined-outer-name  # command argument name is public API
     """Paper-fill a set of order legs against a forward OHLCV window (PRD §14.1, issue #78).
 
     Drives the #78 :class:`~openbb_techtrade.execution.broker.PaperBroker` over ``bars`` (whose
@@ -159,7 +185,9 @@ def simulate(orders: list[Order], bars: list) -> OBBject:
     OBBject
         OBBject whose ``results`` is a list[Fill] -- the FillList (empty for a flat plan).
     """
-    from openbb_techtrade.execution.broker import simulate as simulate_orders
+    from openbb_techtrade.execution.broker import (
+        simulate as simulate_orders,
+    )
 
     return OBBject(results=simulate_orders(orders, bars))
 
@@ -177,7 +205,7 @@ def simulate(orders: list[Order], bars: list) -> OBBject:
         ),
     ],
 )
-def scan(
+def scan(  # pylint: disable=redefined-outer-name,too-many-positional-arguments  # public command signature
     metric: str = "pct_change",
     top_n: int = 10,
     preset: str = "trend_follow",
@@ -225,9 +253,55 @@ def scan(
         OBBject whose ``results`` is a list[TradePlan], cross-segment ranked (empty when no
         actionable setup is found).
     """
-    from openbb_techtrade.engine.scan import scan_segments
+    from openbb_techtrade.engine.scan import (
+        scan_segments,
+    )
+    from openbb_techtrade.engine.seams import (
+        active_seams,
+    )
 
-    return OBBject(results=scan_segments(
-        metric=metric, top_n=top_n, preset=preset, risk=risk,
-        as_of=as_of, simulate=simulate, limit=limit,
-    ))
+    return OBBject(
+        results=scan_segments(
+            metric=metric,
+            top_n=top_n,
+            preset=preset,
+            risk=risk,
+            as_of=as_of,
+            simulate=simulate,
+            limit=limit,
+            **active_seams(),
+        )
+    )
+
+
+@router.command(
+    methods=["GET"],
+    examples=[
+        APIEx(
+            description="Rebuild the trade plans recorded in a journal file.",
+            parameters={"journal_path": "run-1.ndjson"},
+        ),
+    ],
+)
+def replay(journal_path: str) -> OBBject:
+    """Rebuild trade plans from a recorded journal (PRD J5, issue #157 part B).
+
+    READ-ONLY: parses typed journal events into plans; nothing in the journal is executed and no
+    file is written.
+
+    Parameters
+    ----------
+    journal_path : str
+        Journal file name, relative to ``~/.openbb_platform/journals`` (``.ndjson`` / ``.jsonl``).
+        Absolute paths, ``..`` traversal and symlink escapes are rejected.
+
+    Returns
+    -------
+    OBBject
+        OBBject whose ``results`` is a list[TradePlan] in journal order.
+    """
+    from openbb_techtrade.engine.replay import (
+        replay_plans,
+    )
+
+    return OBBject(results=replay_plans(journal_path))

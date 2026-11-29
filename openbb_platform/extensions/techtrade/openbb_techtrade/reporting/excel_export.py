@@ -38,6 +38,8 @@ snapshot, not raw bytes -- the .xlsx zip carries wall-clock ``docProps``
 timestamps and engine-specific XML quirks that byte-comparison cannot survive).
 """
 
+# pylint: disable=too-many-lines  # single cohesive 6-sheet export module; split deferred
+
 from __future__ import annotations
 
 import os
@@ -213,6 +215,19 @@ SHEET_SPEC: dict[str, list[ColumnSpec]] = {
         ColumnSpec("R:R", lambda p: _rec(p).risk_reward, number_format=_RR_FMT),
         ColumnSpec("Shares", lambda p: _rec(p).position_size, number_format=_QTY_FMT),
         ColumnSpec("Reasoning", lambda p: _truncate(_rec(p).reasoning)),
+        ColumnSpec(
+            "Limit Entry",
+            lambda p: _rec(p).entry_limit_price,
+            number_format=_CURRENCY_FMT,
+        ),
+        ColumnSpec(
+            "Limit Shares",
+            lambda p: _rec(p).limit_position_size,
+            number_format=_QTY_FMT,
+        ),
+        ColumnSpec(
+            "Limit R:R", lambda p: _rec(p).limit_risk_reward, number_format=_RR_FMT
+        ),
     ],
     "Levels": [
         ColumnSpec("Symbol", lambda p: _rec(p).symbol),
@@ -393,7 +408,7 @@ def _summary_rows(
     Q-D option (i)).
     """
     as_of = plans[0].as_of if plans else None
-    segments_counts = {}
+    segments_counts: dict[str, int] = {}
     action_counts = {"BUY": 0, "SELL_SHORT": 0, "HOLD/FLAT": 0}
     rr_actionable: list[float] = []
     validation_count = 0
@@ -489,7 +504,11 @@ def _write_dataframe(
                 cell.number_format = number_format
 
 
-def _autosize_columns(ws, df: pd.DataFrame, header_row: int) -> None:
+def _autosize_columns(
+    ws,
+    df: pd.DataFrame,
+    header_row: int,  # pylint: disable=unused-argument  # kept for call-site compatibility
+) -> None:
     """Set each column width to fit its widest cell (deterministic, content-derived, L6).
 
     Excel column width units are ~character widths; we cap at 60 to keep extreme
@@ -763,7 +782,7 @@ def _write_workbook_xlsxwriter(
 ) -> None:
     """Write the workbook via xlsxwriter -- lazy-imported, best-effort richer (Q-B B1)."""
     # Lazy import -- the dep is optional; only this path pays the cost.
-    import xlsxwriter  # noqa: F401 -- engine resolved by pandas via ExcelWriter
+    import xlsxwriter  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import  # engine resolved by pandas via ExcelWriter
 
     with pd.ExcelWriter(path, engine="xlsxwriter") as writer:
         workbook = writer.book
@@ -872,8 +891,7 @@ def _absolute_path_allowlist() -> tuple[Path, ...]:
 
     bases = [_export_base_dir().resolve(), Path(tempfile.gettempdir()).resolve()]
     # De-duplicate while preserving order.
-    seen: set[Path] = set()
-    return tuple(b for b in bases if not (b in seen or seen.add(b)))
+    return tuple(dict.fromkeys(bases))
 
 
 def _resolve_export_path(cfg_path: str | None, as_of: date | None) -> Path:

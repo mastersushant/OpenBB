@@ -264,11 +264,14 @@
     },
     "Recommendations": {
       "cells": {
-        "max_col": 12,
+        "max_col": 15,
         "max_row": 7,
         "rows": [
           [
             "OpenBB TechTrade - Top-Mover Recommendations - 2024-01-12",
+            null,
+            null,
+            null,
             null,
             null,
             null,
@@ -293,9 +296,15 @@
             null,
             null,
             null,
+            null,
+            null,
+            null,
             null
           ],
           [
+            null,
+            null,
+            null,
             null,
             null,
             null,
@@ -321,7 +330,10 @@
             "Stop %",
             "R:R",
             "Shares",
-            "Reasoning"
+            "Reasoning",
+            "Limit Entry",
+            "Limit Shares",
+            "Limit R:R"
           ],
           [
             "Financials",
@@ -335,7 +347,10 @@
             0,
             0,
             0,
-            "Hold JPM: below the entry threshold."
+            "Hold JPM: below the entry threshold.",
+            null,
+            null,
+            null
           ],
           [
             "Information Technology",
@@ -349,7 +364,10 @@
             3.130148270181219,
             2,
             263,
-            "BUY NVDA: trend confirming."
+            "BUY NVDA: trend confirming.",
+            null,
+            null,
+            null
           ],
           [
             "Materials",
@@ -363,7 +381,10 @@
             3.130148270181219,
             2,
             263,
-            "SELL_SHORT GLD: trend confirming."
+            "SELL_SHORT GLD: trend confirming.",
+            null,
+            null,
+            null
           ]
         ]
       },
@@ -439,6 +460,9 @@
         "Action": "General",
         "Conviction": "General",
         "Entry": "\"$\"#,##0.00",
+        "Limit Entry": "\"$\"#,##0.00",
+        "Limit R:R": "0.0",
+        "Limit Shares": "#,##0",
         "R:R": "0.0",
         "Reasoning": "General",
         "Score": "+0.00;-0.00",

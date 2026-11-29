@@ -35,6 +35,7 @@ from decimal import Decimal
 from typing import Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from openbb_techtrade.engine.journaling import emit
 from openbb_techtrade.models import Fill, Order
 
 #: Order sides that buy (fill at an *adverse-higher* price); the rest sell (adverse-lower).
@@ -55,28 +56,25 @@ class BrokerInterface(Protocol):
     the contract structurally, with no inheritance coupling.
     """
 
-    def submit(self, order: Order, bar: object) -> Fill | None:
-        """Attempt to fill ``order`` against ``bar``; return ``None`` when it does not fill."""
-        ...
+    def submit(self, order: Order, candle: object) -> Fill | None:
+        """Attempt to fill ``order`` against ``candle``; return ``None`` when it does not fill."""
 
     def cancel(self, order_ref: str) -> None:
         """Cancel a resting order by reference (a no-op once filled)."""
-        ...
 
     def positions(self) -> list:
         """Return the broker's current open-position book."""
-        ...
 
 
-def _get(bar: object, key: str) -> object:
+def _get(candle: object, key: str) -> object:
     """Read ``key`` from an OHLCV bar exposing either dict keys or attributes.
 
     Mirrors the dict-or-attribute reader in :mod:`~openbb_techtrade.engine.indicators` so unit
     tests can pass plain dicts while the live path passes provider data objects.
     """
-    if isinstance(bar, dict):
-        return bar.get(key)
-    return getattr(bar, key, None)
+    if isinstance(candle, dict):
+        return candle.get(key)
+    return getattr(candle, key, None)
 
 
 def _dec(value: object) -> Decimal:
@@ -84,7 +82,7 @@ def _dec(value: object) -> Decimal:
     return value if isinstance(value, Decimal) else Decimal(str(value))
 
 
-def _fill_timestamp(bar: object) -> datetime:
+def _fill_timestamp(candle: object) -> datetime:
     """Resolve a fill's tz-aware timestamp from the bar (PRD §14.1 / Q-F).
 
     Uses the bar's own ``timestamp`` when present (normalized to UTC -- a *naive* datetime is
@@ -94,17 +92,21 @@ def _fill_timestamp(bar: object) -> datetime:
     ``datetime`` / ``date`` objects *and* their ISO-string forms, so a REST/JSON-round-tripped bar
     (where the field arrives as a string) resolves identically to an in-memory one.
     """
-    raw = _get(bar, "timestamp")
+    raw = _get(candle, "timestamp")
     if raw is None:
-        raw = _get(bar, "date")
+        raw = _get(candle, "date")
     raw = _coerce_temporal(raw)
     if isinstance(raw, datetime):
         localized = raw if raw.tzinfo is not None else raw.replace(tzinfo=_MARKET_TZ)
         return localized.astimezone(timezone.utc)
     if isinstance(raw, date):
-        close = datetime(raw.year, raw.month, raw.day, _CLOSE_HOUR, 0, tzinfo=_MARKET_TZ)
+        close = datetime(
+            raw.year, raw.month, raw.day, _CLOSE_HOUR, 0, tzinfo=_MARKET_TZ
+        )
         return close.astimezone(timezone.utc)
-    raise ValueError("Bar must carry a 'timestamp' (datetime) or 'date' (date) for the fill stamp.")
+    raise ValueError(
+        "Bar must carry a 'timestamp' (datetime) or 'date' (date) for the fill stamp."
+    )
 
 
 def _coerce_temporal(raw: object) -> object:
@@ -141,8 +143,8 @@ class PaperBroker:
     commission_per_share: Decimal = Decimal("0")
     slippage_bps: Decimal = Decimal("5")
 
-    def submit(self, order: Order, bar: object) -> Fill | None:
-        """Fill ``order`` against ``bar``, or return ``None`` when it does not trigger.
+    def submit(self, order: Order, candle: object) -> Fill | None:
+        """Fill ``order`` against ``candle``, or return ``None`` when it does not trigger.
 
         A ``market`` order references the bar's ``open`` and always fills; a ``stop`` / ``limit``
         exit references its level and fills only when the bar touches it intrabar (§3.1/§3.2). The
@@ -153,7 +155,7 @@ class PaperBroker:
         ----------
         order : Order
             The order leg to fill; its ``order_type`` / ``side`` / level drive the trigger + price.
-        bar : object
+        candle : object
             A duck-typed OHLCV bar (dict or attribute object) carrying ``open`` / ``high`` / ``low``
             and a ``timestamp`` or ``date``.
 
@@ -162,17 +164,19 @@ class PaperBroker:
         Fill | None
             The realized fill, or ``None`` when a contingent exit's level is not touched.
         """
-        reference = self._reference_price(order, bar)
+        reference = self._reference_price(order, candle)
         if reference is None:
             return None
 
         slip_per_share = reference * self.slippage_bps / _BPS
         is_buy = order.side in _BUY_SIDES
-        fill_price = reference + slip_per_share if is_buy else reference - slip_per_share
+        fill_price = (
+            reference + slip_per_share if is_buy else reference - slip_per_share
+        )
         quantity = order.quantity
         return Fill(
             order_ref=f"{order.symbol}:{order.intent}",
-            timestamp=_fill_timestamp(bar),
+            timestamp=_fill_timestamp(candle),
             symbol=order.symbol,
             side=order.side,
             quantity=quantity,
@@ -181,7 +185,7 @@ class PaperBroker:
             slippage=slip_per_share * quantity,
         )
 
-    def cancel(self, order_ref: str) -> None:
+    def cancel(self, order_ref: str) -> None:  # pylint: disable=unused-argument
         """Cancel a resting order by reference (a no-op in the v1 batch simulator)."""
         return None
 
@@ -189,7 +193,7 @@ class PaperBroker:
         """Return the broker's open-position book (empty for the stateless paper broker)."""
         return []
 
-    def _reference_price(self, order: Order, bar: object) -> Decimal | None:
+    def _reference_price(self, order: Order, candle: object) -> Decimal | None:
         """Return the pre-slippage reference price, or ``None`` when a contingent exit is untouched.
 
         ``market`` -> bar ``open`` (always fills). ``stop`` -> the stop level when the bar trades
@@ -197,27 +201,57 @@ class PaperBroker:
         when reached (long ``high >= limit`` / short ``low <= limit``).
         """
         if order.order_type == "market":
-            return _dec(_get(bar, "open"))
+            return _dec(_get(candle, "open"))
 
         is_buy = order.side in _BUY_SIDES
         if order.order_type == "stop":
             level = order.stop_price
             if level is None:
                 return None
-            high, low = _dec(_get(bar, "high")), _dec(_get(bar, "low"))
+            high, low = _dec(_get(candle, "high")), _dec(_get(candle, "low"))
             triggered = high >= level if is_buy else low <= level
             return level if triggered else None
         if order.order_type == "limit":
             level = order.limit_price
             if level is None:
                 return None
-            high, low = _dec(_get(bar, "high")), _dec(_get(bar, "low"))
+            high, low = _dec(_get(candle, "high")), _dec(_get(candle, "low"))
             triggered = low <= level if is_buy else high >= level
-            return level if triggered else None
+            if not triggered:
+                return None
+            if order.intent == "entry_limit":
+                # A resting entry fills at the limit, or at a better open on a gap through it.
+                opened = _dec(_get(candle, "open"))
+                return min(opened, level) if is_buy else max(opened, level)
+            return level
         return None
 
 
-def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None = None) -> list[Fill]:
+def simulate(
+    orders: list[Order],
+    bars: list,
+    *,
+    broker: BrokerInterface | None = None,
+    cancellations: list[dict] | None = None,
+) -> list[Fill]:
+    """Paper-fill ``orders`` across ``bars`` (see :func:`_simulate`), journaling each fill.
+
+    Emits one ``fill_simulated`` event per realized fill when a journal context is active
+    (:mod:`openbb_techtrade.engine.journaling`); otherwise identical to :func:`_simulate`.
+    """
+    fills = _simulate(orders, bars, broker=broker, cancellations=cancellations)
+    for fill in fills:
+        emit("fill_simulated", symbol=fill.symbol, fill=fill)
+    return fills
+
+
+def _simulate(
+    orders: list[Order],
+    bars: list,
+    *,
+    broker: BrokerInterface | None = None,
+    cancellations: list[dict] | None = None,
+) -> list[Fill]:
     """Paper-fill ``orders`` across a forward bar window, returning the realized FillList (§14.1).
 
     ``bars[0]`` is the next-bar-open session *t+1*: the ``entry`` leg fills there, then the
@@ -231,7 +265,10 @@ def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None 
     OHLCV simulator has no forward signal chain to re-evaluate per bar, so that leg is skipped (its
     live realization belongs to the swap-in broker / live path, §14.1). The signal bar *t* is never
     read, so the result is no-look-ahead by construction. An empty order list (a flat plan) yields
-    ``[]``.
+    ``[]``. An ``entry_limit`` leg (limit entry) instead rests for ``expiry_bars`` bars (all bars
+    when ``None``): it fills on the first bar whose low reaches the limit (at ``min(open, limit)``)
+    and the exit walk starts on that bar; if no bar fills it, it cancels and a
+    ``{"order_ref", "reason": "expired", "bars"}`` record is appended to ``cancellations``.
 
     Parameters
     ----------
@@ -241,6 +278,8 @@ def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None 
         The forward OHLCV window starting at *t+1*; each bar is a duck-typed dict / object.
     broker : BrokerInterface | None, optional
         The broker to fill through; defaults to a zero-commission, 5 bps :class:`PaperBroker`.
+    cancellations : list[dict] | None, optional
+        Out-list receiving a record for each limit entry that expired unfilled.
 
     Returns
     -------
@@ -253,24 +292,47 @@ def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None 
     broker = broker or PaperBroker()
     by_intent = {order.intent: order for order in orders}
 
+    start = 0
     entry = by_intent.get("entry")
-    if entry is None:
-        return []
-    entry_fill = broker.submit(entry, bars[0])
+    if entry is not None:
+        entry_fill = broker.submit(entry, bars[0])
+    else:
+        entry = by_intent.get("entry_limit")
+        if entry is None:
+            return []
+        live = bars if entry.expiry_bars is None else bars[: entry.expiry_bars]
+        entry_fill = None
+        for start, candle in enumerate(live):
+            entry_fill = broker.submit(entry, candle)
+            if entry_fill is not None:
+                break
+        if entry_fill is None:
+            broker.cancel(f"{entry.symbol}:{entry.intent}")
+            if cancellations is not None:
+                cancellations.append(
+                    {
+                        "order_ref": f"{entry.symbol}:{entry.intent}",
+                        "reason": "expired",
+                        "bars": len(live),
+                    }
+                )
+            return []
     if entry_fill is None:
         return []
     fills = [entry_fill]
 
     stop = by_intent.get("exit_stop")
     target = by_intent.get("exit_target")
-    for bar in bars:  # stop checked before target -> conservative stop-wins tie-break
+    for candle in bars[
+        start:
+    ]:  # stop checked before target -> conservative stop-wins tie-break
         if stop is not None:
-            stop_fill = broker.submit(stop, bar)
+            stop_fill = broker.submit(stop, candle)
             if stop_fill is not None:
                 fills.append(stop_fill)
                 return fills
         if target is not None:
-            target_fill = broker.submit(target, bar)
+            target_fill = broker.submit(target, candle)
             if target_fill is not None:
                 fills.append(target_fill)
                 return fills

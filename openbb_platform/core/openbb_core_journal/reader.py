@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from openbb_core_journal.errors import SchemaVersionError
 from openbb_core_journal.event import CURRENT_SCHEMA_VERSION, JournalEvent
@@ -57,9 +57,20 @@ class JournalReader:
     def __init__(self, journal_path: Path) -> None:
         self.journal_path: Path = Path(journal_path)
 
-    def stream(
-        self, event_types: list[str] | None = None
-    ) -> Iterator[JournalEvent]:
+    def _skip(self, lineno: int, reason: str, exc: BaseException | None) -> None:
+        """Log a skipped line without leaking the path or any line content."""
+        _log.warning(
+            "journal %s line %d: %s, skipping (%s)",
+            self.journal_path.name,
+            lineno,
+            reason,
+            type(exc).__name__ if exc is not None else "NonObject",
+        )
+        _log.debug(
+            "journal %s line %d: skipped (%s)", self.journal_path.name, lineno, reason
+        )
+
+    def stream(self, event_types: list[str] | None = None) -> Iterator[JournalEvent]:
         """Yield JournalEvents from the journal file.
 
         Malformed lines are skipped + logged; empty lines are silently skipped.
@@ -75,10 +86,10 @@ class JournalReader:
                 try:
                     payload = json.loads(stripped)
                 except json.JSONDecodeError as exc:
-                    _log.warning(
-                        "journal %s line %d: malformed JSON, skipping (%s)",
-                        self.journal_path, lineno, exc,
-                    )
+                    self._skip(lineno, "malformed JSON", exc)
+                    continue
+                if not isinstance(payload, dict):
+                    self._skip(lineno, "not a JSON object", None)
                     continue
                 # Enforce schema version BEFORE model_validate — a future-versioned
                 # event might have added required fields our subclass doesn't
@@ -96,15 +107,14 @@ class JournalReader:
                     )
                 try:
                     yield JournalEvent.model_validate(payload)
-                except Exception as exc:  # noqa: BLE001 — validation errors + subclass errors
-                    _log.warning(
-                        "journal %s line %d: validation failed, skipping (%s)",
-                        self.journal_path, lineno, exc,
-                    )
+                except (
+                    Exception
+                ) as exc:  # noqa: BLE001 — validation errors + subclass errors
+                    self._skip(lineno, "validation failed", exc)
                     continue
 
     def read_all(self) -> list[JournalEvent]:
-        """Convenience: eagerly materialize the whole journal.
+        """Eagerly materialize the whole journal (convenience wrapper).
 
         Prefer stream() for large journals. read_all() is fine for tests and
         small artifacts (< ~100k events).
