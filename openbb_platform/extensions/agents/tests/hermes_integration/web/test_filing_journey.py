@@ -187,12 +187,81 @@ def test_reconcile_arguments_never_carry_pipeline_output():
     }
 
 
-def test_filing_stages_recompute_on_resume():
-    """Every #1350 stage feeds a later one, so each is recomputed on resume."""
-    from openbb_agents.hermes_integration import workflow_runner
+class _Crash(BaseException):
+    """Stands in for a killed worker: escapes every ``except Exception``."""
 
-    pure = workflow_runner._PURE_TOOLS  # pylint: disable=protected-access
-    for stage in _manifest().stages:
-        tool = _document()["capabilities"][stage.capabilities[0]]["tool"]
-        if stage.kind == "analysis":
-            assert tool in pure, tool
+
+@pytest.fixture
+def stores(tmp_path, monkeypatch):
+    """Temporary run store and artifact root shared by crash and resume."""
+    monkeypatch.setenv("OPENBB_STORY_RUN_STORE", str(tmp_path / "runs.sqlite"))
+    monkeypatch.setenv("OPENBB_STORY_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
+    return tmp_path
+
+
+def _execute(vendor: dict, *, crash_after=None, resume_run_id=None):
+    """Run the shipped workflow through ``run_workflow`` over counted seams."""
+    from openbb_agents.hermes_integration import workflow_runner
+    from openbb_agents.hermes_integration.web.filing_journey import fixture_seams
+
+    data = json.loads(FIXTURE.read_text("utf-8"))
+    calls: list[str] = []
+    seen: dict[str, str] = {}
+
+    def hook(run_id, stage_id):
+        seen["run_id"] = run_id
+        if stage_id == crash_after:
+            raise _Crash(stage_id)
+
+    with fixture_seams(calls, data["companyfacts"], vendor):
+        try:
+            result = asyncio.run(
+                workflow_runner._run_in_process(  # pylint: disable=protected-access
+                    _document(),
+                    workflow_runner.synthetic_inputs(WID),
+                    "portfolio-ops",
+                    resume_run_id=resume_run_id,
+                    after_stage=hook,
+                )
+            )
+        except _Crash:
+            result = None
+    return result, calls, seen.get("run_id")
+
+
+def test_resume_after_crash_recomputes_every_filing_stage(stores):
+    """Crash once ``memo`` is checkpointed; the resume recomputes all sources."""
+    vendor = json.loads(FIXTURE.read_text("utf-8"))["vendor"]
+    crashed, calls, run_id = _execute(vendor, crash_after="memo")
+    assert crashed is None and run_id
+    assert calls == ["_company_facts", "_vendor_snapshot", "run_full_analysis"]
+    result, calls, _ = _execute(vendor, resume_run_id=run_id)
+    assert result.run_id == run_id and result.outcome == "succeeded", result
+    reused = {s.stage_id: s.reused for s in result.stages}
+    assert reused == {
+        "filing": True,
+        "reconcile": True,
+        "analysis": True,
+        "phases": True,
+        "memo": True,
+        "reconcile_table": False,
+        "phases_table": False,
+        "memo_table": False,
+        "checkpoint": False,
+    }
+    # Reused stages are recomputed (not read from a cache), in order.
+    assert calls == ["_company_facts", "_vendor_snapshot", "run_full_analysis"]
+
+
+def test_resume_with_changed_vendor_data_fails_closed(stores):
+    """A recomputed vendor check that differs from its checkpoint fails resume."""
+    vendor = json.loads(FIXTURE.read_text("utf-8"))["vendor"]
+    _, _, run_id = _execute(vendor, crash_after="reconcile")
+    drifted = {**vendor, "shares_outstanding": 36000000}
+    result, calls, _ = _execute(drifted, resume_run_id=run_id)
+    status = {s.stage_id: (s.status, s.error) for s in result.stages}
+    assert status["filing"] == ("succeeded", None)
+    assert status["reconcile"] == ("failed", "resume_output_mismatch")
+    assert status["analysis"][0] == "not_run"
+    assert not result.succeeded
+    assert "run_full_analysis" not in calls

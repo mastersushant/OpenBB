@@ -28,6 +28,25 @@ catalog/admission). Synthetic and recorded public filing shapes only. No live DB
 - Reuse the #1348 policy-asset pattern for any new story tools (rule paths, CSV rows + CSV sha, story-analytics members,
   contract pins); new tools read-only.
 - Reverse-verify every load-bearing test (CLAUDE.md Testing Rules 7/11).
+- Fix round (2026-11-28, review F1-F8):
+  - F1: duration concepts (`CostOfRevenue`, `OperatingIncomeLoss`, `FairValueAdjustmentOfWarrants`,
+    `WeightedAverageNumberOfDilutedSharesOutstanding`) need a `start` and a 350-380 day span; instant concepts
+    are unchanged. Distinct annual values sharing one end (after the latest-filed rule) are never chosen: new
+    closed code `period_ambiguous` (subject `<concept>@<end>`), and that period is not compared (no existing code
+    fit: `period_not_matched` means the vendor period has no filing fact).
+  - F2: the vendor seam echoes estimate `date`s (`VendorSnapshot.estimate_dates`; no provider declares a fiscal
+    year). The fiscal year is derived against the filing (section 2, row 8). The seam's field map is pinned by a
+    contract test on the real fmp_cached fetchers' data models; it found the income field is
+    `total_operating_income` (not `operating_income`), now mapped.
+  - F3: cover facts are de-duplicated by (end, value), latest-filed accession kept, before the class gate.
+  - F4/F5: `symbol` uses the evidence pattern and must equal `filing.symbol` (422 `symbol_mismatch`); `as_of` is
+    a validated ISO date and filing rows filed after it are ignored (cover and annual).
+  - F6: a vendor-snapshot error yields every check `unknown` / `vendor_value_missing` (exception type logged only).
+  - F7: SEC read via aiohttp, 60 s total timeout, 50 MB cap on the decompressed body, no redirects; failure reads
+    as `source_unavailable`.
+  - Split: models and vocabularies moved to `story_adapters/filing_models.py` (imported one way only).
+  - Input schemas of `story_filing_evidence`, `story_vendor_reconciliation`, `story_reconcile_memo` changed
+    (tools new in this branch): pins refreshed in `contract_schema_pins.json` and the workflow manifest.
 
 ## 1. Mapping (T01)
 
@@ -54,13 +73,19 @@ Taken verbatim from spec W2 reviewer feedback / plan `VendorReconciliationReport
 | 5 | `cash` | `CashAndCashEquivalentsAtCarryingValue` FY end | `BalanceSheet.cash_and_cash_equivalents` | match/discrepancy at matched period |
 | 6 | `fair_value_gains` | `FairValueAdjustmentOfWarrants`, `OperatingIncomeLoss` FY | `IncomeStatement.operating_income` | no warrant tag → not_applicable; vendor ≈ filing op. income → match; else discrepancy |
 | 7 | `diluted_shares` | `WeightedAverageNumberOfDilutedSharesOutstanding` per FY | `weighted_average_diluted_shares_outstanding` per FY | vendor value repeated over ≥3 periods: filing differs → discrepancy `stale_repeated`; filing repeats too → diagnostic `repeated_shares` (legitimate); filing absent → diagnostic; else per-period compare |
-| 8 | `estimate_coverage` | latest 10-K `fy` | `AnalystEstimates` fiscal years | `fy+1` missing → diagnostic `estimate_period_missing` (not proof of error) |
+| 8 | `estimate_coverage` | latest 10-K `fy` | `AnalystEstimates` `date` → fiscal year (rule below) | `fy+1` missing → diagnostic `estimate_period_missing` (not proof of error) |
 
-Basis: annual (10-K, `fp == FY`) duration facts; matched on exact period end date; units `USD` / `shares` only (other
+Estimate fiscal year: anchor = latest annual period end reported with the latest `fy`; an estimate `date` belongs
+to the first fiscal-year end (anchor month/day) on or after it, with 7 days slack for 52/53-week years; its label is
+that end's year plus (`latest_fy` - anchor year). So a fiscal year ending in January carries the prior calendar
+year's label when the filer labels it so (FY2024 ends 2025-02-01), and its own year when the filer does.
+
+Basis: annual (10-K, `fp == FY`) facts filed on or before `as_of`; duration concepts only with a 350-380 day span
+(a Q4 row inside a 10-K is not annual); matched on exact period end date; units `USD` / `shares` only (other
 unit → `unit_mismatch`); when several filings report the same (concept, start, end) the latest-filed value is used and
 `restated` is recorded (both values kept in the evidence). Tolerance constant `MATCH_TOLERANCE = 0.01`.
 Status vocabulary: `match`, `discrepancy`, `diagnostic`, `unknown`, `not_applicable`. Limitation vocabulary (closed):
-`source_unavailable`, `truncated_filing`, `unsupported_tag`, `period_not_matched`, `share_class_ambiguous`,
+`source_unavailable`, `truncated_filing`, `unsupported_tag`, `period_not_matched`, `period_ambiguous`, `share_class_ambiguous`,
 `unit_mismatch`, `restated`, `repeated_shares`, `vendor_value_missing`, `estimate_period_missing`.
 Missing concept → `unsupported_tag` (no fallback to alternative tags = no unselected heuristic). A company-facts payload
 without `facts` or without the `dei`/`us-gaap` taxonomy → `truncated_filing`. Vendor values are echoed, never modified.
@@ -115,9 +140,10 @@ Tolerance 1% of the larger magnitude.
 4. COGS: 2024 300M = 300M; 2025 380M vs 400M (5%) → discrepancy. Vendor 2023 has no filing COGS → `period_not_matched`.
 5. cash: 2024 80M = 80M; 2025 10-K 90M, 10-K/A (filed later) 92M → filing 92M (`restated`, prior 90M) = vendor 92M → match.
 6. fair value: warrant tag present (20M); op. income 2024 100M = 100M, 2025 vendor 140M vs 120M → discrepancy.
-7. diluted: vendor 99M in 2023/2024/2025 (run of 3 → `repeated_shares`); filing 95M/97M/99M; 2023 95 vs 99 (4.2%) →
+7. diluted: vendor 99M in 2023/2024/2025 (run of 3 → `repeated_shares`); filing 95M/97M/99M; 2023 95 vs 99 (4.04% of 99) →
    discrepancy. Variant: filing 99M ×3 → all match and filing repeats → diagnostic. Truncated filing → diagnostic.
-8. estimates: latest 10-K fy 2025 → FY2026 not in [2024, 2025] → diagnostic `estimate_period_missing`.
+8. estimates: latest 10-K fy 2025 (anchor 2025-12-31) → dates 2024-12-31, 2025-12-31 → FY2024, FY2025; FY2026
+   not in [2024, 2025] → diagnostic `estimate_period_missing`.
 Memo: differences = cover(p1,p4) + float(p1,p4) + preferred(p4) + COGS(p2) + fair value(p2) + diluted(p4) + estimates(p1,p7)
 = 10 rows; p7 did not run (stopped at p4) → `abstained`. Gates p1–p3 PASS, p4 FAIL, p5–p7 UNKNOWN; 8 + 7 = 15 rows.
 
