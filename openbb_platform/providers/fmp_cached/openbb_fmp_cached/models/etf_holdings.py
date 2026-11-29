@@ -2,7 +2,8 @@
 
 Fallback chain (L3 of the design): MySQL cache -> FMP API -> issuer-file
 (SSGA SPDRs today, extensible to iShares/Vanguard) -> SEC N-PORT bulk index
-(deferred to a follow-up bead; ``_try_nport`` is a stub returning ``[]``).
+(``_try_nport`` reads the local ``nport_index`` first, then falls back to a
+live SEC N-PORT fetch).
 
 Every tier normalizes to dict rows compatible with ``EtfHoldingsData``;
 ``data_source`` records provenance. The cache reuses the existing
@@ -242,10 +243,55 @@ async def _try_issuer(symbol: str) -> list[dict]:
         return []
 
 
-async def _try_nport(symbol: str) -> list[dict]:
-    """SEC N-PORT tier — authoritative ETF look-through for #1459.
+def _nport_index_rows(symbol: str) -> list[dict]:
+    """Read holdings from the local ``nport_index`` store (read-only, #68).
 
-    Wired to ``SecNportDisclosureFetcher`` (same fetcher powering
+    Maps index columns to the tier row contract. ``pct_nav`` is already in
+    percent form (0-100), so it is passed through unscaled. Never raises:
+    any import/DB error yields ``[]`` so the caller falls through to SEC.
+    """
+    try:
+        # pylint: disable=import-outside-toplevel
+        from openbb_sec.utils.nport_index import (  # noqa: PLC0415
+            holdings_for_fund,
+        )
+
+        index_rows = holdings_for_fund(symbol) or []
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("N-PORT index %s unavailable: %s", symbol, exc)
+        return []
+
+    def _num(val: Any) -> float | None:
+        return float(val) if val is not None else None
+
+    rows: list[dict] = []
+    for rec in index_rows:
+        sym = rec.get("ticker") or rec.get("cusip") or rec.get("isin")
+        if not sym:
+            continue
+        rows.append(
+            {
+                "symbol": str(sym).strip().upper(),
+                "name": rec.get("issuer_name"),
+                "weight": _num(rec.get("pct_nav")),
+                "cusip": rec.get("cusip"),
+                "isin": rec.get("isin"),
+                "balance": _num(rec.get("units")),
+                "value": _num(rec.get("value_usd")),
+                "country": None,
+                "data_source": "sec_nport",
+            }
+        )
+    return rows
+
+
+async def _try_nport(symbol: str) -> list[dict]:
+    """SEC N-PORT tier — authoritative ETF look-through for #1459 / #68.
+
+    Reads the local ``nport_index`` store first; when it has no rows for
+    the fund (or errors), falls back to the live SEC fetch below.
+
+    The live fallback is wired to ``SecNportDisclosureFetcher`` (same fetcher powering
     ``obb.etf.nport_disclosure(provider="sec")``) so that when the FMP
     and issuer tiers both come up empty, we still return the ~99% of
     ETF NAV that N-PORT filings disclose.
@@ -265,6 +311,9 @@ async def _try_nport(symbol: str) -> list[dict]:
     """
     if not symbol:
         return []
+    indexed = await asyncio.to_thread(_nport_index_rows, symbol)
+    if indexed:
+        return indexed
     try:
         # Lazy import — the SEC provider pulls a heavy XML stack
         # (aiohttp_client_cache, xmltodict, pandas). Not needed unless
@@ -289,7 +338,7 @@ async def _try_nport(symbol: str) -> list[dict]:
     skipped_no_id = 0
     for rec in records:
         # SecNportDisclosureData or bare dict — accept both.
-        d = rec.model_dump() if hasattr(rec, "model_dump") else dict(rec)
+        d = rec.model_dump() if hasattr(rec, "model_dump") else dict(rec)  # type: ignore[arg-type]
         # SEC N-PORT rows often ship without a ``symbol`` (ticker not
         # required in the filing) — many funds file with only ``name`` +
         # ``cusip`` + ``lei`` + ``isin``. Fall through to those in
@@ -384,7 +433,7 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             _store_etf_holdings(symbol, issuer_rows, data_source=tag)
             return issuer_rows
 
-        # Tier 3: SEC N-PORT (stub)
+        # Tier 3: SEC N-PORT (local nport_index, then live SEC fetch)
         nport_rows = await _try_nport(symbol)
         if nport_rows:
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")

@@ -831,3 +831,67 @@ async def test_profile_lookup_db_error_still_walks_tiers(caplog):
         )
     assert len(result) == 1
     fmp.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# _try_nport reads the local nport_index first (#68)
+# ---------------------------------------------------------------------------
+
+_IDX = "openbb_sec.utils.nport_index.holdings_for_fund"
+_SEC = "openbb_sec.models.nport_disclosure.SecNportDisclosureFetcher"
+
+
+def _index_row(ticker="AAPL", pct=7.5):
+    return {
+        "ticker": ticker,
+        "cusip": "037833100",
+        "isin": None,
+        "issuer_name": "Apple Inc.",
+        "units": 10,
+        "value_usd": 1000,
+        "pct_nav": pct,
+    }
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_hit_skips_sec():
+    """Index rows are returned (percent weight) and SEC is never called."""
+    with patch(_IDX, return_value=[_index_row()]), patch(
+        f"{_SEC}.aextract_data", new=AsyncMock(side_effect=AssertionError("SEC"))
+    ):
+        rows = await _try_nport("qqq")
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "AAPL"
+    assert rows[0]["weight"] == pytest.approx(7.5)
+    assert rows[0]["balance"] == 10.0
+    assert rows[0]["data_source"] == "sec_nport"
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_empty_falls_back_to_sec():
+    """No index rows -> the existing SEC fetcher path is used."""
+    import types
+
+    rec = types.SimpleNamespace(
+        model_dump=lambda: {"symbol": "msft", "weight": 0.05, "name": "MSFT"}
+    )
+    sec = AsyncMock(return_value=[])
+    with patch(_IDX, return_value=[]), patch(f"{_SEC}.aextract_data", new=sec), patch(
+        f"{_SEC}.transform_data", return_value=[rec]
+    ):
+        rows = await _try_nport("qqq")
+    sec.assert_awaited_once()
+    assert rows[0]["symbol"] == "MSFT"
+    assert rows[0]["weight"] == pytest.approx(5.0)
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_error_falls_back_without_raising():
+    """A DB error in the index -> SEC path, no exception."""
+    sec = AsyncMock(return_value=[])
+    with patch(_IDX, side_effect=RuntimeError("db down")), patch(
+        f"{_SEC}.aextract_data", new=sec
+    ), patch(f"{_SEC}.transform_data", return_value=[]):
+        rows = await _try_nport("qqq")
+    sec.assert_awaited_once()
+    assert rows == []
