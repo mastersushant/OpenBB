@@ -31,7 +31,10 @@ from openbb_core.provider.abstract.fetcher import Fetcher
 from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import ConfigDict, Field
 
-from openbb_fmp_cached.models.search_endpoints import _SearchFetcherBase
+from openbb_fmp_cached.models.search_endpoints import (
+    _DateRangeQueryParams,
+    _SearchFetcherBase,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +82,16 @@ class _IndustrySnapshotQueryParams(_DateQueryParams, _ExchangeFilterMixin):
     industry: str | None = Field(default=None, description="Only this industry.")
 
 
-class _SectorHistoryQueryParams(_SectorQueryParams, _ExchangeFilterMixin):
-    """One sector (``from``/``to`` arrive as extras)."""
+class _SectorHistoryQueryParams(
+    _SectorQueryParams, _DateRangeQueryParams, _ExchangeFilterMixin
+):
+    """One sector over an optional date window."""
 
 
-class _IndustryHistoryQueryParams(_IndustryQueryParams, _ExchangeFilterMixin):
-    """One industry (``from``/``to`` arrive as extras)."""
+class _IndustryHistoryQueryParams(
+    _IndustryQueryParams, _DateRangeQueryParams, _ExchangeFilterMixin
+):
+    """One industry over an optional date window."""
 
 
 # ---------------------------------------------------------------------------

@@ -370,7 +370,7 @@ async def test_required_only_call_sends_the_same_two_arguments_as_before(
         assert args[0] != "", (model, "primary value was dropped")
     # optional fields default to "not sent"; only defaulted required-like ones
     # (page=0 on the 8-K feed) may appear
-    assert set(kwargs) <= {"page"}, (model, kwargs)
+    assert set(kwargs) <= {"page", "limit", "_unkeyed"}, (model, kwargs)
 
 
 @pytest.mark.asyncio

@@ -34,9 +34,11 @@ async def _dispatch(
     )
 
 
-def _reject_unknown(arguments: frozenset[str]):
+def _reject_unknown(arguments: frozenset[str], cached_arguments: frozenset[str]):
     async def dependency(request: Request) -> None:
-        unknown = set(request.query_params) - {"provider"} - arguments
+        provider = request.query_params.get("provider")
+        allowed = cached_arguments if provider == "fmp_cached" else arguments
+        unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -47,14 +49,19 @@ def _reject_unknown(arguments: frozenset[str]):
 
 
 def _command(
-    model: str, description: str, arguments: frozenset[str] = frozenset({"symbol"})
+    model: str,
+    description: str,
+    arguments: frozenset[str] = frozenset({"symbol"}),
+    cached_arguments: frozenset[str] | None = None,
 ):
     def decorator(func):
         func.__doc__ = description
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments))],
+            dependencies=[
+                Depends(_reject_unknown(arguments, cached_arguments or arguments))
+            ],
             examples=[APIEx(parameters={"provider": "fmp_cached", "symbol": "AAPL"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -91,6 +98,7 @@ async def ratings_snapshot(
 @_command(
     "RatingsHistorical",
     "Get historical ratings.",
+    frozenset({"symbol"}),
     frozenset({"symbol", "limit"}),
 )
 async def ratings_historical(
@@ -125,6 +133,7 @@ async def grades(
 @_command(
     "GradesHistorical",
     "Get historical analyst grade counts.",
+    frozenset({"symbol"}),
     frozenset({"symbol", "limit"}),
 )
 async def grades_historical(

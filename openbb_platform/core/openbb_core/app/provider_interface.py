@@ -32,6 +32,9 @@ from pydantic.fields import FieldInfo
 
 TupleFieldType = tuple[str, type | None, Any | None]
 
+#: Wire names kept when two providers declare the same aliased field.
+_KEPT_WIRE_ALIASES = frozenset({"from", "to"})
+
 
 @dataclass
 class DataclassField:
@@ -228,11 +231,21 @@ class ProviderInterface(metaclass=SingletonMeta):
             new_desc = f"{curr_desc};\n    {inc_desc}"
 
         QF: Callable = Query if query else FieldInfo  # type: ignore[assignment]
+        # The date-window wire names "from"/"to" can only exist as aliases of
+        # from_date/to_date. Keep them, or a window shared by two providers silently
+        # turns into "from_date"/"to_date". Other aliases keep their long-standing
+        # behaviour: the merged field uses the Python name.
+        alias = getattr(current.default, "alias", None) or getattr(
+            incoming.default, "alias", None
+        )
+        if alias not in _KEPT_WIRE_ALIASES:
+            alias = None
         merged_default = QF(
             default=getattr(current.default, "default", None),
             title=providers,
             description=new_desc,
             json_schema_extra=json_schema_extra,
+            alias=alias,
         )
 
         merged_type: type | None = (

@@ -215,7 +215,7 @@ def test_feed_keeps_every_item_forever_and_the_listing_briefly(writer):
     canonical = json.dumps(items[0], ensure_ascii=False, sort_keys=True)
     expected_id = hashlib.sha256(canonical.encode()).hexdigest()
     assert {r[1] for r in many_rows} >= {expected_id}
-    assert {r[0] for r in many_rows} == {"news/stock-latest"}
+    assert {r[0] for r in many_rows} == {"/news/stock-latest"}  # MCP family
 
 
 def test_empty_answer_is_not_stored_and_is_logged(writer, caplog):
@@ -268,3 +268,96 @@ def test_recorded_fixture_round_trips_through_the_store(writer):
     )
     ((_, params),) = writer.statements
     assert json.loads(gzip.decompress(_row(params)["body"])) == rows
+
+
+def _load_mcp_store():
+    spec = importlib.util.spec_from_file_location(
+        "_mcp_store_for_feed_parity",
+        _MCP_PKG / "openbb_fmp_cached_mcp" / "store.py",
+    )
+    if spec is None or spec.loader is None or not _MCP_PKG.exists():
+        pytest.skip("fmp_cached_mcp sources are not part of this checkout")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return module
+
+
+def test_feed_items_have_the_same_family_and_ids_as_the_mcp_store(writer):
+    """The MCP server stores feed items under the path with its leading slash."""
+    mcp = _load_mcp_store()
+    rows = [
+        {"symbol": "A", "title": "one", "url": "u1"},
+        {"symbol": "B", "title": "two", "url": "u2"},
+        {"symbol": "A", "title": "one", "url": "u1"},
+    ]
+    mcp_store = mcp.Store(mcp.SqliteDatabase(":memory:"))
+    mcp_store.create_tables()
+    mcp_store.put_feed_items("/news/stock-latest", rows)
+    expected = {
+        (r["family"], r["item_id"], r["row_json"])
+        for r in mcp_store.dump(mcp.FEED_ITEM_TABLE)
+    }
+    store.persist_raw_response("news/stock-latest", {"limit": 3}, rows, now=_NOW)
+    ((_, many_rows),) = writer.many
+    assert {(r[0], r[1], r[2]) for r in many_rows} == expected
+
+
+# --- store-down circuit breaker ---------------------------------------------------
+
+
+class OperationalError(Exception):
+    """Same name as the MySQL driver's outage error (matched by name)."""
+
+
+class DataError(Exception):
+    """A rejected statement, not an outage."""
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = {"t": 1000.0}
+    monkeypatch.setattr(store, "_monotonic", lambda: now["t"])
+    monkeypatch.setattr(store._BREAKER, "until", None)
+    return now
+
+
+def test_second_write_inside_the_window_does_not_touch_the_database(writer, clock):
+    writer.fail = OperationalError(2003)
+    row = [{"symbol": "AAPL"}]
+    assert not store.persist_raw_response("grades", {"symbol": "A"}, row, now=_NOW)
+    assert writer.tables_ensured == 1
+    clock["t"] += store.STORE_RETRY_S - 1
+    assert not store.persist_raw_response("grades", {"symbol": "B"}, row, now=_NOW)
+    assert writer.tables_ensured == 1, "no connection attempt while the store is down"
+
+
+def test_writes_resume_after_the_backoff(writer, clock):
+    writer.fail = OperationalError(2003)
+    row = [{"symbol": "AAPL"}]
+    store.persist_raw_response("grades", {"symbol": "A"}, row, now=_NOW)
+    writer.fail = None
+    clock["t"] += store.STORE_RETRY_S + 1
+    assert store.persist_raw_response("grades", {"symbol": "B"}, row, now=_NOW)
+    assert writer.tables_ensured == 2
+
+
+def test_a_rejected_statement_is_not_an_outage(writer, clock):
+    writer.fail = DataError(1406)
+    row = [{"symbol": "AAPL"}]
+    assert not store.persist_raw_response("grades", {"symbol": "A"}, row, now=_NOW)
+    writer.fail = None
+    assert store.persist_raw_response("grades", {"symbol": "B"}, row, now=_NOW)
+
+
+def test_outage_is_logged_once_per_window(writer, clock, caplog):
+    writer.fail = OperationalError(2003)
+    row = [{"symbol": "AAPL"}]
+    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+        for symbol in "ABC":
+            store.persist_raw_response("grades", {"symbol": symbol}, row, now=_NOW)
+    unavailable = [r for r in caplog.records if "store unavailable" in r.getMessage()]
+    assert len(unavailable) == 1

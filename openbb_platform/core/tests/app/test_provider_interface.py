@@ -162,3 +162,38 @@ def test_create_field_explicit_choices_not_overwritten():
     extra = result.default.json_schema_extra
     # The explicit single-item choices list must be preserved, not expanded to both values
     assert extra["oecd"]["choices"] == ["annual"]
+
+
+def _window_field(provider: str, alias: str | None):
+    from fastapi import Query
+    from openbb_core.app.provider_interface import DataclassField
+
+    return DataclassField(
+        "from_date",
+        Optional[str],
+        Query(default=None, title=provider, description="Range start.", alias=alias),
+    )
+
+
+@pytest.mark.parametrize("alias", ["from", "to"])
+def test_merge_fields_keeps_the_from_to_window_alias(alias):
+    """A window declared by two providers keeps its wire name (#1306)."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    merged = ProviderInterface._merge_fields(
+        _window_field("fmp", alias), _window_field("fmp_cached", alias), query=True
+    )
+    assert merged.default.alias == alias
+    assert merged.default.title == "fmp,fmp_cached"
+
+
+def test_merge_fields_still_drops_other_aliases():
+    """Other aliases keep the long-standing Python-name behaviour."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    merged = ProviderInterface._merge_fields(
+        _window_field("fmp", "senateID"),
+        _window_field("fmp_cached", "senateID"),
+        query=True,
+    )
+    assert merged.default.alias is None

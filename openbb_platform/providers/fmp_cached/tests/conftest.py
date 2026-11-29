@@ -69,6 +69,7 @@ def _no_raw_store_writes(monkeypatch):
     from openbb_fmp_cached.utils import raw_response_store
 
     monkeypatch.setattr(raw_response_store, "_WRITER", _NoStoreWriter())
+    monkeypatch.setattr(raw_response_store._BREAKER, "until", None)
 
 
 @pytest.fixture(scope="session")

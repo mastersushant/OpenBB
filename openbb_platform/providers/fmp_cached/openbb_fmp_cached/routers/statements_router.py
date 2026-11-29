@@ -37,9 +37,17 @@ async def _dispatch(
     )
 
 
-def _reject_unknown(arguments: set[str]) -> Callable:
+def _reject_unknown(
+    arguments: set[str], cached_arguments: set[str] | None = None
+) -> Callable:
     async def dependency(request: Request) -> None:
-        unknown = set(request.query_params) - {"provider"} - arguments
+        provider = request.query_params.get("provider")
+        allowed = (
+            cached_arguments
+            if provider == "fmp_cached" and cached_arguments is not None
+            else arguments
+        )
+        unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -49,15 +57,21 @@ def _reject_unknown(arguments: set[str]) -> Callable:
     return dependency
 
 
-def _command(model: str, description: str, arguments: set[str]):
+def _command(
+    model: str,
+    description: str,
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+):
     def decorator(func):
         func.__doc__ = description
-        if "cik" in arguments:
+        shown = cached_arguments or arguments
+        if "cik" in shown:
             parameters: dict[str, Any] = {
                 "provider": "fmp_cached",
                 "cik": "0000320193",
             }
-        elif "year" in arguments:
+        elif "year" in shown:
             parameters = {
                 "provider": "fmp_cached",
                 "symbol": "AAPL",
@@ -69,7 +83,7 @@ def _command(model: str, description: str, arguments: set[str]):
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
             examples=[APIEx(parameters=parameters)],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -214,6 +228,7 @@ async def profile_cik(
 @_command(
     "IncomeStatementAsReported",
     "Get income statements as reported.",
+    {"symbol"},
     {"symbol", "limit", "period"},
 )
 async def income_statement_as_reported(
@@ -228,6 +243,7 @@ async def income_statement_as_reported(
 @_command(
     "BalanceSheetStatementAsReported",
     "Get balance sheets as reported.",
+    {"symbol"},
     {"symbol", "limit", "period"},
 )
 async def balance_sheet_statement_as_reported(
@@ -242,6 +258,7 @@ async def balance_sheet_statement_as_reported(
 @_command(
     "CashFlowStatementAsReported",
     "Get cash flow statements as reported.",
+    {"symbol"},
     {"symbol", "limit", "period"},
 )
 async def cash_flow_statement_as_reported(
@@ -256,6 +273,7 @@ async def cash_flow_statement_as_reported(
 @_command(
     "FinancialStatementFullAsReported",
     "Get full financial statements as reported.",
+    {"symbol"},
     {"symbol", "limit", "period"},
 )
 async def financial_statement_full_as_reported(

@@ -48,8 +48,9 @@ from openbb_fmp_cached.models.available_directories import _resolve_api_key
 logger = logging.getLogger(__name__)
 
 _FMP_STABLE_BASE = "https://financialmodelingprep.com/stable"
-#: Window fields the ``fmp`` provider declares; they reach us as extras.
-_UNDECLARED_REST_NAMES = {"from_date": "from", "to_date": "to"}
+#: Values FMP applies itself. Sent, but not part of the stored request key: the
+#: MCP server keys only what its caller supplied, so both share the answer.
+_SERVER_DEFAULTS = {"page": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -66,11 +67,9 @@ class _SearchQueryParams(QueryParams):
 class _DateRangeQueryParams(QueryParams):
     """Optional ``from``/``to`` window (ISO dates) of date-ranged endpoints.
 
-    Declare these only on models the ``fmp`` provider does not already give a
-    ``from_date``/``to_date`` window: when both providers declare the field the
-    merged REST parameter becomes ``from_date`` instead of ``from``, which would
-    break existing ``fmp`` callers. On the shared models the values arrive as
-    undeclared extras and ``_fetch_query`` still forwards them as ``from``/``to``.
+    The ``alias`` is the REST name. ``ProviderInterface._merge_fields`` keeps it
+    when the ``fmp`` provider declares the same window, so the wire stays
+    ``from``/``to`` and the value is accepted for ``provider=fmp_cached``.
     """
 
     from_date: str | None = Field(
@@ -87,6 +86,19 @@ class _PageLimitQueryParams(QueryParams):
     page: int | None = Field(default=None, ge=0, description="Page (0-based).")
     limit: int | None = Field(
         default=None, ge=1, description="Maximum number of rows per page."
+    )
+
+
+class _PagedFeedQueryParams(_PageLimitQueryParams):
+    """Paged feed that is also an ``fmp`` model: the same defaults as ``fmp``.
+
+    ``Query.filter_extra_params`` drops a value equal to the merged default, so
+    a differing default here would make an explicit ``limit=10`` disappear.
+    """
+
+    page: int | None = Field(default=0, ge=0, description="Page (0-based).")
+    limit: int | None = Field(
+        default=10, ge=1, description="Maximum number of rows per page."
     )
 
 
@@ -199,6 +211,7 @@ class _SearchFetcherBase:
         sent: dict[str, Any] = {}
         if cls._query_field not in ("", "unused"):
             sent[cls._query_field] = query
+        unkeyed = extra.pop("_unkeyed", ())
         sent.update({k: v for k, v in extra.items() if v is not None})
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(
@@ -211,7 +224,8 @@ class _SearchFetcherBase:
                 f"{cls._path}: unexpected response shape from FMP: "
                 f"{type(payload).__name__}"
             )
-        await cls._store_answer(sent, payload, resp.content)
+        keyed = {k: v for k, v in sent.items() if k not in unkeyed}
+        await cls._store_answer(keyed, payload, resp.content)
         return payload
 
     @classmethod
@@ -240,12 +254,20 @@ class _SearchFetcherBase:
             ).items()
             if key in declared
         }
-        # Undeclared ``from_date``/``to_date`` (see ``_DateRangeQueryParams``).
-        for name, rest_name in _UNDECLARED_REST_NAMES.items():
-            value = (query.model_extra or {}).get(name)
-            if value is not None and rest_name not in params:
-                params[rest_name] = str(value)
         primary = params.pop(cls._query_field, "")
+        explicit = {
+            (field.alias or name)
+            for name, field in type(query).model_fields.items()
+            if name in query.model_fields_set
+        }
+        candidates = {**params, cls._query_field: primary}
+        unkeyed = tuple(
+            key
+            for key, default in _SERVER_DEFAULTS.items()
+            if key in candidates and candidates[key] == default and key not in explicit
+        )
+        if unkeyed:
+            params["_unkeyed"] = unkeyed
         return await cls._fetch(str(primary), credentials, **params)
 
     @classmethod

@@ -26,6 +26,7 @@ import gzip
 import hashlib
 import json
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any, Protocol
 
@@ -34,6 +35,13 @@ logger = logging.getLogger(__name__)
 DOCUMENT_TABLE = "fmp_mcp_document"
 EPHEMERAL_TABLE = "fmp_mcp_ephemeral"
 FEED_ITEM_TABLE = "fmp_mcp_feed_item"
+
+#: Seconds without a write attempt after the database proved unreachable
+#: (the MCP server backs off the same way).
+STORE_RETRY_S = 60
+#: MySQL client/server codes that mean "cannot reach the server".
+_UNREACHABLE_CODES = {1040, 1045, 1049, 2002, 2003, 2005, 2006, 2013, 2055}
+_UNREACHABLE_NAMES = {"OperationalError", "InterfaceError", "PoolError"}
 
 #: Largest body that is stored (same cap as the MCP server).
 MAX_STORED_BODY_BYTES = 32 * 1024 * 1024
@@ -348,6 +356,29 @@ class _MySqlWriter:
 _WRITER: Writer = _MySqlWriter()
 
 
+class _Breaker:
+    """Store-down circuit breaker: monotonic deadline of the current back-off."""
+
+    until: float | None = None
+
+
+_BREAKER = _Breaker()
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _is_outage(exc: BaseException) -> bool:
+    """Return True when ``exc`` means the database cannot be reached."""
+    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+    return (
+        isinstance(exc, (ConnectionError, TimeoutError))
+        or type(exc).__name__ in _UNREACHABLE_NAMES
+        or code in _UNREACHABLE_CODES
+    )
+
+
 def request_key(path: str, params: Mapping[str, str]) -> str:
     """Return the store key: sha256 of the path and the sorted query.
 
@@ -443,6 +474,8 @@ def persist_raw_response(  # pylint: disable=too-many-locals
     tool, endpoint, retention = ENDPOINTS.get(bare, ("fmp_cached", bare, "ephemeral"))
     if retention == "no-store":
         return False
+    if _BREAKER.until is not None and _monotonic() < _BREAKER.until:
+        return False  # the store is down: do not hammer it, the answer is in hand
     moment = now or dt.datetime.now(dt.timezone.utc)
     fetched = _fmt(moment)
     key = request_key(f"/{bare}", query)
@@ -467,7 +500,7 @@ def persist_raw_response(  # pylint: disable=too-many-locals
                 (*common, expires),
             )
             if retention == "feed":
-                items = _feed_item_rows(bare, rows, fetched)
+                items = _feed_item_rows(f"/{bare}", rows, fetched)
                 if items:
                     _WRITER.executemany(
                         _upsert_sql(
@@ -494,6 +527,16 @@ def persist_raw_response(  # pylint: disable=too-many-locals
             )
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
         # Only the exception type: driver messages can include the DSN.
-        logger.warning("fmp_cached store: %s not stored (%s)", bare, type(exc).__name__)
+        if _is_outage(exc):
+            _BREAKER.until = _monotonic() + STORE_RETRY_S
+            logger.warning(
+                "fmp_cached store unavailable (%s); not writing for %ss",
+                type(exc).__name__,
+                STORE_RETRY_S,
+            )
+        else:
+            logger.warning(
+                "fmp_cached store: %s not stored (%s)", bare, type(exc).__name__
+            )
         return False
     return True

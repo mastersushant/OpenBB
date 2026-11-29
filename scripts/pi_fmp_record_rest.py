@@ -102,6 +102,18 @@ SPECS: dict[str, tuple[str, dict]] = {
             "industry": "Software - Application",
         },
     ),
+    # cassette-only: the paged feeds now send FMP's page/limit defaults (page=0, limit=10),
+    # so their record_http cassettes carry the same request.
+    "cassette-crowdfunding_offerings_latest": ("crowdfunding-offerings-latest", {"page": 0, "limit": 10}),
+    "cassette-delisted_companies": ("delisted-companies", {"page": 0, "limit": 10}),
+    "cassette-fmp_articles": ("fmp-articles", {"page": 0, "limit": 10}),
+    "cassette-fundraising_latest": ("fundraising-latest", {"page": 0, "limit": 10}),
+    "cassette-house_latest": ("house-latest", {"page": 0, "limit": 10}),
+    "cassette-mergers_acquisitions_latest": ("mergers-acquisitions-latest", {"page": 0, "limit": 10}),
+    "cassette-news_crypto_latest": ("news/crypto-latest", {"page": 0, "limit": 10}),
+    "cassette-news_forex_latest": ("news/forex-latest", {"page": 0, "limit": 10}),
+    "cassette-sec_filings_8k": ("sec-filings-8k", {"page": 0, "limit": 10}),
+    "cassette-senate_latest": ("senate-latest", {"page": 0, "limit": 10}),
     # --- #1307: endpoints that had no fetcher ---------------------------------
     "insider-trading-latest": ("insider-trading/latest", {"page": 0, "limit": 5}),
     "insider-trading-reporting-name": (
@@ -139,6 +151,16 @@ SPECS: dict[str, tuple[str, dict]] = {
 # fixture name -> stem of the VCR cassette written beside the JSON fixture, so the
 # ``@pytest.mark.record_http`` test of the fetcher replays the same real answer.
 CASSETTES: dict[str, str] = {
+    "cassette-crowdfunding_offerings_latest": "crowdfunding_offerings_latest",
+    "cassette-delisted_companies": "delisted_companies",
+    "cassette-fmp_articles": "fmp_articles",
+    "cassette-fundraising_latest": "fundraising_latest",
+    "cassette-house_latest": "house_latest",
+    "cassette-mergers_acquisitions_latest": "mergers_acquisitions_latest",
+    "cassette-news_crypto_latest": "news_crypto_latest",
+    "cassette-news_forex_latest": "news_forex_latest",
+    "cassette-sec_filings_8k": "sec_filings_8k",
+    "cassette-senate_latest": "senate_latest",
     "insider-trading-latest": "insider_trading_latest",
     "insider-trading-reporting-name": "insider_trading_reporting_name",
     "insider-trading-transaction-type": "insider_trading_transaction_types",
@@ -178,7 +200,7 @@ def _load_key() -> str:
     return key
 
 
-def _get(key: str, path: str, params: dict) -> tuple[int, bytes, str]:
+def _get(key: str, path: str, params: dict) -> tuple[int, bytes, str, str]:
     query = urllib.parse.urlencode(params)
     url = f"{REST_BASE}/{path}" + (f"?{query}" if query else "")
     request = urllib.request.Request(url, headers={"apikey": key})  # noqa: S310
@@ -189,9 +211,10 @@ def _get(key: str, path: str, params: dict) -> tuple[int, bytes, str]:
                 resp.status,
                 resp.read(),
                 resp.headers.get("Content-Disposition", ""),
+                resp.reason,
             )
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read(), ""
+        return exc.code, exc.read(), "", exc.reason
 
 
 def _scrub(text: str, key: str) -> str:
@@ -199,7 +222,9 @@ def _scrub(text: str, key: str) -> str:
     return re.sub(r"(?i)(apikey=)[^&\s\"'\\]+", r"\1<redacted>", text)
 
 
-def _cassette(path: str, params: dict, status: int, raw: bytes, disposition: str):
+def _cassette(
+    path: str, params: dict, status: int, raw: bytes, disposition: str, reason: str
+):
     """Return a VCR (version 1) cassette for one recorded call; the key is masked."""
     query = urllib.parse.urlencode({**params, "apikey": "MOCK_API_KEY"})
     headers = {"content-type": ["application/json; charset=utf-8"]}
@@ -220,7 +245,7 @@ def _cassette(path: str, params: dict, status: int, raw: bytes, disposition: str
                 "response": {
                     "body": {"string": raw},
                     "headers": headers,
-                    "status": {"code": status, "message": "OK"},
+                    "status": {"code": status, "message": reason},
                 },
             }
         ],
@@ -231,7 +256,7 @@ def _cassette(path: str, params: dict, status: int, raw: bytes, disposition: str
 def record(name: str, key: str) -> dict:
     """Fetch one spec and return the fixture document (key-free)."""
     path, params = SPECS[name]
-    status, raw, disposition = _get(key, path, params)
+    status, raw, disposition, reason = _get(key, path, params)
     if name in CASSETTES:
         # pylint: disable-next=import-outside-toplevel
         import yaml
@@ -239,8 +264,9 @@ def record(name: str, key: str) -> dict:
         stem = CASSETTES[name]
         CASSETTE_DIR.mkdir(parents=True, exist_ok=True)
         target = CASSETTE_DIR / f"test_fmp_cached_{stem}_fetcher_urllib3_v2.yaml"
-        text = yaml.safe_dump(_cassette(path, params, status, raw, disposition))
-        if key not in text:  # never write a cassette that carries the key
+        text = yaml.safe_dump(_cassette(path, params, status, raw, disposition, reason))
+        # YAML keeps bodies as base64 (!!binary), so also look in the raw bytes.
+        if key not in text and key.encode() not in raw:
             target.write_text(text, encoding="utf-8")
     body: object
     if raw.startswith(b"PK"):  # an XLSX workbook sent as a download
@@ -285,6 +311,9 @@ def main() -> int:
     leaked = 0
     for name in names:
         doc = record(name, key)
+        if name.startswith("cassette-"):  # the cassette is the whole artifact
+            print(f"{name}: status={doc['status']} cassette written")
+            continue
         text = json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
         if key in text:  # never write a file that carries the key
             leaked += 1

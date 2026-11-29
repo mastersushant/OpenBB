@@ -36,9 +36,17 @@ async def _dispatch(
     )
 
 
-def _reject_unknown(arguments: set[str]) -> Callable:
+def _reject_unknown(
+    arguments: set[str], cached_arguments: set[str] | None = None
+) -> Callable:
     async def dependency(request: Request) -> None:
-        unknown = set(request.query_params) - arguments - {"provider"}
+        provider = request.query_params.get("provider")
+        allowed = (
+            cached_arguments
+            if provider == "fmp_cached" and cached_arguments is not None
+            else arguments
+        )
+        unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -48,13 +56,18 @@ def _reject_unknown(arguments: set[str]) -> Callable:
     return dependency
 
 
-def _command(model: str, description: str, arguments: set[str]):
+def _command(
+    model: str,
+    description: str,
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+):
     def decorator(func):
         func.__doc__ = description
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
             examples=[APIEx(parameters={"provider": "fmp_cached"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -149,6 +162,7 @@ async def executive_compensation_benchmark(
 @_command(
     "HolidaysByExchange",
     "Get exchange holidays and timezone-aware sessions.",
+    {"exchange"},
     {"exchange", "from", "to"},
 )
 async def holidays_by_exchange(
