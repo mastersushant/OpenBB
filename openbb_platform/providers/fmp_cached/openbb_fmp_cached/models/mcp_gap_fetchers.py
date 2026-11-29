@@ -1,10 +1,9 @@
 """Fetchers for the FMP endpoints that had no fmp_cached counterpart (#1307).
 
 Twelve endpoints the MCP parity server already served from its raw store
-(#1300) but no OpenBB command could reach. Each is a live pass-through that
-keeps the raw answer in that same store (``_SearchFetcherBase`` and
-``openbb_fmp_cached.utils.raw_response_store``), with the retention class of
-the hosted endpoint:
+(#1300) but no OpenBB command could reach. Each is a live pass-through
+(``_SearchFetcherBase``); the retention class of the hosted endpoint is noted
+for the follow-up that stores answers:
 
 - ``insider-trading/latest`` -> InsiderTradingLatest (feed)
 - ``insider-trading/reporting-name`` -> InsiderTradingReportingName (revisable)
@@ -22,7 +21,7 @@ the hosted endpoint:
 None of them returned 402 for our key (recorded 2026-11-28), so there is no
 ``plan_limited`` entry. ``financial-reports-xlsx`` answers with an XLSX
 download, not JSON: the fetcher returns one row with the workbook as base64
-and keeps the exact bytes in the store.
+plus its size and SHA-256.
 """
 
 # pylint: disable=import-outside-toplevel,unused-argument
@@ -230,7 +229,7 @@ class FMPCachedInsiderTradingLatestFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedInsiderTradingLatestFetcher._fetch_query(
             query, credentials
         )
@@ -267,7 +266,7 @@ class FMPCachedInsiderTradingReportingNameFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedInsiderTradingReportingNameFetcher._fetch_query(
             query, credentials
         )
@@ -304,7 +303,7 @@ class FMPCachedInsiderTradingTransactionTypesFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedInsiderTradingTransactionTypesFetcher._fetch_query(
             query, credentials
         )
@@ -341,7 +340,7 @@ class FMPCachedPressReleasesLatestFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedPressReleasesLatestFetcher._fetch_query(
             query, credentials
         )
@@ -378,7 +377,7 @@ class FMPCachedStockNewsLatestFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedStockNewsLatestFetcher._fetch_query(query, credentials)
 
     @staticmethod
@@ -413,7 +412,7 @@ class FMPCachedSecCompanySearchCikFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedSecCompanySearchCikFetcher._fetch_query(
             query, credentials
         )
@@ -450,7 +449,7 @@ class FMPCachedSecCompanySearchSymbolFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedSecCompanySearchSymbolFetcher._fetch_query(
             query, credentials
         )
@@ -487,7 +486,7 @@ class FMPCachedSecCompanySearchNameFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedSecCompanySearchNameFetcher._fetch_query(
             query, credentials
         )
@@ -524,7 +523,7 @@ class FMPCachedHouseTradesByNameFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedHouseTradesByNameFetcher._fetch_query(query, credentials)
 
     @staticmethod
@@ -559,7 +558,7 @@ class FMPCachedSenateTradesByNameFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedSenateTradesByNameFetcher._fetch_query(query, credentials)
 
     @staticmethod
@@ -594,7 +593,7 @@ class FMPCachedEmployeeCountFetcher(
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
-        """Live pass-through fetch; the raw answer is stored."""
+        """Live pass-through fetch."""
         return await FMPCachedEmployeeCountFetcher._fetch_query(query, credentials)
 
     @staticmethod
@@ -612,9 +611,8 @@ class FMPCachedFinancialReportsXlsxFetcher(
     """Cached fetcher for ``/stable/financial-reports-xlsx`` (#1307).
 
     FMP answers with an XLSX download (``Content-Disposition`` attachment), not
-    JSON. The fetcher returns one row with the workbook as base64 and keeps the
-    exact bytes in the raw store as an immutable document: a filed 10-K does
-    not change.
+    JSON. The fetcher returns one row with the workbook as base64, its size and
+    SHA-256.
     """
 
     _path = "financial-reports-xlsx"
@@ -667,7 +665,6 @@ class FMPCachedFinancialReportsXlsxFetcher(
             "sha256": hashlib.sha256(workbook).hexdigest(),
             "content_base64": base64.b64encode(workbook).decode("ascii"),
         }
-        await FMPCachedFinancialReportsXlsxFetcher._store_answer(sent, [row], workbook)
         return [row]
 
     @staticmethod

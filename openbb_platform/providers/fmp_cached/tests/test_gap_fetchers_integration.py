@@ -2,8 +2,7 @@
 """Live smoke tests for the endpoints added in #1307 (needs an FMP key; never run in CI).
 
 One test per public entry point: a real call must return rows whose shape the
-fetcher understands. The raw-store writer is replaced by the autouse fixture in
-``conftest.py``, so these tests never write to a database.
+fetcher understands.
 """
 
 from __future__ import annotations

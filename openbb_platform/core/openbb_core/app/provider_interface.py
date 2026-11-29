@@ -33,6 +33,10 @@ from pydantic.fields import FieldInfo
 
 TupleFieldType = tuple[str, type | None, Any | None]
 
+#: The only provider pair whose differing defaults merge to ``None``: ``fmp_cached``
+#: mirrors ``fmp`` models and applies the caller's explicit values itself. Every other
+#: provider combination keeps the first provider's default as before.
+_DEFAULT_RESET_PAIR = {"fmp", "fmp_cached"}
 #: Wire names kept when two providers declare the same aliased field.
 _KEPT_WIRE_ALIASES = frozenset({"from", "to"})
 
@@ -184,12 +188,12 @@ class ProviderInterface(metaclass=SingletonMeta):
     ) -> DataclassField:
         """Merge 2 dataclass fields.
 
-        With ``provider_defaults`` (extra query parameters), providers that declare
-        different defaults get ``None`` as the merged default. ``Query`` drops a
-        value equal to the default, so a shared default would swallow an explicit
-        value that happens to match another provider's default; with ``None`` an
-        unset value is dropped (each provider then applies its own default) and any
-        value the caller set is forwarded.
+        With ``provider_defaults`` (extra query parameters) and exactly the
+        ``fmp`` / ``fmp_cached`` pair, differing defaults merge to ``None``.
+        ``Query`` drops a value equal to the default, so a shared default would
+        swallow an explicit value that happens to match the other provider's
+        default; with ``None`` an unset value is dropped (each provider then
+        applies its own default) and any value the caller set is forwarded.
         """
         curr_name = current.name
         curr_type: type | None = current.annotation
@@ -243,7 +247,7 @@ class ProviderInterface(metaclass=SingletonMeta):
             new_desc = f"{curr_desc};\n    {inc_desc}"
 
         merged_default_value = getattr(current.default, "default", None)
-        if provider_defaults:
+        if provider_defaults and {curr_title, inc_title} == _DEFAULT_RESET_PAIR:
             incoming_value = getattr(incoming.default, "default", None)
             if incoming_value != merged_default_value:
                 merged_default_value = None

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "93ac364e3d71c1d82d3949b941a87b8335192719f470fa8278fef1f6dbbd30b2"
+    "sha256": "6e75274ab9caa26d48023bf85a8661e7ed58df073a8b639e71a4579e018e3140"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -476,7 +476,6 @@
       "scopes": ["portfolio-venv-core-in-process"],
       "path_prefixes": [
         "/api/v1/fmp_cached/employee_count",
-        "/api/v1/fmp_cached/financial_reports_xlsx",
         "/api/v1/fmp_cached/house_trades_by_name",
         "/api/v1/fmp_cached/insider_trading_latest",
         "/api/v1/fmp_cached/insider_trading_reporting_name",
@@ -495,6 +494,17 @@
         "portfolio-read",
         "portfolio-ops"
       ]
+    },
+    {
+      "id": "fmp-cached-xlsx-restricted",
+      "priority": 20,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "methods": ["GET"],
+      "paths": ["/api/v1/fmp_cached/financial_reports_xlsx"],
+      "disposition": "restricted",
+      "access_class": "provider_read",
+      "admitted_profiles": [],
+      "reason": "The 10-K workbook comes back as a base64 blob that would flood an agent's context; it stays an OpenBB command only."
     },
     {
       "id": "workspace-intelligence",
@@ -662,14 +672,14 @@
       },
       "fmp-cached-gap-fetchers": {
         "owner_issues": ["#1307 (12 missing fmp_cached fetchers: insider, news latest, SEC company search, congress by name, employees, 10-K xlsx)"],
-        "rationale": "Twelve read-only FMP routes that the MCP parity server already served from its raw store; they get the same provider_read grant as every other fmp_cached route, with their own fetchers, recorded fixtures and tests.",
+        "rationale": "Eleven read-only FMP routes that the MCP parity server already served from its raw store get the same provider_read grant as every other fmp_cached route; the twelfth, the 10-K xlsx workbook, is an OpenBB command only and restricted from MCP. All twelve have their own fetchers, recorded fixtures and tests.",
         "source_evidence": [
           "openbb_platform/providers/fmp_cached/openbb_fmp_cached/models/mcp_gap_fetchers.py",
-          "openbb_platform/providers/fmp_cached/openbb_fmp_cached/utils/raw_response_store.py",
           "openbb_platform/providers/fmp_cached/tests/test_gap_fetchers.py",
-          "openbb_platform/providers/fmp_cached/tests/test_raw_response_store.py"
+          "openbb_platform/providers/fmp_cached/tests/test_query_path_params.py",
+          "openbb_platform/providers/fmp_cached/tests/test_search_passthrough_params.py"
         ],
-        "review_triggers": ["gap route added or removed", "retention class changed", "raw store key or table changed"],
+        "review_triggers": ["gap route added or removed", "query forwarding changed", "xlsx exposure changed"],
         "implementation_state": "implemented_product"
       },
       "portfolio-custom-api": {
@@ -769,6 +779,7 @@
       "deny-portfolio-non-tools": "portfolio-custom-api",
       "core-provider-and-compute": "fmp-routing-waves",
       "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
+      "fmp-cached-xlsx-restricted": "fmp-cached-gap-fetchers",
       "workspace-intelligence": "intelligence-widgets",
       "deny-unreviewed-core": "fmp-routing-waves",
       "deny-unreviewed-intelligence": "intelligence-widgets",

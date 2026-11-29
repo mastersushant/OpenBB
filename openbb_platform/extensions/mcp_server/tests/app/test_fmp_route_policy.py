@@ -41,6 +41,10 @@ _VALUES = {
 }
 
 
+#: Routes that stay OpenBB commands only (a base64 workbook floods agent context).
+_MCP_RESTRICTED = {"financial_reports_xlsx"}
+
+
 def _manifest() -> list[dict]:
     path = (
         Path(__file__).parents[4]
@@ -74,8 +78,13 @@ async def test_every_fmp_cached_tool_is_admitted_by_reviewed_profiles(profile):
         auth=("synthetic-user", "x" * 32),
     )
     names = {tool.name for tool in await mcp.list_tools()}
-    expected = {f"fmp_cached_{row['command']}" for row in _manifest()}
+    expected = {
+        f"fmp_cached_{row['command']}"
+        for row in _manifest()
+        if row["command"] not in _MCP_RESTRICTED
+    }
     assert expected <= names
+    assert not {f"fmp_cached_{command}" for command in _MCP_RESTRICTED} & names
 
 
 @pytest.mark.asyncio
@@ -123,6 +132,8 @@ async def test_every_provider_owned_tool_is_callable_through_mcp():
     )
     routes = {route.path.removeprefix("/"): route for route in router.api_router.routes}
     for row in _manifest():
+        if row["command"] in _MCP_RESTRICTED:
+            continue
         route = routes[row["command"]]
         module = importlib.import_module(route.endpoint.__module__)
         response = module.OBBject(

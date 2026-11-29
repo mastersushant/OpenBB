@@ -267,3 +267,28 @@ def test_create_field_ignores_optional_non_literals():
     field = FieldInfo(annotation=Optional[int], default=None, description="x")
     created = ProviderInterface._create_field("x", field, "prov", query=True)
     assert not created.default.json_schema_extra
+
+
+def test_merge_fields_differing_defaults_reset_only_for_the_fmp_pair():
+    """Every other provider combination keeps the first provider's default."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    reversed_pair = ProviderInterface._merge_fields(
+        _limit_field("fmp_cached", None),
+        _limit_field("fmp", 10),
+        query=True,
+        provider_defaults=True,
+    )
+    assert reversed_pair.default.default is None
+    for first, second in (
+        ("fmp", "yfinance"),
+        ("alpha_vantage", "fmp"),
+        ("fmp,sec", "fmp_cached"),
+    ):
+        merged = ProviderInterface._merge_fields(
+            _limit_field(first, 10),
+            _limit_field(second, None),
+            query=True,
+            provider_defaults=True,
+        )
+        assert merged.default.default == 10, (first, second)

@@ -12,17 +12,14 @@ returned 402 for our key, so no ``plan_limited`` entry applies.
 from __future__ import annotations
 
 import base64
-import gzip
 import hashlib
 import json
-import logging
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from openbb_fmp_cached import fmp_cached_provider
-from openbb_fmp_cached.utils import raw_response_store as store
 from openbb_fmp_cached.utils.plan_limited import is_plan_limited
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "fmp_rest"
@@ -118,30 +115,6 @@ CASES: list[tuple[str, str, dict[str, Any], dict[str, str], dict[str, type]]] = 
 _IDS = [c[0] for c in CASES]
 
 
-class FakeWriter:
-    def __init__(self) -> None:
-        self.statements: list[tuple[str, tuple]] = []
-        self.many: list[tuple[str, list[tuple]]] = []
-
-    def ensure_tables(self) -> None:
-        """No tables to create."""
-
-    def execute(self, sql: str, params: tuple = ()) -> int:
-        self.statements.append((sql, params))
-        return 1
-
-    def executemany(self, sql: str, rows: list[tuple]) -> int:
-        self.many.append((sql, rows))
-        return len(rows)
-
-
-@pytest.fixture
-def writer(monkeypatch) -> FakeWriter:
-    fake = FakeWriter()
-    monkeypatch.setattr(store, "_WRITER", fake)
-    return fake
-
-
 @pytest.fixture
 def http(monkeypatch):
     seen: list[httpx.Request] = []
@@ -176,7 +149,7 @@ def test_all_twelve_models_are_registered_exactly_once():
     ("model", "fixture", "given", "sent", "fields"), CASES, ids=_IDS
 )
 async def test_fetcher_sends_the_recorded_request_and_parses_the_recorded_answer(
-    model, fixture, given, sent, fields, http, writer
+    model, fixture, given, sent, fields, http
 ):
     seen, state = http
     doc = _fixture(fixture)
@@ -197,37 +170,6 @@ async def test_fetcher_sends_the_recorded_request_and_parses_the_recorded_answer
     first = rows[0].model_dump()
     for name, kind in fields.items():
         assert isinstance(first.get(name), kind), (model, name, first.get(name))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("model", "fixture", "given", "sent", "fields"), CASES, ids=_IDS
-)
-async def test_answer_is_stored_raw_under_the_mcp_request_key(
-    model, fixture, given, sent, fields, http, writer
-):
-    seen, state = http
-    doc = _fixture(fixture)
-    body = json.dumps(doc["body"]).encode()
-    state["body"] = body
-    fetcher = fmp_cached_provider.fetcher_dict[model]
-    await fetcher.aextract_data(fetcher.transform_query(given), _CREDS)
-    retention = store.retention_for(doc["path"])
-    assert retention in {"feed", "revisable", "reference"}
-    ((sql, params),) = writer.statements
-    table = "fmp_mcp_ephemeral" if retention == "feed" else "fmp_mcp_document"
-    assert f"INSERT INTO {table}" in sql
-    assert params[0] == store.request_key(doc["path"], sent)
-    assert params[3] == doc["path"] and params[5] == retention
-    assert gzip.decompress(params[7]) == body
-    if retention == "feed":
-        ((many_sql, many_rows),) = writer.many
-        assert "fmp_mcp_feed_item" in many_sql
-        assert len(many_rows) == len(
-            {json.dumps(r, sort_keys=True) for r in doc["body"]}
-        )
-    else:
-        assert writer.many == []
 
 
 @pytest.mark.parametrize(
@@ -251,30 +193,23 @@ def test_required_arguments_are_enforced(model, missing):
 
 
 @pytest.mark.asyncio
-async def test_name_search_with_no_match_returns_empty_and_says_so(
-    http, writer, caplog
-):
-    """Senate trades for a name with no disclosures: [] is returned, never stored."""
+async def test_name_search_with_no_match_returns_empty(http):
+    """Senate trades for a name with no disclosures: [] comes back as is."""
     seen, state = http
     state["body"] = b"[]"
     fetcher = fmp_cached_provider.fetcher_dict["SenateTradesByName"]
     query = fetcher.transform_query({"name": "Nobody"})
-    with caplog.at_level(logging.DEBUG, logger=store.logger.name):
-        raw = await fetcher.aextract_data(query, _CREDS)
+    raw = await fetcher.aextract_data(query, _CREDS)
     assert fetcher.transform_data(query, raw) == []
-    assert writer.statements == []
-    empty = [r for r in caplog.records if "empty answer" in r.getMessage()]
-    assert empty and all(r.levelno == logging.DEBUG for r in empty)
 
 
 @pytest.mark.asyncio
-async def test_payment_required_propagates(http, writer):
+async def test_payment_required_propagates(http):
     seen, state = http
     state.update(status=402, body=b"Payment Required")
     fetcher = fmp_cached_provider.fetcher_dict["InsiderTradingLatest"]
     with pytest.raises(httpx.HTTPStatusError):
         await fetcher.aextract_data(fetcher.transform_query({}), _CREDS)
-    assert writer.statements == []
 
 
 @pytest.mark.parametrize("model", [c[0] for c in CASES] + ["FinancialReportsXlsx"])
@@ -292,9 +227,7 @@ def _xlsx() -> tuple[dict, bytes]:
 
 
 @pytest.mark.asyncio
-async def test_xlsx_fetcher_returns_the_workbook_and_stores_the_exact_bytes(
-    http, writer
-):
+async def test_xlsx_fetcher_returns_the_workbook(http):
     seen, state = http
     doc, workbook = _xlsx()
     assert workbook[:4] == b"PK\x03\x04", "the recorded answer is a real xlsx"
@@ -318,23 +251,16 @@ async def test_xlsx_fetcher_returns_the_workbook_and_stores_the_exact_bytes(
     assert data["size_bytes"] == len(workbook) == doc["body"]["size"]
     assert data["sha256"] == hashlib.sha256(workbook).hexdigest()
     assert base64.b64decode(data["content_base64"]) == workbook
-    # stored once, untouched, as a kept-forever immutable document
-    ((sql, params),) = writer.statements
-    assert "INSERT INTO fmp_mcp_document" in sql
-    assert params[5] == "immutable-doc" and params[8] is not None
-    assert gzip.decompress(params[7]) == workbook
-    assert params[0] == store.request_key("/financial-reports-xlsx", wire)
 
 
 @pytest.mark.asyncio
-async def test_xlsx_fetcher_rejects_an_answer_that_is_not_a_workbook(http, writer):
+async def test_xlsx_fetcher_rejects_an_answer_that_is_not_a_workbook(http):
     seen, state = http
     state["body"] = b'{"Error Message": "Limit Reach"}'
     fetcher = fmp_cached_provider.fetcher_dict["FinancialReportsXlsx"]
     query = fetcher.transform_query({"symbol": "AAPL", "year": 2024, "period": "FY"})
     with pytest.raises(RuntimeError, match="not an XLSX workbook"):
         await fetcher.aextract_data(query, _CREDS)
-    assert writer.statements == []
 
 
 # --- routes ----------------------------------------------------------------------

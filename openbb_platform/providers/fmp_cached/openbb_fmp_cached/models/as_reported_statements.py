@@ -238,20 +238,6 @@ class FMPCachedFinancialStatementFullAsReportedFetcher(
         return FMPCachedFinancialStatementFullAsReportedFetcher._transform(data)
 
 
-_REPORT_METADATA = {"symbol", "period", "year"}
-
-
-def _has_sections(payload: Any) -> bool:
-    """Return True when a financial-reports-json answer holds report sections."""
-    if not isinstance(payload, dict):
-        return bool(payload)
-    return any(
-        isinstance(value, list) and value
-        for key, value in payload.items()
-        if key not in _REPORT_METADATA
-    )
-
-
 class FMPCachedFinancialReportsJsonFetcher(
     Fetcher[_SymbolYearPeriodQueryParams, list[FMPCachedFinancialReportsJsonData]],
     _SearchFetcherBase,
@@ -300,16 +286,10 @@ class FMPCachedFinancialReportsJsonFetcher(
         payload = resp.json()
         # FMP returns a single dict object for this endpoint, not a list.
         # Wrap it so downstream transform_data sees a list of 1 row.
-        rows = [payload] if isinstance(payload, dict) else payload
-        if isinstance(rows, list):
-            sent = {k: v for k, v in params.items() if k != "apikey"}
-            if _has_sections(payload):
-                await FMPCachedFinancialReportsJsonFetcher._store_answer(
-                    sent, rows, resp.content
-                )
-            else:  # nothing to keep: never an immutable-doc of an empty report
-                logger.debug("financial-reports-json: report without sections")
-            return rows
+        if isinstance(payload, dict):
+            return [payload]
+        if isinstance(payload, list):
+            return payload
         raise RuntimeError(
             f"financial-reports-json: unexpected response shape: "
             f"{type(payload).__name__}"

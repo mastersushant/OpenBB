@@ -49,9 +49,6 @@ from openbb_fmp_cached.models.available_directories import _resolve_api_key
 logger = logging.getLogger(__name__)
 
 _FMP_STABLE_BASE = "https://financialmodelingprep.com/stable"
-#: Values FMP applies itself. Sent, but not part of the stored request key: the
-#: MCP server keys only what its caller supplied, so both share the answer.
-_SERVER_DEFAULTS = {"page": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -196,8 +193,7 @@ class _SearchFetcherBase:
 
     Every other field of the query model is an FMP parameter too (``limit``,
     ``page``, ``from``/``to``, ``period``, filters) and is sent under its
-    alias when it is set. Each successful answer is stored raw, see
-    ``openbb_fmp_cached.utils.raw_response_store`` (#1306).
+    alias when it is set.
     """
 
     _path: str = ""
@@ -217,7 +213,6 @@ class _SearchFetcherBase:
         sent: dict[str, Any] = {}
         if cls._query_field not in ("", "unused"):
             sent[cls._query_field] = query
-        unkeyed = extra.pop("_unkeyed", ())
         sent.update({k: v for k, v in extra.items() if v is not None})
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.get(
@@ -230,25 +225,7 @@ class _SearchFetcherBase:
                 f"{cls._path}: unexpected response shape from FMP: "
                 f"{type(payload).__name__}"
             )
-        keyed = {k: v for k, v in sent.items() if k not in unkeyed}
-        await cls._store_answer(keyed, payload, resp.content)
         return payload
-
-    @classmethod
-    async def _store_answer(
-        cls, sent: dict[str, Any], rows: list[Any], body: bytes
-    ) -> None:
-        """Keep the raw answer; the answer is in hand, so a write never delays it."""
-        import asyncio
-
-        from openbb_fmp_cached.utils import raw_response_store as store
-
-        if store.BACKGROUND_WRITES:
-            store.schedule_persist(cls._path, sent, rows, body)
-        else:
-            await asyncio.to_thread(
-                store.persist_raw_response, cls._path, sent, rows, body=body
-            )
 
     @classmethod
     async def _fetch_query(
@@ -266,19 +243,6 @@ class _SearchFetcherBase:
             if key in declared
         }
         primary = params.pop(cls._query_field, "")
-        explicit = {
-            (field.alias or name)
-            for name, field in type(query).model_fields.items()
-            if name in query.model_fields_set
-        }
-        candidates = {**params, cls._query_field: primary}
-        unkeyed = tuple(
-            key
-            for key, default in _SERVER_DEFAULTS.items()
-            if key in candidates and candidates[key] == default and key not in explicit
-        )
-        if unkeyed:
-            params["_unkeyed"] = unkeyed
         return await cls._fetch(str(primary), credentials, **params)
 
     @classmethod
