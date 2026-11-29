@@ -24,12 +24,17 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from openbb_backtest import cutover
 from openbb_backtest.errors import (
     BackendSelectionError,
     EngineSelectionError,
-    UnsupportedSemanticsError,
 )
-from openbb_backtest.models import BackendSource, BacktestConfig, BacktestResult
+from openbb_backtest.models import (
+    BackendSelection,
+    BackendSource,
+    BacktestConfig,
+    BacktestResult,
+)
 from openbb_backtest.settings import DEFAULT_SETTINGS
 
 if TYPE_CHECKING:
@@ -133,20 +138,37 @@ def resolve_backend(
     return key, source
 
 
-def reject_nautilus_until_p17(config: BacktestConfig, command: str) -> None:
-    """Refuse ``nautilus`` for commands that do not route to it yet (D6).
+def select_backend(
+    backend: str | None, config: BacktestConfig, capability: str
+) -> BackendSelection:
+    """Select the backend for one consumer capability under the cutover policy.
 
-    ``sweep``, ``reconcile``, ``validate`` and ``tearsheet`` run folds or grids,
-    which reach the Nautilus backend in HFP-P17. Until then a config selecting
-    it is rejected rather than silently run on the legacy engines.
+    The request is the explicit ``backend`` parameter, then ``config.backend``;
+    with neither, the reviewed policy default applies (``source="default"``).
+    The consumer is the one set by :func:`cutover.consumer_scope`, else
+    ``backtest.<capability>`` (the ``obb.backtest`` route itself). A refused
+    request raises :class:`~openbb_backtest.errors.CutoverPolicyError`; the
+    choice is never changed afterwards (no fallback, #1358).
     """
-    backend, source = resolve_backend(None, config)
-    if backend == "nautilus":
-        raise UnsupportedSemanticsError(
-            f"{command} does not support backend 'nautilus' yet (from {source});"
-            " it arrives with HFP-P17. Use backend 'legacy'.",
-            reason="backend_not_routed",
-        )
+    requested: str | None
+    source: BackendSource
+    if backend is not None:
+        requested, source = backend, "param"
+    elif config.backend is not None:
+        requested, source = config.backend, "config"
+    else:
+        requested, source = None, "default"
+    if requested is not None:
+        key = requested.strip().lower() if isinstance(requested, str) else ""
+        if key not in BACKENDS:
+            raise BackendSelectionError(
+                f"Unknown backend '{requested}' (from {source}). Choose one of: "
+                + ", ".join(BACKENDS)
+                + "."
+            )
+        requested = key
+    consumer = cutover.current_consumer() or f"backtest.{capability}"
+    return cutover.decide(consumer, capability, requested, source)
 
 
 def sanitize_result(result: BacktestResult) -> BacktestResult:

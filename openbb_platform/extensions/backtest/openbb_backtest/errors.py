@@ -113,3 +113,14 @@ class UnsupportedSemanticsError(_BackendError):
     strategy on ``legacy``, unsupported execution assumptions, and the commands
     that do not route to ``nautilus`` yet (HFP-P17).
     """
+
+
+class CutoverPolicyError(BackendSelectionError):
+    """The reviewed cutover policy refuses this consumer/capability/backend (#1358).
+
+    ``reason`` is one of ``capability_unavailable`` (Nautilus has no such
+    capability for the consumer), ``capability_rolled_back`` (an operator
+    rolled the capability back to legacy), ``unknown_consumer``,
+    ``policy_invalid`` or ``unreviewed_default_override``. The legacy engine
+    is never used in place of the refused request.
+    """

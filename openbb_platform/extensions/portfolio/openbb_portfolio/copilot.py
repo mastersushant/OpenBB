@@ -65,6 +65,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from openbb_portfolio.agent_capabilities import WidgetCapability
 from openbb_portfolio.agent_privacy import redact_text, sanitize
+from openbb_portfolio.query_delegation import QueryDecision, decide
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +214,10 @@ async def agents_json(request: Request) -> JSONResponse:
     The query URL is derived from the incoming request so the descriptor is
     correct regardless of the host/port/scheme the backend is served on.
     Widget access is advertised only when this app has readable widgets.
+    When query delegation is disabled (HFP profile, #1343) no agent is listed.
     """
+    if not decide().enabled:
+        return JSONResponse(content={})
     base = str(request.base_url).rstrip("/")
     caps = _capabilities(request.app) or {}
     widget_access = any(cap.readable for cap in caps.values())
@@ -714,13 +718,29 @@ async def _read_body(http_request: Request) -> bytes | None:
     return b"".join(chunks)
 
 
+def _disabled(decision: QueryDecision) -> JSONResponse:
+    """Log the closed-vocabulary denial (no request content) and answer 503."""
+    logger.warning(
+        "workspace query refused: code=%s reason=%s profile=%s",
+        decision.code,
+        decision.reason,
+        decision.profile,
+    )
+    return JSONResponse(status_code=503, content=decision.denial())
+
+
 @router.post("/query", include_in_schema=False)
 async def query(http_request: Request) -> Response:
     """Stream an answer for the conversation via the local Copilot proxy.
 
     The body is size-capped (``MAX_REQUEST_BYTES``, HTTP 413) before it is
-    parsed as a ``QueryRequest`` (HTTP 422 when invalid).
+    parsed as a ``QueryRequest`` (HTTP 422 when invalid). When delegation is
+    disabled (HFP profile, #1343) it answers HTTP 503 before reading the body
+    or building any model client; there is no fallback model.
     """
+    decision = decide()
+    if not decision.enabled:
+        return _disabled(decision)
     body = await _read_body(http_request)
     if body is None:
         return JSONResponse(

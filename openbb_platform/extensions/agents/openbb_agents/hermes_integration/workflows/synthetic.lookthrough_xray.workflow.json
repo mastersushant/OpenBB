@@ -1,0 +1,318 @@
+{
+  "schema_version": 1,
+  "workflow_id": "synthetic.lookthrough_xray",
+  "version": "1.0.0",
+  "access_version": 1,
+  "title": "Synthetic look-through x-ray with risk attribution and catalysts",
+  "capabilities": {
+    "platform:story_artifact_table": {
+      "server": "platform",
+      "tool": "story_artifact_table",
+      "schema_sha256": "f0a3ddbf38cd9a060173458b468b3b20345ed06f5c881688fbe19c39bfb11c3e",
+      "access": "artifact"
+    },
+    "platform:story_basket_effective_positions": {
+      "server": "platform",
+      "tool": "story_basket_effective_positions",
+      "schema_sha256": "b52c70ae7c9a3cc8b48e3ce576d142e87f7162b755ee2c620b971867123005e3",
+      "access": "analysis"
+    },
+    "platform:story_catalyst_calendar": {
+      "server": "platform",
+      "tool": "story_catalyst_calendar",
+      "schema_sha256": "cdb67b4dd4c06a5e951cd28bb3be9f3fa143a818fdbbdc40f877dbeb0d4da1f9",
+      "access": "analysis"
+    },
+    "platform:story_concentration": {
+      "server": "platform",
+      "tool": "story_concentration",
+      "schema_sha256": "c6697cf75ca8bd8edf0da7b20cb4a1a0ace6bd40ac076f455b5da8925c990730",
+      "access": "analysis"
+    },
+    "platform:story_risk_contribution": {
+      "server": "platform",
+      "tool": "story_risk_contribution",
+      "schema_sha256": "a83dc06dbf62ff5f83752cac951666cf46e2d90483390d2f6725f7bd6ebf0e37",
+      "access": "analysis"
+    },
+    "platform:story_run_checkpoint": {
+      "server": "platform",
+      "tool": "story_run_checkpoint",
+      "schema_sha256": "f4788a8a81d670ab781587bb0fc37650b31b2fe43a7dd8e5e71664104a8ae46c",
+      "access": "artifact"
+    },
+    "platform:story_run_create": {
+      "server": "platform",
+      "tool": "story_run_create",
+      "schema_sha256": "3f847daaa6c38d4a61eec28bd415bca9263a55aa0938b9450b6bb5cb152af111",
+      "access": "artifact"
+    },
+    "platform:story_run_get": {
+      "server": "platform",
+      "tool": "story_run_get",
+      "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+      "access": "artifact"
+    },
+    "platform:story_run_outcome": {
+      "server": "platform",
+      "tool": "story_run_outcome",
+      "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+      "access": "artifact"
+    },
+    "platform:story_xray_evidence": {
+      "server": "platform",
+      "tool": "story_xray_evidence",
+      "schema_sha256": "03e7c991a0b55005f949058ba006c34a6d8de1a0b5bcd4d130d0bad78cf6c530",
+      "access": "analysis"
+    }
+  },
+  "stages": [
+    {
+      "id": "effective",
+      "title": "Flatten the basket through N-PORT into effective positions",
+      "kind": "analysis",
+      "depends_on": [],
+      "capabilities": [
+        "platform:story_basket_effective_positions"
+      ],
+      "inputs": [],
+      "outputs": [
+        "effective_positions"
+      ],
+      "optional": false
+    },
+    {
+      "id": "concentration",
+      "title": "Measure concentration of the effective positions",
+      "kind": "analysis",
+      "depends_on": [
+        "effective"
+      ],
+      "capabilities": [
+        "platform:story_concentration"
+      ],
+      "inputs": [
+        {
+          "name": "effective",
+          "output": "effective_positions",
+          "from_stage": "effective"
+        }
+      ],
+      "outputs": [
+        "concentration_result"
+      ],
+      "optional": false
+    },
+    {
+      "id": "risk",
+      "title": "Split parametric VaR across holdings with same-day return series",
+      "kind": "analysis",
+      "depends_on": [],
+      "capabilities": [
+        "platform:story_risk_contribution"
+      ],
+      "inputs": [],
+      "outputs": [
+        "risk_result"
+      ],
+      "optional": false
+    },
+    {
+      "id": "catalysts",
+      "title": "Read the earnings, dividend and split calendar of the holdings",
+      "kind": "analysis",
+      "depends_on": [],
+      "capabilities": [
+        "platform:story_catalyst_calendar"
+      ],
+      "inputs": [],
+      "outputs": [
+        "catalyst_result"
+      ],
+      "optional": false
+    },
+    {
+      "id": "xray",
+      "title": "Merge as-of, coverage and limitations of the four sections",
+      "kind": "analysis",
+      "depends_on": [
+        "effective",
+        "concentration",
+        "risk",
+        "catalysts"
+      ],
+      "capabilities": [
+        "platform:story_xray_evidence"
+      ],
+      "inputs": [
+        {
+          "name": "lookthrough",
+          "output": "effective_positions",
+          "from_stage": "effective"
+        },
+        {
+          "name": "concentration",
+          "output": "concentration_result",
+          "from_stage": "concentration"
+        },
+        {
+          "name": "risk",
+          "output": "risk_result",
+          "from_stage": "risk"
+        },
+        {
+          "name": "catalysts",
+          "output": "catalyst_result",
+          "from_stage": "catalysts"
+        }
+      ],
+      "outputs": [
+        "xray_evidence"
+      ],
+      "optional": false
+    },
+    {
+      "id": "effective_table",
+      "title": "Write the effective positions table",
+      "kind": "artifact",
+      "depends_on": [
+        "effective"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "effective",
+          "output": "effective_positions",
+          "from_stage": "effective"
+        }
+      ],
+      "outputs": [
+        "effective_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "concentration_table",
+      "title": "Write the concentration table",
+      "kind": "artifact",
+      "depends_on": [
+        "concentration"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "concentration",
+          "output": "concentration_result",
+          "from_stage": "concentration"
+        }
+      ],
+      "outputs": [
+        "concentration_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "risk_table",
+      "title": "Write the risk contribution table",
+      "kind": "artifact",
+      "depends_on": [
+        "risk"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "risk",
+          "output": "risk_result",
+          "from_stage": "risk"
+        }
+      ],
+      "outputs": [
+        "risk_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "catalysts_table",
+      "title": "Write the catalyst calendar table",
+      "kind": "artifact",
+      "depends_on": [
+        "catalysts"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "catalysts",
+          "output": "catalyst_result",
+          "from_stage": "catalysts"
+        }
+      ],
+      "outputs": [
+        "catalysts_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "xray_table",
+      "title": "Write the x-ray evidence table",
+      "kind": "artifact",
+      "depends_on": [
+        "xray"
+      ],
+      "capabilities": [
+        "platform:story_artifact_table"
+      ],
+      "inputs": [
+        {
+          "name": "xray",
+          "output": "xray_evidence",
+          "from_stage": "xray"
+        }
+      ],
+      "outputs": [
+        "xray_table"
+      ],
+      "optional": false
+    },
+    {
+      "id": "checkpoint",
+      "title": "Checkpoint the results against this workflow digest",
+      "kind": "state",
+      "depends_on": [
+        "effective_table",
+        "concentration_table",
+        "risk_table",
+        "catalysts_table",
+        "xray_table"
+      ],
+      "capabilities": [
+        "platform:story_run_checkpoint"
+      ],
+      "inputs": [
+        {
+          "name": "xray_table",
+          "output": "xray_table",
+          "from_stage": "xray_table"
+        }
+      ],
+      "outputs": [
+        "workflow_state"
+      ],
+      "optional": false
+    }
+  ],
+  "input_schemas": {},
+  "artifact_schemas": {},
+  "limitations": [
+    "Synthetic basket: one N-PORT fund, one non-filer, one commodity trust and two single names (#1348).",
+    "Return series and calendar rows are fixed synthetic inputs; Brinson attribution is HFP-P12 (#1351).",
+    "Every gap is a closed limitation code in the x-ray evidence; nothing is filled or forward-filled."
+  ]
+}

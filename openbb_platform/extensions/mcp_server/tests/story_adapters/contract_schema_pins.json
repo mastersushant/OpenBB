@@ -1,5 +1,5 @@
 {
-  "_comment": "Input-schema sha256 (tool_input_schema_sha256) of every story_* MCP tool in the portfolio-ops profile, captured from origin/portfolio @ 1f9d16208 before #1341 (story_run_cancel was added by #1341 T02 and story_run_outcome by T03, both additive). story_run_create is excluded: it gains the optional binding input (#1341 D7).",
+  "_comment": "Input-schema sha256 (tool_input_schema_sha256) of every story_* MCP tool in the portfolio-ops profile, captured from origin/portfolio @ 1f9d16208 before #1341 (story_run_cancel was added by #1341 T02 and story_run_outcome by T03, both additive). story_run_create is excluded: it gains the optional binding input (#1341 D7). story_risk_contribution, story_catalyst_calendar and story_xray_evidence were added by #1348 (additive); story_scenario_evidence by #1351 (additive).",
   "captured_from": "origin/portfolio@1f9d16208",
   "profile": "portfolio-ops",
   "tools": {
@@ -16,6 +16,7 @@
     "story_brinson_attribution": "e60f64799197121bd17c9e87d972ea9158c56ff17bd1c6b6bb9d8781eceb9c95",
     "story_candidate_trades": "b70cce0aa0da7c04f6f808d4219809cbeb2ccca250263113fe1be2b1da77bd13",
     "story_catalog": "c8a1ac469a826ea3547ac220c7bbfdcd6b58080d4ec596ff2a0149c5ccb9b699",
+    "story_catalyst_calendar": "cdb67b4dd4c06a5e951cd28bb3be9f3fa143a818fdbbdc40f877dbeb0d4da1f9",
     "story_concentration": "c6697cf75ca8bd8edf0da7b20cb4a1a0ace6bd40ac076f455b5da8925c990730",
     "story_construction_targets": "e70b26b88a8da15134ed7b0943d68eca7139c40f2b369c86a08e95cea336e5d1",
     "story_describe": "1aa6545926b6c73ad2448f5d409f4129cb9135524d2d203249f957c2e33d9a20",
@@ -35,12 +36,15 @@
     "story_paper_sandbox_list": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
     "story_paper_state": "25a8a68cd744ea6f287df73ae07521d9b0c1bf5dca19f32a731c7e297e64b6eb",
     "story_replay_recommendations": "2f6000eb4526a52f0bd0ff6abf6b610847f70d46d4694ba60b0bce416c5ab50e",
+    "story_risk_contribution": "a83dc06dbf62ff5f83752cac951666cf46e2d90483390d2f6725f7bd6ebf0e37",
     "story_round_trip_pnl": "5a3034412a6519260af6453abba117f9fff61089cd101ac125cbc1f65d97db58",
+    "story_run_cancel": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
     "story_run_checkpoint": "f4788a8a81d670ab781587bb0fc37650b31b2fe43a7dd8e5e71664104a8ae46c",
     "story_run_get": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
-    "story_run_cancel": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
     "story_run_outcome": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+    "story_scenario_evidence": "bab60b29c8f0d6b5b23adf25b95ed389e3e1ac924d252ded71c3e0f4e068ee65",
     "story_single_name_analysis": "2dab836a6e6ce98317a94eff49998b00bdce0379c8a8dfbaa34afaf3f055b937",
-    "story_whatif_diff": "8e660482cd91b0d5b12ed484228c8d39085c8484f6bbdff065f2ac446587fe99"
+    "story_whatif_diff": "8e660482cd91b0d5b12ed484228c8d39085c8484f6bbdff065f2ac446587fe99",
+    "story_xray_evidence": "03e7c991a0b55005f949058ba006c34a6d8de1a0b5bcd4d130d0bad78cf6c530"
   }
 }

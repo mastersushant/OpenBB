@@ -222,6 +222,24 @@ class PerformanceMetrics(Data):
     alpha: float | None = Field(default=None, description="Annualized alpha.")
 
 
+class BackendSelection(Data):
+    """The backend chosen for one consumer capability, and why (#1358).
+
+    Recorded on every routed result so a reader can tell which backend
+    produced it, which consumer and capability asked, and which reviewed
+    cutover policy (by sha256) made the decision.
+    """
+
+    backend: BackendName = Field(description="Backend that ran.")
+    source: BackendSource = Field(description="param, config or policy default.")
+    consumer: str = Field(description="Consumer id, e.g. backtest.run.")
+    capability: str = Field(description="Capability, e.g. run or validate.")
+    policy_sha256: str = Field(description="sha256 of the cutover policy applied.")
+    rollback: bool = Field(
+        default=False, description="Whether the capability is rolled back to legacy."
+    )
+
+
 class RunProvenance(Data):
     """How a result was produced: backend, its source and, for nautilus, bindings.
 
@@ -267,6 +285,9 @@ class RunProvenance(Data):
         default=None, description="Exact minus booked cash, when recorded."
     )
     warnings: list[str] = Field(default_factory=list, description="Run warnings.")
+    selection: BackendSelection | None = Field(
+        default=None, description="Consumer/capability backend selection (#1358)."
+    )
 
 
 class BacktestResult(Data):
@@ -297,6 +318,49 @@ class SweepPoint(Data):
     metrics: PerformanceMetrics = Field(description="Metrics for this combo.")
 
 
+class ExperimentSummary(Data):
+    """Trial accounting for a Nautilus sweep / validate experiment (#1357).
+
+    ``n_trials_dsr`` counts every distinct configuration planned on any dataset
+    generation (failed and excluded included; retries and re-runs of the same
+    configuration on refreshed data never add) plus ``external_trials``. The
+    cell counts and the matrix cover the current plan only (its dataset
+    generation and its configurations, CODE-2c); configurations of earlier
+    plans count only in ``n_trials_dsr``. ``external_trials`` is the largest
+    value ever declared for the experiment. Any exclusion makes
+    ``matrix_complete`` false, which caps the verdict at ``fragile``.
+    """
+
+    experiment_id: str = Field(description="sha256 of the experiment spec.")
+    status: Literal["ok", "incomplete", "failed_closed", "mixed_dataset"] = Field(
+        description="Assembly status of the trial ledger."
+    )
+    window_policy: Literal["continuous", "per_fold"] = Field(
+        description="How evaluation windows map to worker runs."
+    )
+    n_planned: int = Field(description="Planned (config, window) cells.")
+    n_ok: int = Field(description="Cells with an ok attempt.")
+    n_failed: int = Field(description="Cells that failed terminally.")
+    n_excluded: int = Field(description="Cells excluded (e.g. admission).")
+    n_trials_dsr: int = Field(description="N used for the deflated Sharpe ratio.")
+    external_trials: int = Field(
+        description="Declared trials searched elsewhere (max ever declared)."
+    )
+    n_planned_versions: int = Field(
+        default=0, description="Planned versions (plans that added cells) recorded."
+    )
+    n_datasets: int = Field(
+        default=0, description="Distinct base datasets (generations) planned."
+    )
+    matrix_sha256: str | None = Field(
+        default=None, description="Hash of the canonical long-form return matrix."
+    )
+    matrix_complete: bool = Field(description="Every planned config fully ok.")
+    exclusions: list[dict[str, str]] = Field(
+        default_factory=list, description="Excluded configs with a reason."
+    )
+
+
 class SweepResult(Data):
     """Outcome of a parameter sweep (component 09.2, ``obb.backtest.sweep``).
 
@@ -309,6 +373,12 @@ class SweepResult(Data):
     best: dict[str, Any] = Field(description="Parameters of the best combo.")
     best_metrics: PerformanceMetrics = Field(description="Metrics of the best combo.")
     rank_by: str = Field(description="PerformanceMetrics field used to rank combos.")
+    experiment: ExperimentSummary | None = Field(
+        default=None, description="Trial accounting (nautilus backend only)."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
 
 class ReconciliationReport(Data):
@@ -324,6 +394,15 @@ class ReconciliationReport(Data):
     tolerance: float = Field(description="Tolerance applied to the comparison.")
     reference_engine: str = Field(description="Source-of-truth engine name.")
     candidate_engine: str = Field(description="Engine under test name.")
+    diagnostic_only: bool = Field(
+        default=False, description="True when agreement is not a gate (nautilus)."
+    )
+    modeled_differences: list[str] = Field(
+        default_factory=list, description="Documented modelling differences."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
 
 class FactorExposure(Data):
@@ -407,8 +486,25 @@ class ValidationReport(Data):
     oos_metrics: PerformanceMetrics = Field(
         description="Aggregated out-of-sample metrics."
     )
-    pbo: float = Field(description="Probability of backtest overfitting [0,1].")
-    deflated_sharpe: float = Field(description="Deflated Sharpe ratio.")
+    pbo: float | None = Field(
+        description=(
+            "Probability of backtest overfitting [0,1]; None when undefined"
+            " (nautilus backend only, never 0.0)."
+        )
+    )
+    deflated_sharpe: float | None = Field(
+        description=(
+            "Deflated Sharpe ratio; None when undefined (nautilus backend only,"
+            " see dsr_undefined_reason; never 0.0)."
+        )
+    )
+    dsr_undefined_reason: Literal["dsr_undefined_insufficient_variance"] | None = Field(
+        default=None,
+        description=(
+            "Why deflated_sharpe is None: N > 1 trials but fewer than two ok"
+            " configurations (or zero cross-config Sharpe variance)."
+        ),
+    )
     min_backtest_length_years: float = Field(
         description="Minimum backtest length (years) to trust the target Sharpe."
     )
@@ -416,11 +512,17 @@ class ValidationReport(Data):
     thresholds: dict[str, float] = Field(
         description="Effective verdict thresholds, recorded for auditability."
     )
+    experiment: ExperimentSummary | None = Field(
+        default=None, description="Trial accounting (nautilus backend only)."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
     @field_validator("pbo")
     @classmethod
-    def _pbo_range(cls, v: float) -> float:
-        if not 0.0 <= v <= 1.0:
+    def _pbo_range(cls, v: float | None) -> float | None:
+        if v is not None and not 0.0 <= v <= 1.0:
             raise ValueError("pbo must be in [0,1]")
         return v
 
@@ -481,6 +583,9 @@ class TearSheet(Data):
     )
     benchmark_relative: BenchmarkStats | None = Field(
         default=None, description="Benchmark-relative stats, if a benchmark was given."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
     )
 
 

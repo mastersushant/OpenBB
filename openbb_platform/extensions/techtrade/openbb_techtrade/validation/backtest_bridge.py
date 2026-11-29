@@ -38,6 +38,7 @@ returns from history by re-running the registered ``techtrade_confluence`` strat
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,7 @@ from openbb_core.app.model.abstract.error import OpenBBError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import cost
     from openbb_backtest.models import BacktestConfig, ValidationReport
+
     from openbb_techtrade.models import TradePlan
 
 logger = logging.getLogger(__name__)
@@ -91,13 +93,36 @@ def _require_backtest() -> tuple[type, Any]:
     """
     try:
         from openbb_backtest.models import BacktestConfig
-        from openbb_backtest.routers.validate_router import validate as backtest_validate
+        from openbb_backtest.routers.validate_router import (
+            validate as backtest_validate,
+        )
     except ImportError as exc:
         raise TechtradeDependencyError(
             "obb.techtrade.validate requires the 'openbb-backtest' extension, "
             f"which is not installed. Install it with: {_PIP_INSTALL_HINT}"
         ) from exc
     return BacktestConfig, backtest_validate
+
+
+#: Cutover-policy consumer ids (#1358); see ``openbb_backtest.cutover``.
+CONSUMER_VALIDATE_PLAN = "techtrade.validate_plan"
+CONSUMER_TUNE = "techtrade.tune"
+
+
+def consumer_scope(consumer: str) -> AbstractContextManager[None]:
+    """Mark ``consumer`` for backtest backend selection (#1358).
+
+    A no-op when ``openbb_backtest`` is absent (``validate_plan`` then raises
+    :class:`TechtradeDependencyError` itself). The outermost scope wins, so
+    ``tune`` stays the consumer of the ``validate_plan`` call it makes.
+    """
+    try:
+        from openbb_backtest.cutover import (  # pylint: disable=import-outside-toplevel
+            consumer_scope as _scope,
+        )
+    except ImportError:
+        return nullcontext()
+    return _scope(consumer)
 
 
 def _start_date(as_of: date, horizon_years: int) -> date:
@@ -114,11 +139,11 @@ def _start_date(as_of: date, horizon_years: int) -> date:
 
 
 def plan_to_config(
-    plan: "TradePlan",
+    plan: TradePlan,
     *,
     horizon_years: int = DEFAULT_HORIZON_YEARS,
     BacktestConfig: type | None = None,  # noqa: N803 - mirrors backtest's name
-) -> "BacktestConfig":
+) -> BacktestConfig:
     """Translate a :class:`TradePlan` into a :class:`BacktestConfig` for validate (design §3).
 
     Pure translation -- no I/O, no openbb-backtest call. The shipped strategy is the
@@ -160,7 +185,7 @@ def plan_to_config(
     )
 
 
-def _strategy_params(plan: "TradePlan") -> dict[str, Any]:
+def _strategy_params(plan: TradePlan) -> dict[str, Any]:
     """Build the ``strategy_params`` dict passed to backtest's ``validate``.
 
     The registered :class:`~openbb_techtrade.validation.confluence_strategy.TechtradeConfluence`
@@ -175,13 +200,13 @@ def _strategy_params(plan: "TradePlan") -> dict[str, Any]:
 
 
 async def validate_plan(
-    plan: "TradePlan",
+    plan: TradePlan,
     *,
     method: str = "wfo",
     thresholds: dict[str, float] | None = None,
     horizon_years: int = DEFAULT_HORIZON_YEARS,
     provider: str | None = None,
-) -> tuple["TradePlan", "ValidationReport"]:
+) -> tuple[TradePlan, ValidationReport]:
     """Run openbb-backtest's :func:`validate` for ``plan`` and attach the report (design §4).
 
     The pure, async core behind ``obb.techtrade.validate`` (design Q-D
@@ -223,18 +248,25 @@ async def validate_plan(
         ``pip install 'openbb-techtrade[validation]'``).
     """
     BacktestConfig, backtest_validate = _require_backtest()
-    config = plan_to_config(plan, horizon_years=horizon_years, BacktestConfig=BacktestConfig)
+    config = plan_to_config(
+        plan, horizon_years=horizon_years, BacktestConfig=BacktestConfig
+    )
     logger.debug(
         "validate_plan: symbol=%s as_of=%s start=%s strategy=%s method=%s",
-        plan.symbol, plan.as_of, config.start, STRATEGY_NAME, method,
+        plan.symbol,
+        plan.as_of,
+        config.start,
+        STRATEGY_NAME,
+        method,
     )
-    obbject = await backtest_validate(
-        config=config,
-        method=method,
-        thresholds=thresholds,
-        strategy_params=_strategy_params(plan),
-        provider=provider,
-    )
+    with consumer_scope(CONSUMER_VALIDATE_PLAN):
+        obbject = await backtest_validate(
+            config=config,
+            method=method,
+            thresholds=thresholds,
+            strategy_params=_strategy_params(plan),
+            provider=provider,
+        )
     # backtest's router returns ``OBBject[ValidationReport]`` -- unwrap the .results.
     report = obbject.results
     updated = plan.model_copy(update={"validation": report})
