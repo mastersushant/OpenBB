@@ -51,6 +51,7 @@ jobs:
             -e openbb_platform/providers/fmp \
             -e openbb_platform/providers/fmp_cached \
             -e openbb_platform/providers/fred \
+            -e openbb_platform/providers/yfinance \
             -e openbb_platform/extensions/fmp_cached_mcp \
             pytest
 
