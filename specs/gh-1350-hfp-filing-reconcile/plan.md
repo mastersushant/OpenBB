@@ -162,7 +162,7 @@ Diluted shares with a truncated filing reads `diagnostic` (vendor repeat unverif
   `mcp_config` names, so the tools surfaced as `story_analytics_filing_*` without auth; now identical to #1348
   (`Depends(AuthService().auth_hook)`, MCP names = operation ids). Exposed in portfolio-read and portfolio-ops.
 - Policy: four paths in rule `story-basket-analytics` (access `provider_read`, read-only), four CSV rows, catalog sha
-  `67e34639…` (LF blob), four `platform-story-analytics` members, four input-schema pins.
+  `4a996c1d…` (LF blob; recomputed on the rebase onto #1351), four `platform-story-analytics` members, four input-schema pins.
 - Workflow `synthetic.filing_reconcile` (9 stages): `filing` → `reconcile` (input: `filing` only) → `analysis`
   (`depends_on: [reconcile]`, no inputs) → `phases` → `memo` (inputs `reconciliation` + `phases`) → three tables →
   checkpoint. Runner inputs `{"symbol": "SYN", "as_of": "2026-11-27"}`.
