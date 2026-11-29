@@ -441,7 +441,8 @@ def test_recorded_daily_forex_has_no_rows_for_dec25_or_jan1():
     for day in (date(2024, 12, 25), date(2025, 1, 1)):
         assert day not in cached
         assert not sc.is_calendar_day_open(day, "forex")
-        assert not sc.is_calendar_day_open(day, "forex", intraday=True)
+        # intraday bars exist on both days (Dec 25 thin, Jan 1 from 16:00)
+        assert sc.is_calendar_day_open(day, "forex", intraday=True)
 
 
 def test_recorded_daily_crypto_has_every_calendar_day():
@@ -554,10 +555,14 @@ def test_crypto_fall_back_window_is_not_a_gap_or_negative_delta():
 def test_illiquid_crypto_is_sparse_but_recorded_majors_are_dense():
     for dense in ("BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "AVAXUSD"):
         assert not sc.is_sparse_symbol(dense)
-        assert sc.gap_tolerances(dense, timedelta(minutes=5))[0] is not None
+        assert sc.gap_tolerances(dense, timedelta(minutes=5)).interior < timedelta(
+            hours=2
+        )
     for sparse in ("ADAUSD", "DOGEUSD", "ATMUSD", "USDTRY"):
         assert sc.is_sparse_symbol(sparse)
-        assert sc.gap_tolerances(sparse, timedelta(minutes=5))[0] is None
+        assert sc.gap_tolerances(sparse, timedelta(minutes=5)).interior >= timedelta(
+            hours=20
+        )
     assert not sc.is_sparse_symbol("EURUSD")
 
 
@@ -637,7 +642,7 @@ def test_missing_symbol_list_is_a_loud_warning(caplog, tmp_path, monkeypatch):
     import logging
 
     monkeypatch.setattr(sc, "_ASSET_FILE", tmp_path / "absent.json")
-    sc._symbol_sets.cache_clear()
+    sc._reset_symbol_cache()
     try:
         with caplog.at_level(logging.WARNING, logger=sc.__name__):
             assert sc._symbol_sets() == (frozenset(), frozenset())
@@ -645,7 +650,7 @@ def test_missing_symbol_list_is_a_loud_warning(caplog, tmp_path, monkeypatch):
         hits = [r for r in caplog.records if "fmp_24h_symbols" in r.getMessage()]
         assert len(hits) == 1  # warned once, not per call
     finally:
-        sc._symbol_sets.cache_clear()
+        sc._reset_symbol_cache()
 
 
 def test_intraday_range_entirely_inside_closures_has_nothing_missing():
@@ -930,3 +935,118 @@ def test_equity_unfinished_tail_narrows_and_equity_interior_gap_does_not():
     assert gap is True and tail is None
     clean = _bars("AAPL", "5min", start, end)
     assert _detail("AAPL", "5min", start, end, clean, FAR)[1:] == (False, None)
+
+
+# --------------------------------------------------------------------------
+# review round 4
+# --------------------------------------------------------------------------
+
+
+def test_sparse_symbols_still_report_a_wholly_missing_day():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 8, 23, 55)
+    ada = _fx("adausd_5min", "ADAUSD", skip=lambda t: t.date() == date(2025, 1, 7))
+    assert _analyze("ADAUSD", "5min", start, end, ada)[1] is True
+    # the recorded 19h thin-trading hole is still tolerated
+    full = _fx("adausd_5min", "ADAUSD")
+    assert _analyze("ADAUSD", "5min", start, end, full)[1] is False
+    lira = _fx("usdtry_5min", "USDTRY", skip=lambda t: t.date() == date(2025, 1, 7))
+    assert _analyze("USDTRY", "5min", start, end, lira)[1] is True
+
+
+def test_sparse_end_edge_is_small_so_stale_recent_data_is_not_a_hit():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 23, 55)
+    rows = _synthetic("BNBUSD", start, D(2025, 1, 6, 9, 0))
+    late = _analyze("BNBUSD", "5min", start, end, rows, now=D(2025, 1, 6, 20, 0))
+    assert late[1] is True
+    soon = _analyze("BNBUSD", "5min", start, end, rows, now=D(2025, 1, 6, 9, 10))
+    assert soon[1] is False
+    fx = _synthetic("USDTRY", start, D(2025, 1, 6, 9, 0))
+    assert (
+        _analyze("USDTRY", "5min", start, end, fx, now=D(2025, 1, 6, 11, 30))[1]
+        is False
+    )
+    assert (
+        _analyze("USDTRY", "5min", start, end, fx, now=D(2025, 1, 6, 14, 0))[1] is True
+    )
+    assert sc.gap_tolerances("USDTRY", timedelta(minutes=5)).end <= timedelta(hours=4)
+
+
+def test_sparse_start_edge_keeps_the_large_historical_allowance():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 23, 55)
+    rows = _synthetic("BNBUSD", D(2025, 1, 6, 10, 0), end)
+    assert _analyze("BNBUSD", "5min", start, end, rows)[1] is False
+
+
+def _quiet_token_run(clocks):
+    """Run with a cache through 09:00 and nothing newer at FMP; count fetches."""
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 23, 55)
+    cached = _synthetic("ADAUSD", start, D(2025, 1, 6, 9, 0))
+    last = D(2025, 1, 6, 9, 0)
+    fetch = AsyncMock(return_value=_fresh("ADAUSD", last, last, timedelta(minutes=5)))
+    q = _query("ADAUSD", "5min", start, end)
+    clock = [clocks[0]]
+    with (
+        patch(EXEC, return_value=cached),
+        patch.object(ei, "init_database"),
+        patch.object(ei, "_ny_now", side_effect=lambda: clock[0]),
+        patch.object(getattr(ei, FETCH), "aextract_data", fetch),
+        patch.object(ei, "_safe_upsert_intraday_rows", return_value=False),
+        patch.object(ei, "_invalidate_same_session_tail"),
+    ):
+        for moment in clocks:
+            clock[0] = moment
+            asyncio.run(
+                ei.FMPCachedEquityIntradayHistoricalFetcher.aextract_data(q, None)
+            )
+    return fetch.call_count
+
+
+def test_quiet_sparse_token_converges_until_the_next_interval_boundary():
+    ei._NO_NEW_BARS.clear()
+    same_slot = [D(2025, 1, 6, 20, 1), D(2025, 1, 6, 20, 2), D(2025, 1, 6, 20, 4)]
+    # one refetch that adds no new bars, then HITs inside the same 5min slot
+    assert _quiet_token_run(same_slot) == 1
+    ei._NO_NEW_BARS.clear()
+    next_slot = same_slot + [D(2025, 1, 6, 20, 6)]
+    assert _quiet_token_run(next_slot) == 2  # new slot: tries again
+    ei._NO_NEW_BARS.clear()
+
+
+def test_edge_shortfall_on_thin_forex_days_is_not_a_gap():
+    start, end = D(2024, 12, 25, 0, 0), D(2024, 12, 27, 12, 0)
+    rows = _synthetic("EURUSD", D(2024, 12, 25, 12, 0), end, skip=sc.forex_is_closed)
+    assert _analyze("EURUSD", "5min", start, end, rows)[1] is False
+    # the same 12h shortfall on a normal day is still a gap
+    start, end = D(2025, 1, 7, 0, 0), D(2025, 1, 8, 12, 0)
+    rows = _synthetic("EURUSD", D(2025, 1, 7, 12, 0), end, skip=sc.forex_is_closed)
+    assert _analyze("EURUSD", "5min", start, end, rows)[1] is True
+
+
+def test_intraday_edge_snapping_keeps_jan1_and_dec25_as_open_days():
+    for day in (date(2025, 1, 1), date(2024, 12, 25)):
+        assert sc.is_calendar_day_open(day, "forex", intraday=True)
+        assert not sc.is_calendar_day_open(day, "forex")  # daily bars: closed
+    cached = {date(2025, 1, 2), date(2025, 1, 3)}
+    assert eh._detect_missing_ranges(
+        date(2025, 1, 1), date(2025, 1, 3), cached, "1hour", asset_class="forex"
+    )
+
+
+def test_failed_symbol_file_load_is_retried_and_warns_once(
+    caplog, tmp_path, monkeypatch
+):
+    import logging
+
+    real = sc._ASSET_FILE
+    monkeypatch.setattr(sc, "_ASSET_FILE", tmp_path / "absent.json")
+    sc._reset_symbol_cache()
+    try:
+        with caplog.at_level(logging.WARNING, logger=sc.__name__):
+            assert sc.classify_symbol("ADAUSD") == "equity"
+            assert sc.classify_symbol("ADAUSD") == "equity"
+        monkeypatch.setattr(sc, "_ASSET_FILE", real)  # file appears
+        assert sc.classify_symbol("ADAUSD") == "crypto"  # not stuck on empty sets
+        hits = [r for r in caplog.records if "fmp_24h_symbols" in r.getMessage()]
+        assert len(hits) == 1
+    finally:
+        sc._reset_symbol_cache()

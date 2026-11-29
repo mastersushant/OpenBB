@@ -28,9 +28,8 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, datetime, time, timedelta
-from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -67,21 +66,48 @@ _DENSE_CRYPTO = frozenset({"BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "AVAXUSD"})
 
 _CRYPTO_TOLERANCE = timedelta(minutes=15)
 _FOREX_TOLERANCE = timedelta(minutes=30)
-_SPARSE_EDGE_TOLERANCE = timedelta(hours=24)
+_SPARSE_EDGE_TOLERANCE = timedelta(hours=24)  # start edge / historical windows
+# Sparse symbols: whole missing days must still be refetched, thin-trading
+# holes tolerated. Recorded holes: ADAUSD 19h25, DOGEUSD 20h05, USDTRY 17h.
+_SPARSE_INTERIOR_TOLERANCE = timedelta(hours=23)
+# Recent end of a sparse forex window: USDTRY recorded holes of 10 min to
+# 5h25 inside active sessions; 3h covers the common ones, longer quiet spells
+# converge through the no-new-bars memo in the intraday model.
+_SPARSE_FOREX_END_TOLERANCE = timedelta(hours=3)
 _MIN_TOLERANCE_INTERVALS = 3
 
 
-@lru_cache(maxsize=1)
+_SYMBOL_STATE: dict[str, Any] = {"sets": None, "warned": False}
+
+
+def _reset_symbol_cache() -> None:
+    """Forget the loaded symbol sets and the warned flag (for tests)."""
+    _SYMBOL_STATE.update(sets=None, warned=False)
+
+
 def _symbol_sets() -> tuple[frozenset[str], frozenset[str]]:
+    """Return the bundled (crypto, forex) symbol sets.
+
+    Only a successful load is cached, so a transient failure is retried on
+    the next call; the warning is logged once.
+    """
+    loaded = _SYMBOL_STATE["sets"]
+    if loaded is not None:
+        return loaded
     try:
         data = json.loads(_ASSET_FILE.read_text(encoding="utf-8"))
-        return frozenset(data["crypto"]), frozenset(data["forex"])
+        loaded = (frozenset(data["crypto"]), frozenset(data["forex"]))
+        _SYMBOL_STATE["sets"] = loaded
+        return loaded
     except (OSError, ValueError, KeyError) as exc:
-        logger.warning(
-            "fmp_24h_symbols.json could not be loaded (%s); crypto symbols fall "
-            "back to the equity calendar and only fiat-pair forex is recognised",
-            exc,
-        )
+        if not _SYMBOL_STATE["warned"]:
+            _SYMBOL_STATE["warned"] = True
+            logger.warning(
+                "fmp_24h_symbols.json could not be loaded (%s); crypto symbols "
+                "fall back to the equity calendar and only fiat-pair forex is "
+                "recognised",
+                exc,
+            )
         return frozenset(), frozenset()
 
 
@@ -120,20 +146,31 @@ def is_sparse_symbol(symbol: str | None) -> bool:
     return not (text[:3] in _DENSE_FIAT and text[3:] in _DENSE_FIAT)
 
 
-def gap_tolerances(
-    symbol: str | None, interval: timedelta
-) -> tuple[timedelta | None, timedelta]:
-    """Return ``(interior_hole, edge)`` tolerances for a 24h symbol.
+class GapTolerances(NamedTuple):
+    """Tolerated shortfalls for a 24h symbol."""
 
-    A hole shorter than the tolerance is vendor sparseness, not a gap, so a
-    refetch that returns the same holes stops reporting one. ``None`` means
-    interior holes are never reported (sparse pairs).
+    interior: timedelta  # missing open time between two cached bars
+    start: timedelta  # first bar after the window start
+    end: timedelta  # newest bar before the window end / now
+
+
+def gap_tolerances(symbol: str | None, interval: timedelta) -> GapTolerances:
+    """Return the interior, start-edge and end-edge tolerances for a symbol.
+
+    A shortfall up to the tolerance is vendor sparseness or publishing lag,
+    not a gap, so a refetch that returns the same bars stops reporting one.
+    Sparse symbols tolerate long interior holes (but not a whole missing day)
+    and a large start-edge shortfall (the token may have listed mid-window),
+    while the recent end stays tight so stale data is refetched.
     """
-    if is_sparse_symbol(symbol):
-        return None, _SPARSE_EDGE_TOLERANCE
-    base = _FOREX_TOLERANCE if classify_symbol(symbol) == "forex" else _CRYPTO_TOLERANCE
-    tolerance = max(_MIN_TOLERANCE_INTERVALS * interval, base)
-    return tolerance, tolerance
+    kind = classify_symbol(symbol)
+    base = _FOREX_TOLERANCE if kind == "forex" else _CRYPTO_TOLERANCE
+    tight = max(_MIN_TOLERANCE_INTERVALS * interval, base)
+    if not is_sparse_symbol(symbol):
+        return GapTolerances(tight, tight, tight)
+    end = _SPARSE_FOREX_END_TOLERANCE if kind == "forex" else tight
+    interior = max(_SPARSE_INTERIOR_TOLERANCE, 12 * interval)
+    return GapTolerances(interior, _SPARSE_EDGE_TOLERANCE, end)
 
 
 def is_calendar_day_open(
@@ -141,19 +178,21 @@ def is_calendar_day_open(
 ) -> bool:
     """Day-level openness for non-equity assets (no US equity holidays).
 
-    Forex never trades on Saturday and has no bars on Dec 25 or Jan 1. Sunday
+    Forex never trades on Saturday and has no daily bars on Dec 25 or Jan 1
+    (intraday bars exist on both). Sunday
     only has evening bars, so it is an expected day for intraday series but
     not for daily bars, which are stamped on the weekday session they belong
     to.
     """
     if asset_class == "crypto":
         return True
-    if (check_date.month, check_date.day) in _FOREX_HOLIDAYS:
-        return False
     if intraday:
-        # open only if some open time falls inside this calendar day
+        # open only if some open time falls inside this calendar day; Dec 25
+        # (thin) and Jan 1 (open from 16:00) both have intraday bars
         midnight = datetime.combine(check_date, time())
         return forex_next_open(midnight) < midnight + timedelta(days=1)
+    if (check_date.month, check_date.day) in _FOREX_HOLIDAYS:
+        return False
     return check_date.weekday() < 5
 
 

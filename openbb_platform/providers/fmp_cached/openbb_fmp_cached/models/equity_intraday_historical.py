@@ -47,6 +47,7 @@ from openbb_fmp_cached.utils.session_calendar import (
     forex_next_open,
     gap_tolerances,
     is_24h_symbol,
+    is_sparse_symbol,
 )
 
 logger = logging.getLogger(__name__)
@@ -200,6 +201,14 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                 fresh = await FMPEquityIntradayHistoricalFetcher.aextract_data(
                     fetch_query, fmp_credentials, **kwargs
                 )
+                if (
+                    tail_from is not None
+                    and is_sparse_symbol(symbol)
+                    and not any(
+                        (_row_ts(row) or tail_from) > tail_from for row in fresh or []
+                    )
+                ):
+                    _note_no_new_bars(symbol, query.interval, tail_from, _ny_now())
                 persisted = False
                 if fresh:
                     persisted = _safe_upsert_intraday_rows(
@@ -437,9 +446,11 @@ def _analyze_intraday_cache_detail(
     requested_last = end_exclusive - timedelta(seconds=1)
     if is_24h_symbol(query.symbol):
         symbol = str(query.symbol)
-        clock = now or datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
+        clock = now or _ny_now()
 
-        def continuous_gap(end_ts: datetime, at: datetime) -> bool:
+        def continuous_gap(
+            end_ts: datetime, at: datetime, check_end_edge: bool = True
+        ) -> bool:
             return _has_continuous_gap(
                 cached,
                 start=start,
@@ -447,9 +458,15 @@ def _analyze_intraday_cache_detail(
                 delta=interval_delta,
                 symbol=symbol,
                 now=at,
+                check_end_edge=check_end_edge,
             )
 
-        if not (has_invalid or continuous_gap(requested_last, clock)):
+        accepted = (
+            not has_invalid
+            and is_sparse_symbol(symbol)
+            and _end_edge_accepted(symbol, query.interval, cached[-1]["date"], clock)
+        )
+        if not (has_invalid or continuous_gap(requested_last, clock, not accepted)):
             return cached, False, None
         tail_from = _tail_start(
             cached, invalid_ts, lambda last: not continuous_gap(last, last)
@@ -659,6 +676,32 @@ def _floor_to_grid(value: datetime, delta: timedelta) -> datetime:
 
 _NEW_YORK = ZoneInfo("America/New_York")
 
+# (symbol, interval) -> (last cached bar, until): a refetch for that tail
+# returned nothing newer, so a sparse symbol with no recent trades is accepted
+# as current until the next interval boundary instead of refetching forever.
+_NO_NEW_BARS: dict[tuple[str, str], tuple[datetime, datetime]] = {}
+
+
+def _ny_now() -> datetime:
+    return datetime.now(_NEW_YORK).replace(tzinfo=None)
+
+
+def _note_no_new_bars(
+    symbol: str, interval: str, last_bar: datetime, now: datetime
+) -> None:
+    delta = _interval_delta(interval)
+    _NO_NEW_BARS[(symbol.upper(), interval)] = (
+        last_bar,
+        _floor_to_grid(now, delta) + delta,
+    )
+
+
+def _end_edge_accepted(
+    symbol: str, interval: str, last_bar: datetime, now: datetime
+) -> bool:
+    memo = _NO_NEW_BARS.get((symbol.upper(), interval))
+    return bool(memo and memo[0] == last_bar and now < memo[1])
+
 
 def _elapsed(earlier: datetime, later: datetime) -> timedelta:
     """Elapsed time between naive New York labels, without the skipped hour.
@@ -695,6 +738,7 @@ def _has_continuous_gap(
     delta: timedelta,
     symbol: str,
     now: datetime,
+    check_end_edge: bool = True,
 ) -> bool:
     """Gap check for 24h assets: bars every ``delta`` while the market is open.
 
@@ -711,7 +755,7 @@ def _has_continuous_gap(
     HIT. Forex holes are measured as missing open time on non-thin days.
     """
     forex = classify_symbol(symbol) == "forex"
-    interior_tol, edge_tol = gap_tolerances(symbol, delta)
+    tolerances = gap_tolerances(symbol, delta)
     first_start = forex_next_open(start) if forex else start
     midnight = datetime.combine(first_start.date(), time())
     expected_first = midnight + -(-(first_start - midnight) // delta) * delta
@@ -723,24 +767,23 @@ def _has_continuous_gap(
         _floor_to_grid(now, delta),
     )
     timestamps = [row["date"] for row in rows]
-    if _elapsed(expected_first, timestamps[0]) > edge_tol:
+
+    def shortfall(earlier: datetime, later: datetime) -> timedelta:
+        """Missing time between two instants: open, non-thin time for forex."""
+        if forex:
+            return _missing_open_time(earlier, later, delta)
+        return _elapsed(earlier, later)
+
+    if shortfall(expected_first, timestamps[0]) > tolerances.start:
         return True
-    if _elapsed(timestamps[-1], expected_last) > edge_tol:
+    if check_end_edge and shortfall(timestamps[-1], expected_last) > tolerances.end:
         return True
-    if interior_tol is None:
-        return False
     for current, following in zip(timestamps, timestamps[1:]):
         expected_next = current + delta
         if forex and forex_is_closed(expected_next):
             expected_next = forex_next_open(expected_next)
-        if _elapsed(expected_next, following) <= interior_tol:
-            continue
-        if (
-            forex
-            and _missing_open_time(expected_next, following, delta) <= interior_tol
-        ):
-            continue
-        return True
+        if shortfall(expected_next, following) > tolerances.interior:
+            return True
     return False
 
 
