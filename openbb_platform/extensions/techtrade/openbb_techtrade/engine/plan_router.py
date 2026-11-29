@@ -31,7 +31,9 @@ from openbb_core.app.router import Router
 
 from openbb_techtrade.models import Order, TradePlan
 
-router = Router(prefix="", description="Assemble per-symbol technical trade plans and orders.")
+router = Router(
+    prefix="", description="Assemble per-symbol technical trade plans and orders."
+)
 
 
 @router.command(

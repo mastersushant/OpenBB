@@ -239,7 +239,7 @@ def build_plans(
     return plans
 
 
-def _journal_plan(
+def _journal_plan(  # pylint: disable=too-many-positional-arguments  # journal fan-out takes the already-computed per-signal values
     signal: MoverSignal,
     plan: TradePlan,
     recommendation: Recommendation,
