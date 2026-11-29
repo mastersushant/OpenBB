@@ -149,18 +149,4 @@ The picked `securityType2` is persisted in the existing `title_class` column
 
 ## FIGI staleness refresh (#12)
 
-`--refresh-stale [--staleness-days N] [--limit K] [--dry-run]` re-queries rows of
-`sec_13f_cusip_map` with `source IN ('openfigi','seed','fmp_profile')` and
-`updated_at` older than N days (default 540, ~18 months), oldest first, via
-`map_cusips(refresh=True)`, and updates them in place (no deletes):
-
-- FIGI unchanged: bump `updated_at` only (so a rerun does not re-query it).
-- FIGI changed: WARN-log cusip, ticker, old and new FIGI; update `figi`
-  (`ticker`/name/title_class too, but only for `source='openfigi'`; seed and
-  fmp_profile tickers are never touched, R6).
-- Not found / now ambiguous: `openfigi` rows become `openfigi_ambiguous` (R4);
-  seed / fmp_profile keep their source. Stored values are kept.
-- API error: row skipped, retried next run. `--dry-run` lists rows only (no API
-  calls, no writes).
-
-API: `select_stale_rows(staleness_days=, limit=)`, `refresh_stale_figis(rows, api_key=, dry_run=)`.
+See [refresh_cusip_figi.md](refresh_cusip_figi.md); `--refresh-stale` here is the same code path.

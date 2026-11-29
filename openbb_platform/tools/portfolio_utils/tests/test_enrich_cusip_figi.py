@@ -409,3 +409,28 @@ def test_main_refresh_stale_dry_run_does_not_map(monkeypatch):
     ):
         assert enrich_cusip_figi.main() == 0
     assert seen["days"] == 100
+
+
+# ---------------------------------------------------------------------------
+# #12: Tools/refresh_cusip_figi.py thin entry point
+# ---------------------------------------------------------------------------
+def test_refresh_cusip_figi_wrapper_invokes_refresh_path(monkeypatch):
+    import refresh_cusip_figi
+
+    monkeypatch.setattr(sys, "argv", ["refresh_cusip_figi.py", "--dry-run", "--limit", "5"])
+    seen = {}
+
+    def fake_select(*, staleness_days, limit):
+        seen["days"], seen["limit"] = staleness_days, limit
+        return [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+
+    with patch.object(enrich_cusip_figi, "select_stale_rows", side_effect=fake_select), patch(
+        "openbb_sec.utils.openfigi.init_openfigi_cache"
+    ), patch(
+        "openbb_sec.utils.openfigi.map_cusips",
+        side_effect=AssertionError("dry-run must not call OpenFIGI"),
+    ), patch.object(
+        enrich_cusip_figi, "select_target_cusips", side_effect=AssertionError("not the enrich path")
+    ):
+        assert refresh_cusip_figi.main() == 0
+    assert seen == {"days": enrich_cusip_figi.DEFAULT_STALENESS_DAYS, "limit": 5}

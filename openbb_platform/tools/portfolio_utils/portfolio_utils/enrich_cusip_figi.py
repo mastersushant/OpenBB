@@ -531,7 +531,7 @@ def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """CLI entry point. Returns the process exit code."""
     parser = argparse.ArgumentParser(description="Enrich sec_13f_cusip_map via OpenFIGI (#93).")
     parser.add_argument(
@@ -583,7 +583,7 @@ def main() -> int:
         help=f"Age threshold for --refresh-stale (default {DEFAULT_STALENESS_DAYS} ~ 18 months)",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     _setup_logging(args.verbose)
 

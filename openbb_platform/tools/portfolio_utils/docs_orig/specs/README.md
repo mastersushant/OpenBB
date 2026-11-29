@@ -43,6 +43,7 @@ flowchart LR
 | [build_sp500_constituents.md](build_sp500_constituents.md) | `build_sp500_constituents.py` | DB loader | `sp500_constituents` |
 | [populate_market_holidays.md](populate_market_holidays.md) | `populate_market_holidays.py` | DB loader | `market_holidays` |
 | [populate_cusip_map.md](populate_cusip_map.md) | `populate_cusip_map.py` | DB loader | `sec_13f_cusip_map` |
+| [refresh_cusip_figi.md](refresh_cusip_figi.md) | `refresh_cusip_figi.py` | DB loader (maintenance) | `sec_13f_cusip_map` |
 | [ingest_sec_13f.md](ingest_sec_13f.md) | `ingest_sec_13f.py` | DB loader | `sec_13f_holdings`, `sec_13f_cusip_map`, `sec_13f_ingest_runs` |
 | [fetch_position_history.md](fetch_position_history.md) | `fetch_position_history.py` | DB loader (cache) | `equity_historical` (via `fmp_cached`) |
 | [portfolio_stats.md](portfolio_stats.md) | `portfolio_stats.py` | Read | none (prints) |
