@@ -10,6 +10,8 @@ the v3 contract this module wraps; we never import that script (it isn't on
 the installed package path, same one-way rule #89 Q-A applied to ``Tools/``).
 """
 
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import json
@@ -147,7 +149,9 @@ def select_match(job_result: dict) -> OpenFIGIMatch | None:
 def _user_service_credentials() -> Any | None:
     """Return ``user_settings.credentials`` or ``None`` if openbb_core is absent."""
     try:
-        from openbb_core.app.service.user_service import UserService  # noqa: PLC0415
+        from openbb_core.app.service.user_service import (
+            UserService,  # noqa: PLC0415
+        )
 
         return UserService().default_user_settings.credentials
     except Exception as exc:  # noqa: BLE001
@@ -207,7 +211,9 @@ def _db():
     fmp-cached-less install still loads the module (callers handle the
     ImportError as "index unavailable -> graceful empty").
     """
-    from openbb_fmp_cached.utils import database as _database  # noqa: PLC0415
+    from openbb_fmp_cached.utils import (
+        database as _database,
+    )  # noqa: PLC0415
 
     return _database
 

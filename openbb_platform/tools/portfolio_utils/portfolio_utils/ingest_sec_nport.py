@@ -19,7 +19,8 @@ Modes
     ~``BULK_BATCH_ROWS``-row batches on accession boundaries and persist a resume
     cursor (``record_resume_cursor``) after every committed batch. A re-run after
     a crash skips accessions up to and including the cursor; a completed run
-    clears the cursor. Assumes the holdings TSV is grouped by accession (the SEC
+    clears the cursor. Column names are unverified against a real SEC data set;
+    a missing required column raises ``RuntimeError``. Assumes the holdings TSV is grouped by accession (the SEC
     layout); upserts are idempotent either way.
 
 Rules
@@ -358,10 +359,37 @@ def _member(zf: zipfile.ZipFile, name: str) -> str | None:
     return None
 
 
+# Column names below are NOT verified against a real SEC data set (no authoritative
+# local source); any header mismatch aborts the run instead of silently dropping data.
+REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "SUBMISSION.TSV": ("ACCESSION_NUMBER", "SUB_TYPE"),
+    "REGISTRANT.TSV": ("ACCESSION_NUMBER", "CIK"),
+    "FUND_REPORTED_INFO.TSV": ("ACCESSION_NUMBER", "SERIES_ID"),
+    "FUND_REPORTED_HOLDING.TSV": (
+        "ACCESSION_NUMBER",
+        "HOLDING_ID",
+        "ISSUER_NAME",
+        "ISSUER_CUSIP",
+        "BALANCE",
+        "CURRENCY_VALUE",
+        "PERCENTAGE",
+    ),
+    "IDENTIFIERS.TSV": ("HOLDING_ID", "IDENTIFIER_ISIN"),
+}
+
+
 def _rows(zf: zipfile.ZipFile, member: str):
+    required = REQUIRED_COLUMNS.get(os.path.basename(member).upper(), ())
     with zf.open(member) as raw:
         text = io.TextIOWrapper(raw, encoding="utf-8", errors="replace", newline="")
-        yield from csv.DictReader(text, delimiter="\t")
+        reader = csv.DictReader(text, delimiter="\t")
+        missing = [c for c in required if c not in (reader.fieldnames or [])]
+        if missing:
+            raise RuntimeError(
+                f"{member}: unexpected N-PORT bulk header; missing column(s) "
+                f"{', '.join(missing)} (found: {reader.fieldnames})"
+            )
+        yield from reader
 
 
 def _bulk_filings(zf, etf_only_set: set | None) -> dict[str, dict]:

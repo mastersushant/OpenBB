@@ -47,7 +47,10 @@ discovery empty, quarter not published, DB/write error in bulk), 2 usage error.
    cursor accession and everything before it (file order) are skipped; a cursor that is never found is an
    error (exit 1, nothing written). A completed run appends a `bulk` row to `sec_nport_ingest_runs`, which
    clears the cursor. `--max-runtime` and `--limit` stop early and keep the cursor.
-4. Assumption: the holdings TSV is grouped by accession. Bulk tickers are not populated
+4. **Headers unverified against a real SEC data set** (names written from memory; no local authoritative
+   source). Each TSV is checked for its required columns (`REQUIRED_COLUMNS`); a missing one raises
+   `RuntimeError` naming it, nothing is written.
+5. Assumption: the holdings TSV is grouped by accession. Bulk tickers are not populated
    (see `enrich_nport_isin_tickers`, #66).
 
 ## Tests

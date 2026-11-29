@@ -218,6 +218,43 @@ def _zip_bytes(n_accn=5, holdings_per=3):
     return z.getvalue()
 
 
+def _zip_with_header_dropped(member, column):
+    src = zipfile.ZipFile(io.BytesIO(_zip_bytes()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for n in src.namelist():
+            text = src.read(n).decode()
+            if n == member:
+                lines = [ln.split("\t") for ln in text.splitlines()]
+                i = lines[0].index(column)
+                text = (
+                    "\n".join(
+                        "\t".join(c for j, c in enumerate(ln) if j != i) for ln in lines
+                    )
+                    + "\n"
+                )
+            zf.writestr(n, text)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "member,column",
+    [
+        ("SUBMISSION.tsv", "SUB_TYPE"),
+        ("REGISTRANT.tsv", "CIK"),
+        ("FUND_REPORTED_INFO.tsv", "SERIES_ID"),
+        ("FUND_REPORTED_HOLDING.tsv", "HOLDING_ID"),
+        ("IDENTIFIERS.tsv", "IDENTIFIER_ISIN"),
+    ],
+)
+def test_bulk_fails_loudly_on_unexpected_headers(member, column, caplog):
+    s = SqliteStore()
+    rc, _ = _bulk_run(s, zbytes=_zip_with_header_dropped(member, column))
+    assert rc != 0
+    assert f"missing column(s) {column}" in caplog.text
+    assert s.count("h") == 0
+
+
 def _bulk_run(store, argv_extra=(), zbytes=None, quarter="2026Q1"):
     zbytes = zbytes if zbytes is not None else _zip_bytes()
     seen = []
