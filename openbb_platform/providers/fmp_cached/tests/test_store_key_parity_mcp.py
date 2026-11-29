@@ -81,11 +81,10 @@ async def _key_stored(model: str, params: dict[str, Any], writer: FakeWriter) ->
 
 @pytest.mark.asyncio
 async def test_8k_without_page_keys_like_mcp(mcp, stored):
-    """``page=0`` is FMP's own default: absent from the key; ``limit=10`` is ours."""
+    """``page=0`` is FMP's own default: it is sent but not part of the key."""
     window = {"from_date": "2026-11-20", "to_date": "2026-11-21"}
     ours = await _key_stored("SecFilings8K", window, stored)
-    assert ours == mcp("/sec-filings-8k", {**window, "limit": 10})
-    assert ours != mcp("/sec-filings-8k", window)
+    assert ours == mcp("/sec-filings-8k", window)
 
 
 @pytest.mark.asyncio
@@ -104,10 +103,10 @@ async def test_xlsx_keys_like_mcp(mcp, stored):
 
 
 @pytest.mark.asyncio
-async def test_a_default_that_changes_the_answer_stays_in_the_key(mcp, stored):
-    ours = await _key_stored("HouseLatest", {}, stored)
+async def test_unset_feed_limit_keys_like_an_mcp_call_without_one(mcp, stored):
+    assert await _key_stored("HouseLatest", {}, stored) == mcp("/house-latest", {})
+    ours = await _key_stored("HouseLatest", {"limit": 10}, stored)
     assert ours == mcp("/house-latest", {"limit": 10})
-    assert ours != mcp("/house-latest", {}), "a 10-row answer must not fill {}"
 
 
 @pytest.mark.asyncio
@@ -117,4 +116,17 @@ async def test_caller_set_values_key_like_mcp(mcp, stored):
     )
     assert ours == mcp(
         "/search-name", {"query": "Apple", "limit": 3, "exchange": "NASDAQ"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_xlsx_period_stays_in_the_key_because_fmp_requires_it(mcp, stored):
+    """Recorded 2026-11-28: without ``period`` FMP answers 400, so FY is not a
+    server default. It is sent, and the MCP server always has it too."""
+    stored.body = b"PK\x03\x04" + b"x" * 10
+    ours = await _key_stored(
+        "FinancialReportsXlsx", {"symbol": "AAPL", "year": 2024}, stored
+    )
+    assert ours == mcp(
+        "/financial-reports-xlsx", {"symbol": "AAPL", "year": 2024, "period": "FY"}
     )

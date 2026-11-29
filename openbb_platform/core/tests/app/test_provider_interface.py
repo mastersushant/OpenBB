@@ -197,3 +197,41 @@ def test_merge_fields_still_drops_other_aliases():
         query=True,
     )
     assert merged.default.alias is None
+
+
+def _limit_field(provider: str, default):
+    from fastapi import Query
+    from openbb_core.app.provider_interface import DataclassField
+
+    return DataclassField(
+        "limit",
+        Optional[int],
+        Query(default=default, title=provider, description="Rows."),
+    )
+
+
+def test_merge_fields_extra_params_with_different_defaults_merge_to_none():
+    """An explicit value equal to one provider's default must not be swallowed."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    merged = ProviderInterface._merge_fields(
+        _limit_field("fmp", 10),
+        _limit_field("fmp_cached", None),
+        query=True,
+        provider_defaults=True,
+    )
+    assert merged.default.default is None
+
+
+def test_merge_fields_keeps_a_shared_default_and_the_standard_behaviour():
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    same = ProviderInterface._merge_fields(
+        _limit_field("a", 10), _limit_field("b", 10), query=True, provider_defaults=True
+    )
+    assert same.default.default == 10
+    # standard parameters (no provider_defaults) keep the first provider's default
+    standard = ProviderInterface._merge_fields(
+        _limit_field("a", 10), _limit_field("b", None), query=True
+    )
+    assert standard.default.default == 10

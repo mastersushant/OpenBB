@@ -219,11 +219,12 @@ def test_feed_keeps_every_item_forever_and_the_listing_briefly(writer):
 
 
 def test_empty_answer_is_not_stored_and_is_logged(writer, caplog):
-    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=store.logger.name):
         stored = store.persist_raw_response("grades", {"symbol": "ZZZZ"}, [], now=_NOW)
     assert stored is False
     assert writer.statements == [] and writer.many == []
-    assert [r for r in caplog.records if "empty answer" in r.getMessage()]
+    empty = [r for r in caplog.records if "empty answer" in r.getMessage()]
+    assert empty and all(r.levelno == logging.DEBUG for r in empty)
 
 
 def test_the_api_key_is_never_part_of_the_stored_request(writer):
@@ -361,3 +362,50 @@ def test_outage_is_logged_once_per_window(writer, clock, caplog):
             store.persist_raw_response("grades", {"symbol": symbol}, row, now=_NOW)
     unavailable = [r for r in caplog.records if "store unavailable" in r.getMessage()]
     assert len(unavailable) == 1
+
+
+# --- error bodies are never stored --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"Error Message": "Limit Reach . Please upgrade"}',
+        b'{"error": "boom"}',
+        b"\xef\xbb\xbf" + b'{"Error Message": "bom"}',
+        b"<html>Bad gateway</html>",
+        b"",
+    ],
+)
+def test_error_or_non_json_bodies_are_not_stored(writer, body):
+    stored = store.persist_raw_response(
+        "financial-reports-json",
+        {"symbol": "AAPL"},
+        [{"Error Message": "x"}],
+        body=body,
+        now=_NOW,
+    )
+    assert stored is False
+    assert writer.statements == [] and writer.many == []
+
+
+def test_a_normal_object_without_an_error_key_is_stored(writer):
+    assert store.persist_raw_response(
+        "financial-reports-json",
+        {"symbol": "AAPL"},
+        [{"symbol": "AAPL"}],
+        body=b'{"symbol": "AAPL", "error": 0}',
+        now=_NOW,
+    )
+
+
+def test_a_workbook_is_stored_although_it_is_not_json(writer):
+    assert store.persist_raw_response(
+        "financial-reports-xlsx",
+        {"symbol": "AAPL", "year": 2024, "period": "FY"},
+        [{"k": 1}],
+        body=b"PK\x03\x04binary",
+        now=_NOW,
+    )
+    ((_, params),) = writer.statements
+    assert _row(params)["retention"] == "immutable-doc"

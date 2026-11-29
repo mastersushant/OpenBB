@@ -67,3 +67,58 @@ def test_unknown_names_are_rejected_for_fmp_cached_too(module, path, base, extra
     )
     assert response.status_code == 422
     assert response.json()["detail"] == "Unknown query arguments: bogus"
+
+
+def _request(**params: str):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(query_params=params)
+
+
+def _dependency(module, arguments, cached):
+    if module is analyst_router:
+        return module._reject_unknown(frozenset(arguments), frozenset(cached))
+    return module._reject_unknown(arguments, cached)
+
+
+ROUTER_MODULES = [analyst_router, intraday_router, statements_router]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "module",
+    ROUTER_MODULES
+    + [
+        __import__("openbb_fmp_cached.routers.corporate_router", fromlist=["x"]),
+        __import__("openbb_fmp_cached.routers.government_news_router", fromlist=["x"]),
+        __import__(
+            "openbb_fmp_cached.routers.market_performance_router", fromlist=["x"]
+        ),
+        __import__("openbb_fmp_cached.routers.search_router", fromlist=["x"]),
+        __import__(
+            "openbb_fmp_cached.routers.reference_history_router", fromlist=["x"]
+        ),
+    ],
+    ids=[
+        "analyst",
+        "intraday",
+        "statements",
+        "corporate",
+        "gov-news",
+        "market-perf",
+        "search",
+        "history",
+    ],
+)
+async def test_without_a_provider_the_union_of_both_argument_sets_is_accepted(module):
+    """No ``provider`` given: either may be chosen later, so accept the union."""
+    from fastapi import HTTPException
+
+    check = _dependency(module, {"symbol"}, {"symbol", "limit"})
+    await check(_request(symbol="A", limit="5"))
+    with pytest.raises(HTTPException):
+        await check(_request(symbol="A", limit="5", provider="fmp"))
+    await check(_request(symbol="A", limit="5", provider="fmp_cached"))
+    with pytest.raises(HTTPException) as unknown:
+        await check(_request(symbol="A", bogus="1"))
+    assert unknown.value.detail == "Unknown query arguments: bogus"

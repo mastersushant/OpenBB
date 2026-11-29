@@ -259,11 +259,12 @@ async def test_name_search_with_no_match_returns_empty_and_says_so(
     state["body"] = b"[]"
     fetcher = fmp_cached_provider.fetcher_dict["SenateTradesByName"]
     query = fetcher.transform_query({"name": "Nobody"})
-    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=store.logger.name):
         raw = await fetcher.aextract_data(query, _CREDS)
     assert fetcher.transform_data(query, raw) == []
     assert writer.statements == []
-    assert [r for r in caplog.records if "empty answer" in r.getMessage()]
+    empty = [r for r in caplog.records if "empty answer" in r.getMessage()]
+    assert empty and all(r.levelno == logging.DEBUG for r in empty)
 
 
 @pytest.mark.asyncio

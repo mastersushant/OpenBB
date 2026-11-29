@@ -17,6 +17,7 @@ Two traps it guards:
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from dataclasses import fields, make_dataclass
 from pathlib import Path
@@ -192,25 +193,92 @@ FEEDS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("model", "fixture"), FEEDS, ids=[f[0] for f in FEEDS])
-async def test_explicit_limit_equal_to_fmps_default_still_reaches_fmp(
-    model, fixture, seen
-):
-    """``Query`` drops values equal to the merged default; ours must match fmp's."""
-    explicit = await _execute(seen, model, _body(fixture), limit=10)
-    implicit = await _execute(seen, model, _body(fixture))
-    assert explicit == implicit == {"page": "0", "limit": "10"}
+async def test_unset_limit_and_page_are_not_sent(model, fixture, seen):
+    """No limit from the caller: FMP's own page size applies, as before this PR."""
+    assert await _execute(seen, model, _body(fixture)) == {}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("model", "fixture"), FEEDS, ids=[f[0] for f in FEEDS])
-async def test_other_limits_and_pages_reach_fmp(model, fixture, seen):
+async def test_explicit_limit_equal_to_fmps_default_still_reaches_fmp(
+    model, fixture, seen
+):
+    """``limit=10`` is fmp's default; an explicit 10 must still be forwarded."""
+    assert await _execute(seen, model, _body(fixture), limit=10) == {"limit": "10"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("model", "fixture"), FEEDS, ids=[f[0] for f in FEEDS])
+async def test_explicit_page_zero_and_other_values_reach_fmp(model, fixture, seen):
+    assert await _execute(seen, model, _body(fixture), page=0) == {"page": "0"}
     wire = await _execute(seen, model, _body(fixture), limit=3, page=2)
     assert wire == {"page": "2", "limit": "3"}
 
 
 @pytest.mark.asyncio
-async def test_8k_limit_default_matches_fmp(seen):
-    explicit = await _execute(
+async def test_8k_keeps_its_page_zero_and_forwards_an_explicit_limit(seen):
+    wire = await _execute(
         seen, "SecFilings8K", _body("sec-filings-8k"), limit=10, **WINDOW
     )
-    assert explicit["limit"] == "10" and explicit["page"] == "0"
+    assert wire == {**SENT, "page": "0", "limit": "10"}
+    unset = await _execute(seen, "SecFilings8K", _body("sec-filings-8k"), **WINDOW)
+    assert unset == {**SENT, "page": "0"}
+
+
+def _filtered(model: str, provider: str, **extra: Any) -> dict:
+    interface = ProviderInterface()
+    extra_cls = interface.params[model]["extra"]
+    given = extra_cls(**{**_resolved(extra_cls), **extra})
+    query = Query.__new__(Query)
+    query.provider_interface = interface
+    return query.filter_extra_params(given, provider)
+
+
+@pytest.mark.parametrize(("model", "fixture"), FEEDS, ids=[f[0] for f in FEEDS])
+@pytest.mark.parametrize("provider", ["fmp", "fmp_cached"])
+def test_filter_forwards_what_the_caller_set_and_drops_what_it_did_not(
+    model, fixture, provider
+):
+    """Both providers: unset -> nothing; explicit (even 10) -> forwarded.
+
+    ``provider=fmp`` therefore still receives nothing for an unset limit, and its
+    fetcher applies its own default of 10, exactly as before.
+    """
+    assert _filtered(model, provider) == {}
+    assert _filtered(model, provider, limit=10) == {"limit": 10}
+    assert _filtered(model, provider, limit=3, page=1) == {"limit": 3, "page": 1}
+
+
+def test_fmp_still_applies_its_own_default_of_ten():
+    extra = ProviderInterface().map["HouseLatest"]["fmp"]["QueryParams"]["fields"]
+    assert extra["limit"].default == 10
+    cached = ProviderInterface().map["HouseLatest"]["fmp_cached"]["QueryParams"]
+    assert cached["fields"]["limit"].default is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "fixture", "extra"),
+    [
+        (
+            "HistoricalSectorPerformance",
+            "historical-sector-performance",
+            {"sector": "T"},
+        ),
+        ("NewsCrypto", "news-crypto", {"symbols": "BTCUSD"}),
+        ("SecFilings8K", "sec-filings-8k", {}),
+        ("EconomicIndicators", "economic-indicators", {"name": "GDP"}),
+    ],
+    ids=["sector-history", "news-crypto", "sec-8k", "economic"],
+)
+async def test_python_dates_serialize_to_iso_in_the_window(model, fixture, extra, seen):
+    """``datetime.date`` windows (as the fmp peers accept) reach FMP as ISO text."""
+    wire = await _execute(
+        seen,
+        model,
+        _body(fixture),
+        **extra,
+        from_date=dt.date(2026, 11, 10),
+        to_date=dt.date(2026, 11, 20),
+    )
+    assert wire["from"] == "2026-11-10" and wire["to"] == "2026-11-20"

@@ -403,3 +403,14 @@ async def test_undeclared_arguments_are_never_forwarded_to_fmp(http, writer):
     assert dict(seen[0].url.params) == {"query": "Apple", "apikey": "MOCK_API_KEY"}
     ((_, params),) = writer.statements
     assert "example.com" not in repr(params)
+
+
+@pytest.mark.asyncio
+async def test_financial_reports_json_error_object_is_never_stored(http, writer):
+    """A 200 error object must not become an immutable 10-K."""
+    seen, state = http
+    state["body"] = b'{"Error Message": "Limit Reach"}'
+    fetcher = fmp_cached_provider.fetcher_dict["FinancialReportsJson"]
+    query = fetcher.transform_query({"symbol": "AAPL", "year": 2024, "period": "FY"})
+    await fetcher.aextract_data(query, _CREDS)
+    assert writer.statements == []

@@ -21,6 +21,7 @@ the answer that was already fetched.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import gzip
 import hashlib
@@ -41,6 +42,7 @@ FEED_ITEM_TABLE = "fmp_mcp_feed_item"
 STORE_RETRY_S = 60
 #: MySQL client/server codes that mean "cannot reach the server".
 _UNREACHABLE_CODES = {1040, 1045, 1049, 2002, 2003, 2005, 2006, 2013, 2055}
+_ERROR_KEYS = ("Error Message", "error")
 _UNREACHABLE_NAMES = {"OperationalError", "InterfaceError", "PoolError"}
 
 #: Largest body that is stored (same cap as the MCP server).
@@ -402,6 +404,27 @@ def _ephemeral_ttl(path: str) -> int:
     return EPHEMERAL_DEFAULT_TTL_S
 
 
+def is_error_body(path: str, body: bytes) -> bool:
+    """Return True for a 200 body that is not a storable answer.
+
+    FMP and its CDN can answer 200 with an error object or an HTML page. Storing
+    it would serve the error forever (and as an immutable 10-K). Same rule as the
+    MCP server's ``_is_error_body``; the xlsx endpoint is binary by design.
+    """
+    if path.rstrip("/").endswith("-xlsx"):
+        return False
+    text = body.decode("utf-8", "replace")
+    if text.startswith("﻿"):
+        text = text[1:]
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return True
+    return isinstance(parsed, dict) and any(
+        isinstance(parsed.get(key), str) for key in _ERROR_KEYS
+    )
+
+
 def _fmt(moment: dt.datetime) -> str:
     return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -458,7 +481,7 @@ def persist_raw_response(  # pylint: disable=too-many-locals
     """
     bare = path.lstrip("/")
     if not rows:
-        logger.warning("fmp_cached store: empty answer for %s not stored", bare)
+        logger.debug("fmp_cached store: empty answer for %s not stored", bare)
         return False
     query = {k: _wire(v) for k, v in params.items() if k.lower() != "apikey"}
     payload = (
@@ -466,6 +489,9 @@ def persist_raw_response(  # pylint: disable=too-many-locals
         if body is not None
         else json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()
     )
+    if is_error_body(bare, payload):
+        logger.warning("fmp_cached store: error body for %s not stored", bare)
+        return False
     if len(payload) > MAX_STORED_BODY_BYTES:
         logger.info(
             "fmp_cached store: %d-byte answer for %s skipped", len(payload), bare
@@ -540,3 +566,36 @@ def persist_raw_response(  # pylint: disable=too-many-locals
             )
         return False
     return True
+
+
+#: Write in the background (the answer is returned first). Tests that inspect the
+#: writer right after a fetch set this to False, or ``await drain()``.
+BACKGROUND_WRITES = True
+_PENDING: set[asyncio.Task] = set()
+
+
+def _on_done(task: asyncio.Task) -> None:
+    _PENDING.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        # Only the type: driver messages can carry credentials.
+        logger.warning(
+            "fmp_cached store: background write not stored (%s)",
+            type(task.exception()).__name__,
+        )
+
+
+def schedule_persist(
+    path: str, params: Mapping[str, Any], rows: list[Any], body: bytes | None
+) -> None:
+    """Write ``rows`` in a worker thread without making the caller wait."""
+    task = asyncio.get_running_loop().create_task(
+        asyncio.to_thread(persist_raw_response, path, params, rows, body=body)
+    )
+    _PENDING.add(task)  # keep a strong reference until it finishes
+    task.add_done_callback(_on_done)
+
+
+async def drain() -> None:
+    """Wait for every scheduled write (shutdown and tests)."""
+    while _PENDING:
+        await asyncio.gather(*list(_PENDING), return_exceptions=True)

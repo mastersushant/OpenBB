@@ -41,11 +41,12 @@ def _reject_unknown(
 ) -> Callable:
     async def dependency(request: Request) -> None:
         provider = request.query_params.get("provider")
-        allowed = (
-            cached_arguments
-            if provider == "fmp_cached" and cached_arguments is not None
-            else arguments
-        )
+        if cached_arguments is None or provider not in (None, "fmp_cached"):
+            allowed = arguments
+        elif provider == "fmp_cached":
+            allowed = cached_arguments
+        else:  # no provider given: either provider may be chosen later
+            allowed = arguments | cached_arguments
         unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(

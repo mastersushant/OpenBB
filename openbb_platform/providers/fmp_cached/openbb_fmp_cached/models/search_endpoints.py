@@ -35,6 +35,7 @@ Shape notes:
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any
 
@@ -72,10 +73,10 @@ class _DateRangeQueryParams(QueryParams):
     ``from``/``to`` and the value is accepted for ``provider=fmp_cached``.
     """
 
-    from_date: str | None = Field(
+    from_date: dt.date | str | None = Field(
         default=None, alias="from", description="Range start YYYY-MM-DD."
     )
-    to_date: str | None = Field(
+    to_date: dt.date | str | None = Field(
         default=None, alias="to", description="Range end YYYY-MM-DD."
     )
 
@@ -86,19 +87,6 @@ class _PageLimitQueryParams(QueryParams):
     page: int | None = Field(default=None, ge=0, description="Page (0-based).")
     limit: int | None = Field(
         default=None, ge=1, description="Maximum number of rows per page."
-    )
-
-
-class _PagedFeedQueryParams(_PageLimitQueryParams):
-    """Paged feed that is also an ``fmp`` model: the same defaults as ``fmp``.
-
-    ``Query.filter_extra_params`` drops a value equal to the merged default, so
-    a differing default here would make an explicit ``limit=10`` disappear.
-    """
-
-    page: int | None = Field(default=0, ge=0, description="Page (0-based).")
-    limit: int | None = Field(
-        default=10, ge=1, description="Maximum number of rows per page."
     )
 
 
@@ -232,12 +220,17 @@ class _SearchFetcherBase:
     async def _store_answer(
         cls, sent: dict[str, Any], rows: list[Any], body: bytes
     ) -> None:
-        """Keep the raw answer; the answer is already in hand, so a write only logs."""
+        """Keep the raw answer; the answer is in hand, so a write never delays it."""
         import asyncio
 
-        from openbb_fmp_cached.utils.raw_response_store import persist_raw_response
+        from openbb_fmp_cached.utils import raw_response_store as store
 
-        await asyncio.to_thread(persist_raw_response, cls._path, sent, rows, body=body)
+        if store.BACKGROUND_WRITES:
+            store.schedule_persist(cls._path, sent, rows, body)
+        else:
+            await asyncio.to_thread(
+                store.persist_raw_response, cls._path, sent, rows, body=body
+            )
 
     @classmethod
     async def _fetch_query(

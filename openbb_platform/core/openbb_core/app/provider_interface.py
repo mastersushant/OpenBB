@@ -176,9 +176,20 @@ class ProviderInterface(metaclass=SingletonMeta):
 
     @staticmethod
     def _merge_fields(
-        current: DataclassField, incoming: DataclassField, query: bool = False
+        current: DataclassField,
+        incoming: DataclassField,
+        query: bool = False,
+        provider_defaults: bool = False,
     ) -> DataclassField:
-        """Merge 2 dataclass fields."""
+        """Merge 2 dataclass fields.
+
+        With ``provider_defaults`` (extra query parameters), providers that declare
+        different defaults get ``None`` as the merged default. ``Query`` drops a
+        value equal to the default, so a shared default would swallow an explicit
+        value that happens to match another provider's default; with ``None`` an
+        unset value is dropped (each provider then applies its own default) and any
+        value the caller set is forwarded.
+        """
         curr_name = current.name
         curr_type: type | None = current.annotation
         curr_desc = getattr(current.default, "description", "")
@@ -230,6 +241,12 @@ class ProviderInterface(metaclass=SingletonMeta):
         else:
             new_desc = f"{curr_desc};\n    {inc_desc}"
 
+        merged_default_value = getattr(current.default, "default", None)
+        if provider_defaults:
+            incoming_value = getattr(incoming.default, "default", None)
+            if incoming_value != merged_default_value:
+                merged_default_value = None
+
         QF: Callable = Query if query else FieldInfo  # type: ignore[assignment]
         # The date-window wire names "from"/"to" can only exist as aliases of
         # from_date/to_date. Keep them, or a window shared by two providers silently
@@ -241,7 +258,7 @@ class ProviderInterface(metaclass=SingletonMeta):
         if alias not in _KEPT_WIRE_ALIASES:
             alias = None
         merged_default = QF(
-            default=getattr(current.default, "default", None),
+            default=merged_default_value,
             title=providers,
             description=new_desc,
             json_schema_extra=json_schema_extra,
@@ -446,7 +463,9 @@ class ProviderInterface(metaclass=SingletonMeta):
 
                         if incoming.name in extra:
                             current = DataclassField(*extra[incoming.name])
-                            updated = cls._merge_fields(current, incoming, query=True)
+                            updated = cls._merge_fields(
+                                current, incoming, query=True, provider_defaults=True
+                            )
                         else:
                             updated = incoming
 

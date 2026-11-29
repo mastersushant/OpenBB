@@ -70,6 +70,8 @@ def _no_raw_store_writes(monkeypatch):
 
     monkeypatch.setattr(raw_response_store, "_WRITER", _NoStoreWriter())
     monkeypatch.setattr(raw_response_store._BREAKER, "until", None)
+    # Tests look at the writer right after a fetch: write inline, not in the background.
+    monkeypatch.setattr(raw_response_store, "BACKGROUND_WRITES", False)
 
 
 @pytest.fixture(scope="session")

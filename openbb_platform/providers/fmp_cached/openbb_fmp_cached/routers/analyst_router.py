@@ -37,7 +37,12 @@ async def _dispatch(
 def _reject_unknown(arguments: frozenset[str], cached_arguments: frozenset[str]):
     async def dependency(request: Request) -> None:
         provider = request.query_params.get("provider")
-        allowed = cached_arguments if provider == "fmp_cached" else arguments
+        if provider == "fmp_cached":
+            allowed = cached_arguments
+        elif provider is None:  # either provider may be chosen later
+            allowed = arguments | cached_arguments
+        else:
+            allowed = arguments
         unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
