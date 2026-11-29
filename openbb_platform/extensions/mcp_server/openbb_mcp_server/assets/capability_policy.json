@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "a6c87136160afc2ae0deb9d92492de17a9a13dcae651b333d40f706da91688ab"
+    "sha256": "4a996c1d7ff222cfc1c120df6faa00d47307a9581800f7f3bc1f580e35870668"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -173,7 +173,11 @@
       "paths": [
         "/api/v1/story/runs/{run_id}/jobs",
         "/api/v1/story/runs/{run_id}/jobs/{job_id}",
-        "/api/v1/story/runs/{run_id}/jobs/{job_id}/cancel"
+        "/api/v1/story/runs/{run_id}/jobs/{job_id}/cancel",
+        "/api/v1/story/runs/{run_id}/cancel",
+        "/api/v1/story/runs/{run_id}/outcome",
+        "/api/v1/story/plans",
+        "/api/v1/story/plans/{plan_id}/start"
       ],
       "disposition": "direct",
       "access_class": "story_state",
@@ -224,7 +228,14 @@
         "/api/v1/story/analytics/basket/effective_positions",
         "/api/v1/story/analytics/basket/sector_view",
         "/api/v1/story/analytics/concentration",
-        "/api/v1/story/analytics/construction"
+        "/api/v1/story/analytics/construction",
+        "/api/v1/story/analytics/risk_contribution",
+        "/api/v1/story/analytics/catalysts",
+        "/api/v1/story/analytics/xray_evidence",
+        "/api/v1/story/analytics/filing/evidence",
+        "/api/v1/story/analytics/filing/reconciliation",
+        "/api/v1/story/analytics/filing/phases",
+        "/api/v1/story/analytics/filing/memo"
       ],
       "disposition": "direct",
       "access_class": "provider_read",
@@ -246,7 +257,8 @@
       "paths": [
         "/api/v1/story/analytics/brinson",
         "/api/v1/story/analytics/whatif_diff",
-        "/api/v1/story/analytics/candidate_trades"
+        "/api/v1/story/analytics/candidate_trades",
+        "/api/v1/story/analytics/scenario_evidence"
       ],
       "disposition": "direct",
       "access_class": "provider_read",
@@ -751,13 +763,16 @@
         "members": [
           "story_brinson_attribution",
           "story_whatif_diff",
-          "story_candidate_trades"
+          "story_candidate_trades",
+          "story_scenario_evidence"
         ],
-        "rationale": "Brinson attribution, what-if weight diffs and candidate trades for Portfolio read and ops profiles.",
+        "rationale": "Brinson attribution, what-if weight diffs, candidate trades and scenario versus do-nothing evidence for Portfolio read and ops profiles.",
         "verification_level": "policy_reviewed_runtime_inventory",
         "verification_evidence": [
           "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/attribution.py",
-          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_attribution.py"
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_attribution.py",
+          "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/scenario_evidence.py",
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_scenario_evidence.py"
         ]
       },
       "platform-story-single-name": {
@@ -774,13 +789,24 @@
           "story_basket_effective_positions",
           "story_basket_sector_view",
           "story_concentration",
-          "story_construction_targets"
+          "story_construction_targets",
+          "story_risk_contribution",
+          "story_catalyst_calendar",
+          "story_xray_evidence",
+          "story_filing_evidence",
+          "story_vendor_reconciliation",
+          "story_phase_evidence",
+          "story_reconcile_memo"
         ],
-        "rationale": "Server-side basket look-through, sector roll-up, concentration and construction for Portfolio read and ops profiles.",
+        "rationale": "Server-side basket look-through, sector roll-up, concentration, construction, risk attribution, catalysts, x-ray evidence and filing reconciliation for Portfolio read and ops profiles.",
         "verification_level": "policy_reviewed_runtime_inventory",
         "verification_evidence": [
           "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/analytics.py",
-          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_analytics.py"
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_analytics.py",
+          "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/xray_evidence.py",
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_xray_evidence.py",
+          "openbb_platform/extensions/mcp_server/openbb_mcp_server/story_adapters/filing_reconcile.py",
+          "openbb_platform/extensions/mcp_server/tests/story_adapters/test_filing_reconcile.py"
         ]
       },
       "platform-story-registry": {

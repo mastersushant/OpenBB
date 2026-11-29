@@ -22,6 +22,17 @@ class BacktestSettings(BaseSettings):
     seed: int = 0
     export_dir: str = "Analysis/exports"
     bundle_root: str = ".openbb_backtest/bundles"
+    # #1356: ``legacy`` until the HFP-P18 cutover; ``nautilus`` only on request.
+    default_backend: str = "legacy"
+    # Worker runtime for ``backend="nautilus"`` (``native`` or ``docker``, see
+    # ``nautilus_worker/pin.yaml``). Unset means the backend is unavailable.
+    nautilus_runtime: str | None = None
+    nautilus_timeout_seconds: float = 120.0
+    # #1357 experiment bounds, checked at plan time before any spawn.
+    runs_root: str = ".openbb_backtest"
+    experiment_max_configs: int = 64
+    experiment_max_cells: int = 512
+    experiment_max_attempts: int = 2
 
 
 DEFAULT_SETTINGS = BacktestSettings()

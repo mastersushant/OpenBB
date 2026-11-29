@@ -19,16 +19,30 @@ See ``docs/designs/backtest-design/09-api-surface.md`` §1–§2.
 # from __future__ import annotations  # removed: breaks FastAPI OBBject[X] resolution (#824)
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from openbb_core.app.model.example import PythonEx
 from openbb_core.app.model.obbject import OBBject
 from openbb_core.app.router import Router
 
+from openbb_backtest.errors import BackendSelectionError, UnsupportedSemanticsError
+
+# Runtime imports (formerly under `if TYPE_CHECKING`). Needed at import
+# time because this file no longer uses `from __future__ import annotations`
+# — see #824 for the root cause.
+from openbb_backtest.interfaces import (
+    Broker,
+    DataFeed,
+    Engine,
+    Strategy,
+)  # noqa: F401, E402
+from openbb_backtest.modeled_differences import MODELED_DIFFERENCES
 from openbb_backtest.models import (
+    BackendSelection,
     BacktestConfig,
     BacktestResult,
     ReconciliationReport,
+    RunProvenance,
     SweepPoint,
     SweepResult,
 )
@@ -37,12 +51,8 @@ from openbb_backtest.router_helpers import (
     resolve_engine,
     resolve_provider,
     sanitize_result,
+    select_backend,
 )
-
-# Runtime imports (formerly under `if TYPE_CHECKING`). Needed at import
-# time because this file no longer uses `from __future__ import annotations`
-# — see #824 for the root cause.
-from openbb_backtest.interfaces import Broker, DataFeed, Engine, Strategy  # noqa: F401, E402
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +103,223 @@ def _build_broker(config: BacktestConfig) -> Broker:
     return RealisticBroker(config.commission, config.slippage)
 
 
+def _nautilus_options() -> Any:
+    """Nautilus seams for routed commands (the route always uses the defaults)."""
+    # pylint: disable-next=import-outside-toplevel  # lazy: keeps Nautilus optional
+    from openbb_backtest.adapters.nautilus.backend import NautilusOptions
+
+    return NautilusOptions()
+
+
+def _reviewed_only(name: str) -> bool:
+    """Return whether ``name`` is a reviewed strategy the legacy registry lacks.
+
+    Loads the built-in strategies and entry-point plugins first, exactly as the
+    legacy resolution that follows would.
+    """
+    # Lazy imports keep Nautilus optional (C0415 intended for this whole block).
+    # pylint: disable=import-outside-toplevel
+    # The adapter import puts the worker source dir on sys.path; it must precede
+    # the worker import below (a fresh process has no other path to the worker).
+    import openbb_backtest.adapters.nautilus  # noqa: F401  # pylint: disable=unused-import
+    from openbb_backtest.registry import list_strategies
+    from openbb_backtest.strategies import discovery
+
+    if not discovery._PLUGINS_LOADED:  # pylint: disable=protected-access
+        discovery.load_plugins()
+
+    try:
+        from openbb_nautilus_worker.reviewed import registry as reviewed
+    except ImportError:  # worker package absent: nothing is reviewed-only
+        return False
+    key = name.strip().lower()
+    ids = {pin.strategy_id for pin in reviewed.REVIEW_LEDGER}
+    return key in ids and key not in list_strategies()
+
+
+def _run_legacy(
+    config: BacktestConfig,
+    *,
+    engine: str,
+    strategy_params: dict[str, Any] | None,
+    provider: str | None,
+    feed: DataFeed | None,
+) -> BacktestResult:
+    """Run the pre-#1356 ``run`` body unchanged; return the unsanitized result."""
+    if _reviewed_only(config.strategy):
+        raise UnsupportedSemanticsError(
+            f"strategy '{config.strategy}' is reviewed-only: the legacy backend has"
+            " no whole-share/settled-cash semantics. Use backend='nautilus'.",
+            reason="reviewed_only_strategy",
+        )
+    provider_name = resolve_provider(provider)
+    strategy: Strategy = _strategy_factory(config.strategy)(**(strategy_params or {}))
+    path_dependent = bool(getattr(strategy, "path_dependent", False))
+    # Precedence: explicit engine=<value> at the call site wins; when the
+    # caller leaves engine at its default "auto" sentinel, fall back to
+    # config.engine so the field is finally honored (bd-q7u5). Case-fold
+    # for the sentinel check because resolve_engine accepts "AUTO"/"Auto".
+    selected_engine = engine if engine.strip().lower() != "auto" else config.engine
+    engine_name = resolve_engine(selected_engine, path_dependent=path_dependent)
+    logger.debug(
+        "run: strategy=%s engine=%s provider=%s",
+        config.strategy,
+        engine_name,
+        provider_name,
+    )
+
+    feed = feed if feed is not None else _build_feed(config, provider_name)
+    broker = _build_broker(config)
+    return _engine_for(engine_name).run(strategy, config, feed, broker)
+
+
+def execute_run(  # pylint: disable=too-many-arguments
+    config: BacktestConfig,
+    *,
+    engine: str = "auto",
+    backend: str | None = None,
+    strategy_params: dict[str, Any] | None = None,
+    provider: str | None = None,
+    feed: DataFeed | None = None,
+    nautilus: Any = None,
+    selection: BackendSelection | None = None,
+) -> BacktestResult:
+    """Shared ``run`` path for the route and the CLIs (#1356); sanitized result.
+
+    Backend precedence is parameter, then ``config.backend``, then the default
+    (``legacy``); the source is recorded in ``result.provenance``. ``legacy``
+    runs the unchanged engine path. ``nautilus`` runs a reviewed strategy on the
+    worker and never falls back to the legacy engines. ``nautilus`` (the
+    argument) is an optional
+    :class:`~openbb_backtest.adapters.nautilus.backend.NautilusOptions`.
+    The backend comes from the reviewed cutover policy (#1358) for the
+    current consumer's ``run`` capability unless a caller that already
+    selected passes ``selection``; it is recorded in
+    ``result.provenance.selection``.
+    """
+    if selection is None:
+        selection = select_backend(backend, config, "run")
+    backend_name, source = selection.backend, selection.source
+    if backend_name == "nautilus":
+        selected = engine if engine.strip().lower() != "auto" else config.engine
+        if (
+            selected.strip().lower() != "auto"
+            and resolve_engine(selected) == "vectorized"
+        ):
+            raise BackendSelectionError(
+                f"engine '{selected}' cannot run on backend 'nautilus' (the"
+                " vectorized engine is legacy-only); use engine='auto'.",
+                reason="engine_backend_conflict",
+            )
+        # pylint: disable-next=import-outside-toplevel  # lazy: keeps Nautilus optional
+        from openbb_backtest.adapters.nautilus import backend as nautilus_backend
+
+        result = nautilus_backend.run(
+            config,
+            strategy_params=strategy_params,
+            backend_source=source,
+            options=nautilus,
+        )
+        return sanitize_result(_with_selection(result, selection))
+    result = _run_legacy(
+        config,
+        engine=engine,
+        strategy_params=strategy_params,
+        provider=provider,
+        feed=feed,
+    )
+    provenance = RunProvenance(
+        backend="legacy",
+        backend_source=source,
+        engine=result.engine_used,
+        strategy_review="unreviewed",
+        selection=selection,
+    )
+    return sanitize_result(result.model_copy(update={"provenance": provenance}))
+
+
+def _with_selection(
+    result: BacktestResult, selection: BackendSelection
+) -> BacktestResult:
+    """Record ``selection`` on the result's provenance (never drops fields)."""
+    if result.provenance is None:
+        raise BackendSelectionError(
+            "nautilus result carries no provenance; refusing to record a backend"
+            " that cannot be verified.",
+            reason="missing_provenance",
+        )
+    provenance = result.provenance.model_copy(update={"selection": selection})
+    return result.model_copy(update={"provenance": provenance})
+
+
+def _sweep_nautilus(
+    config: BacktestConfig, param_grid: dict[str, list], rank_by: str
+) -> SweepResult:
+    """Sweep on the nautilus backend: one trial per combination (#1357)."""
+    # pylint: disable-next=import-outside-toplevel  # lazy: keeps Nautilus optional
+    from openbb_backtest.adapters.nautilus import experiment
+
+    combos = experiment.expand_grid(param_grid)
+    result, _outcome = experiment.run_sweep(
+        config, combos, rank_by=rank_by, options=_nautilus_options()
+    )
+    return result
+
+
+def _reconcile_nautilus(
+    config: BacktestConfig,
+    strategy_params: dict[str, Any] | None,
+    strict: bool,
+    tolerance: float | None,
+    provider: str | None,
+    *,
+    selection: BackendSelection,
+) -> ReconciliationReport:
+    """Diagnostic comparison: nautilus reference vs the legacy event engine.
+
+    The nautilus result is the reference; the legacy ``event`` engine runs the
+    same strategy and params (execution assumptions dropped) as the candidate.
+    Agreement is not a gate, so ``strict=True`` is rejected.
+    """
+    # pylint: disable=import-outside-toplevel
+    from openbb_backtest.engine.reconcile import max_equity_divergence
+    from openbb_backtest.settings import DEFAULT_SETTINGS
+
+    if strict:
+        raise UnsupportedSemanticsError(
+            "reconcile with backend 'nautilus' is diagnostic only; strict=True"
+            " would make engine agreement a gate. Use strict=False.",
+            reason="reconcile_not_a_gate",
+        )
+    reference = execute_run(
+        config,
+        strategy_params=strategy_params,
+        nautilus=_nautilus_options(),
+        selection=selection,
+    )
+    legacy_params = dict(strategy_params or {})
+    legacy_params.pop("execution", None)
+    candidate = _run_legacy(
+        config.model_copy(update={"backend": "legacy"}),
+        engine="event",
+        strategy_params=legacy_params,
+        provider=provider,
+        feed=None,
+    )
+    tol = DEFAULT_SETTINGS.reconcile_tolerance if tolerance is None else tolerance
+    divergence = max_equity_divergence(reference, candidate)
+    return ReconciliationReport(
+        passed=divergence <= tol,
+        max_divergence=divergence,
+        tolerance=tol,
+        reference_engine="nautilus",
+        candidate_engine=candidate.engine_used,
+        diagnostic_only=True,
+        modeled_differences=list(MODELED_DIFFERENCES),
+        backend_selection=selection,
+    )
+
+
 # --- commands ------------------------------------------------------------
 
 
@@ -122,6 +349,7 @@ async def run(
     engine: str = "auto",
     strategy_params: dict[str, Any] | None = None,
     provider: str | None = None,
+    backend: str | None = None,
 ) -> OBBject[BacktestResult]:
     """Run a single backtest and return its normalized result.
 
@@ -159,32 +387,25 @@ async def run(
         Keyword arguments forwarded to the strategy constructor.
     provider : str, optional
         Data provider name; defaults to the fork's ``fmp_cached``.
+    backend : str, optional
+        ``"legacy"`` or ``"nautilus"``. Precedence: this parameter, then
+        ``config.backend``, then the default ``legacy`` (#1356). ``nautilus``
+        runs reviewed strategies only and never falls back to ``legacy``.
 
     Returns
     -------
     OBBject[BacktestResult]
         The equity curve, trades and metrics — positions are sanitized away.
+        ``provenance`` records the backend and where the choice came from.
     """
-    provider_name = resolve_provider(provider)
-    strategy: Strategy = _strategy_factory(config.strategy)(**(strategy_params or {}))
-    path_dependent = bool(getattr(strategy, "path_dependent", False))
-    # Precedence: explicit engine=<value> at the call site wins; when the
-    # caller leaves engine at its default "auto" sentinel, fall back to
-    # config.engine so the field is finally honored (bd-q7u5). Case-fold
-    # for the sentinel check because resolve_engine accepts "AUTO"/"Auto".
-    selected_engine = engine if engine.strip().lower() != "auto" else config.engine
-    engine_name = resolve_engine(selected_engine, path_dependent=path_dependent)
-    logger.debug(
-        "run: strategy=%s engine=%s provider=%s",
-        config.strategy,
-        engine_name,
-        provider_name,
+    result = execute_run(
+        config,
+        engine=engine,
+        backend=backend,
+        strategy_params=strategy_params,
+        provider=provider,
     )
-
-    feed = _build_feed(config, provider_name)
-    broker = _build_broker(config)
-    result = _engine_for(engine_name).run(strategy, config, feed, broker)
-    return OBBject(results=sanitize_result(result))
+    return OBBject(results=result)
 
 
 @router.command(
@@ -210,7 +431,10 @@ async def sweep(
 
     The shared returns matrix is computed once and reused across every grid
     combination (the core sweep performance lever); each combo's metrics are
-    returned alongside the winning combo selected by ``rank_by``.
+    returned alongside the winning combo selected by ``rank_by``. With
+    ``config.backend="nautilus"`` every combination is a reviewed trial on the
+    worker (invalid combinations are excluded but still counted) and
+    ``result.experiment`` carries the trial accounting; legacy is the default.
 
     Parameters
     ----------
@@ -229,6 +453,12 @@ async def sweep(
     OBBject[SweepResult]
         Per-combo metrics plus the best combo and its metrics.
     """
+    selection = select_backend(None, config, "sweep")
+    if selection.backend == "nautilus":
+        result = _sweep_nautilus(config, param_grid, rank_by)
+        return OBBject(
+            results=result.model_copy(update={"backend_selection": selection})
+        )
     from openbb_backtest.engine.vectorized import sweep as _engine_sweep
 
     provider_name = resolve_provider(provider)
@@ -247,6 +477,7 @@ async def sweep(
         best=engine_result.best,
         best_metrics=engine_result.best_metrics,
         rank_by=engine_result.rank_by,
+        backend_selection=selection,
     )
     return OBBject(results=model)
 
@@ -276,6 +507,9 @@ def reconcile(
     The event-driven engine is the source of truth; the vectorized engine is the
     candidate under test. A divergence beyond ``tolerance`` marks the report as
     failed and, when ``strict`` is set, raises ``ReconciliationError`` instead.
+    With ``config.backend="nautilus"`` the nautilus run is the reference, the
+    legacy event engine the candidate, and the report is ``diagnostic_only``
+    (``strict=True`` is rejected).
 
     Parameters
     ----------
@@ -295,6 +529,18 @@ def reconcile(
     OBBject[ReconciliationReport]
         Whether the engines agreed and the largest equity divergence observed.
     """
+    selection = select_backend(None, config, "reconcile")
+    if selection.backend == "nautilus":
+        return OBBject(
+            results=_reconcile_nautilus(
+                config,
+                strategy_params,
+                strict,
+                tolerance,
+                provider,
+                selection=selection,
+            )
+        )
     from openbb_backtest.engine.reconcile import reconcile as _engine_reconcile
 
     provider_name = resolve_provider(provider)
@@ -324,5 +570,6 @@ def reconcile(
             tolerance=report.tolerance,
             reference_engine=report.reference_engine,
             candidate_engine=report.candidate_engine,
+            backend_selection=selection,
         )
     )
