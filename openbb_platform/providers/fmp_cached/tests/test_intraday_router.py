@@ -540,8 +540,8 @@ async def test_bounded_fetch_survives_cache_write_failure():
         patch.object(equity_intraday_historical, "init_database"),
         patch.object(
             equity_intraday_historical,
-            "_analyze_intraday_cache",
-            return_value=([], True),
+            "_analyze_intraday_cache_detail",
+            return_value=([], True, None),
         ) as analyze,
         patch.object(
             raw_fetcher,

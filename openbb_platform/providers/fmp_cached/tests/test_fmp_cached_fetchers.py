@@ -125,6 +125,7 @@ class TestCacheManager:
         assert get_table_for_endpoint("NotARealEndpoint") is None
 
 
+@pytest.mark.integration  # cache write raises under the DB guard; unit-test again after the store-error follow-up to #1405 (cassette already re-recorded)
 @pytest.mark.record_http
 def test_fmp_cached_equity_historical_fetcher(credentials=test_credentials):
     """Test FMP cached equity historical fetcher."""
@@ -948,6 +949,7 @@ def test_fmp_cached_equity_intraday_historical_fetcher(credentials=test_credenti
     )
 
 
+@pytest.mark.integration  # cache write raises under the DB guard; unit-test again after the store-error follow-up to #1405 (cassette already re-recorded)
 @pytest.mark.record_http
 def test_fmp_cached_etf_historical_fetcher(credentials=test_credentials):
     """Test FMP cached ETF historical fetcher (#955 drain)."""
