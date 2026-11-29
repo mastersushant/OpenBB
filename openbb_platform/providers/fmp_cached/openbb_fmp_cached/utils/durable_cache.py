@@ -204,21 +204,38 @@ def fmp_rejection(
     match = _STATUS_IN_MESSAGE.search(str(exc))
     status = f"status {match.group(1)}" if match else "plan or key rejection"
     names = ", ".join(s for s in symbols if s)
-    return UnauthorizedError(
+    error = UnauthorizedError(
         f"FMP rejected the API key or plan for {label} ({status}); "
         f"requested: {names or 'n/a'}. Check the key and subscription tier.",
         provider_name="FMP",
     )
+    error.fmp_label = label  # type: ignore[attr-defined]
+    error.fmp_status = status  # type: ignore[attr-defined]
+    return error
 
 
-def warn_fmp_rejection(rejection: BaseException) -> None:
+def warn_fmp_rejection(
+    rejection: BaseException, unanswered: Iterable[str] = ()
+) -> None:
     """Emit a non-fatal ``OpenBBWarning`` for a rejection that left results.
 
-    The command runner records it in ``OBBject.warnings``. The text is the
-    sanitized message from ``fmp_rejection`` (status, endpoint, symbols).
+    The command runner records it in ``OBBject.warnings``. The text carries
+    only the status, the endpoint label and the symbols still unanswered
+    after every fallback (none when every requested symbol was rescued).
     """
+    label = getattr(rejection, "fmp_label", None)
+    if label is None:
+        text = str(rejection)
+    else:
+        names = ", ".join(s for s in unanswered if s)
+        scope = f"unanswered: {names}" if names else "no requested symbols unanswered"
+        text = (
+            f"FMP rejected the API key or plan for {label} "
+            f"({getattr(rejection, 'fmp_status', 'plan or key rejection')}); "
+            f"{scope}. Check the key and subscription tier."
+        )
     warnings.warn(
-        f"{rejection} Returning results from stored or fallback sources.",
+        f"{text} Returning results from stored or fallback sources.",
         OpenBBWarning,
         stacklevel=2,
     )

@@ -218,7 +218,7 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
         if rejections:
             if not results:
                 raise rejections[0]
-            warn_fmp_rejection(rejections[0])
+            warn_fmp_rejection(rejections[0], symbols_missing_from(symbols, results))
         return results
 
     @staticmethod

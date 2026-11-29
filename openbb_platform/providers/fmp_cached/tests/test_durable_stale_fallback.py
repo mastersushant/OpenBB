@@ -469,7 +469,7 @@ def test_etf_holdings_plan_error_serves_stored_copy(etf_env, monkeypatch, caplog
     log_warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(log_warnings) == 1 and STALE_MSG in log_warnings[0].getMessage()
     msg = str(rec[0].message)
-    assert "402" in msg and "SPY" in msg and "Payment Required" not in msg
+    assert "402" in msg and "SPY" not in msg and "Payment Required" not in msg
 
 
 def test_etf_holdings_outage_still_serves_stored_copy(etf_env, monkeypatch):
@@ -510,7 +510,7 @@ def test_institutional_plan_error_serves_stored_copy(inst_env, monkeypatch):
         )
     assert [r["investors"] for r in rows] == [9]
     msg = str(rec[0].message)
-    assert "403" in msg and "AAPL" in msg and "Forbidden" not in msg
+    assert "403" in msg and "AAPL" not in msg and "Forbidden" not in msg
 
 
 def test_etf_all_tiers_failed_with_nothing_stored_warns_once(etf_env, caplog):

@@ -122,7 +122,7 @@ def test_etf_rejection_with_stored_rows_serves_them_and_warns(etf_env, monkeypat
     rows, msgs = _with_warnings(_etf)
     assert [r["symbol"] for r in rows] == ["AAPL"]
     _assert_sanitized_warning(msgs)
-    assert "SPY" in msgs[0]
+    assert "SPY" not in msgs[0]
 
 
 @pytest.mark.parametrize("tier", ["_try_issuer", "_try_nport"])
@@ -195,6 +195,32 @@ def test_inst_rejection_keeps_partial_results_from_other_tiers(inst_env, monkeyp
     rows, msgs = _with_warnings(_inst, "AAPL,MSFT")
     assert [r["symbol"] for r in rows] == ["AAPL"]
     _assert_sanitized_warning(msgs)
+
+
+def test_inst_partial_warning_names_only_unanswered_symbols(inst_env, monkeypatch):
+    """#1416 F1: MSFT is named as unanswered; AAPL (rescued) is not."""
+    monkeypatch.setattr(
+        institutional_ownership,
+        "_try_yfinance",
+        _returning([{"symbol": "AAPL", "investors": 9}]),
+    )
+    _, msgs = _with_warnings(_inst, "AAPL,MSFT")
+    assert "unanswered: MSFT" in msgs[0]
+    assert "AAPL" not in msgs[0]
+
+
+def test_inst_fully_rescued_warning_names_no_unanswered_symbol(inst_env, monkeypatch):
+    monkeypatch.setattr(
+        institutional_ownership,
+        "_try_yfinance",
+        _returning(
+            [{"symbol": "AAPL", "investors": 9}, {"symbol": "MSFT", "investors": 8}]
+        ),
+    )
+    _, msgs = _with_warnings(_inst, "AAPL,MSFT")
+    assert "AAPL" not in msgs[0]
+    assert "MSFT" not in msgs[0]
+    assert "no requested symbols unanswered" in msgs[0]
 
 
 def test_inst_rejection_keeps_cache_hits(inst_env, monkeypatch):
