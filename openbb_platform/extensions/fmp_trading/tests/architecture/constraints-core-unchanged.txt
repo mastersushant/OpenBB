@@ -1,0 +1,8 @@
+# Exact pins for the PyPI deps the core-unchanged architecture test installs
+# (S3 / #139). Versions match the validated shared dev environment; the
+# repo declares these unpinned (pandas/numpy/exchange-calendars/
+# pandas-ta-classic = "*"), so the pins live here. Bump deliberately.
+pandas==3.1.0
+numpy==2.5.4
+exchange-calendars==4.13.2
+pandas-ta-classic==0.9.0

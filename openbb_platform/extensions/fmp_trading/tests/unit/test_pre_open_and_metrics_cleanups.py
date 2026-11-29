@@ -304,6 +304,7 @@ class TestClampAggregateJournalWriteFailure:
         # we don't want to reconstruct, use a spec-only mock.
         turn = MagicMock(spec=pre_open_mod.PreOpenAgentTurn)
         turn.journal = MagicMock()
+        turn._session_id_for.return_value = "s20260711000000-abc123"
         turn.journal.write = MagicMock(side_effect=OSError("simulated disk-full"))
 
         # Directly invoke _journal_clamp_aggregate to prove it raises

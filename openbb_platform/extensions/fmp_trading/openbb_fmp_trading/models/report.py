@@ -46,6 +46,29 @@ class TomorrowRecommendation(Data):
     )
 
 
+class PresetReview(Data):
+    """Post-close verdict on the preset the session traded (#138)."""
+
+    preset: str = Field(min_length=1, description="Preset that was traded today.")
+    verdict: Literal["keep", "switch", "retire"] = Field(
+        description="Whether to keep, switch away from, or retire the preset."
+    )
+    suggested_preset: str | None = Field(
+        default=None, description="Replacement preset when verdict is 'switch'."
+    )
+    rationale: str = Field(min_length=1, description="One-paragraph justification.")
+
+
+class NextDayHint(Data):
+    """One short, structured hint for tomorrow's pre-open turn (#138)."""
+
+    kind: Literal["watch", "avoid", "level", "risk"] = Field(
+        description="Category of the hint."
+    )
+    detail: str = Field(min_length=1, description="One-sentence hint body.")
+    symbol: str | None = Field(default=None, description="Ticker, when specific.")
+
+
 class SessionMetrics(Data):
     """Aggregate metrics for one session. Derived from journal replay.
 
@@ -99,9 +122,7 @@ class SessionMetrics(Data):
         default_factory=dict,
         description="Per-gate (G1..G8) count of RiskManager vetoes today.",
     )
-    fill_count: int = Field(
-        default=0, description="Total fill events in the journal."
-    )
+    fill_count: int = Field(default=0, description="Total fill events in the journal.")
     order_count: int = Field(
         default=0, description="Total order events in the journal."
     )
@@ -150,10 +171,19 @@ class EndOfDayReport(Data):
         ),
     )
     metrics: SessionMetrics = Field(description="Aggregate session metrics.")
+    preset_review: PresetReview | None = Field(
+        default=None, description="Optional submit_preset_review output (#138)."
+    )
+    next_day_hints: list[NextDayHint] = Field(
+        default_factory=list,
+        description="Optional submit_next_day_hints output (#138).",
+    )
 
 
 __all__ = [
     "EndOfDayReport",
+    "NextDayHint",
+    "PresetReview",
     "SessionMetrics",
     "TomorrowRecommendation",
 ]

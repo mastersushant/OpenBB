@@ -40,6 +40,10 @@ import pytest
 pytestmark = [pytest.mark.nightly, pytest.mark.requires_agents]
 
 
+# Exact pins for the unpinned PyPI deps installed below (supply-chain, S3).
+_CONSTRAINTS = Path(__file__).resolve().parent / "constraints-core-unchanged.txt"
+
+
 def _repo_root() -> Path:
     """Walk up from this test file to find the project root."""
     # This file lives at .../openbb_platform/extensions/fmp_trading/tests/architecture/
@@ -93,17 +97,34 @@ def test_core_unchanged_when_agent_extra_removed(tmp_path):
     core_dir = _repo_root() / "openbb_platform" / "core"
     techtrade_dir = _repo_root() / "openbb_platform" / "extensions" / "techtrade"
     fmp_cached_dir = _repo_root() / "openbb_platform" / "providers" / "fmp_cached"
+    # techtrade declares fmp_cached as a poetry path dependency, which the
+    # built metadata exposes as a direct ``file://`` URL requirement. pip
+    # treats that as incompatible with the *editable* fmp_cached install
+    # (ResolutionImpossible, #139). Install the in-tree packages with
+    # ``--no-deps`` (so the path requirement is never resolved) and supply
+    # techtrade's remaining PyPI dependencies explicitly.
     preinstall = subprocess.run(
         [
             str(venv_python), "-m", "pip", "install",
+            "-c", str(_CONSTRAINTS),
             "-e", str(core_dir),
-            "-e", str(techtrade_dir),
-            "-e", str(fmp_cached_dir),
+            "exchange-calendars", "pandas", "numpy", "pandas-ta-classic",
         ],
         capture_output=True,
         text=True,
         check=False,
     )
+    if preinstall.returncode == 0:
+        preinstall = subprocess.run(
+            [
+                str(venv_python), "-m", "pip", "install", "--no-deps",
+                "-e", str(fmp_cached_dir),
+                "-e", str(techtrade_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     if preinstall.returncode != 0:
         pytest.fail(
             "pip install of in-tree deps (core, techtrade, fmp_cached) "

@@ -33,9 +33,14 @@ Defense stack (design-spec §4.3 + §6.6):
   emits :class:`AgentFallbackEvent` + CLI ``WARN``.
 """
 
+# Optional SDK / sibling-module imports are deliberately lazy so the agent
+# extra stays gated and core import stays light.
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,13 +48,19 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from openbb_fmp_trading.agent.backend import AgentBackend, ToolCall
+from openbb_fmp_trading.agent.backend import (
+    PRE_OPEN_CAPS,
+    AgentBackend,
+    ToolCall,
+    enforce_token_caps,
+)
 from openbb_fmp_trading.agent.errors import (
     AgentUnavailable,
     InjectionRejected,
     RiskOverrideLoosening,
 )
-from openbb_fmp_trading.models.config import DailyConfig, RiskConfig
+from openbb_fmp_trading.agent.validation_feedback import safe_error_summary
+from openbb_fmp_trading.models.config import DailyConfig
 from openbb_fmp_trading.models.journal_events import (
     AgentFallbackEvent,
     DailyPlanCommittedEvent,
@@ -150,17 +161,16 @@ def _sanitize_summary(summary: dict) -> dict:
         elif key in ("fill_count", "order_count"):
             if isinstance(value, int):
                 out[key] = value
-        elif key == "veto_counts":
-            if isinstance(value, dict):
-                cleaned = {}
-                for gate, count in value.items():
-                    if (
-                        isinstance(gate, str)
-                        and len(gate) <= _SANE_IDENTIFIER_MAX_LEN
-                        and isinstance(count, int)
-                    ):
-                        cleaned[gate] = count
-                out[key] = cleaned
+        elif key == "veto_counts" and isinstance(value, dict):
+            cleaned = {}
+            for gate, count in value.items():
+                if (
+                    isinstance(gate, str)
+                    and len(gate) <= _SANE_IDENTIFIER_MAX_LEN
+                    and isinstance(count, int)
+                ):
+                    cleaned[gate] = count
+            out[key] = cleaned
     return out
 
 
@@ -199,8 +209,25 @@ class PreOpenAgentTurn:
     scope: str = "default"
 
     def __post_init__(self) -> None:
+        """Cache the system prompt and reset per-run state."""
+        # pylint: disable=attribute-defined-outside-init
         # Cache the prompt once per turn instance rather than per run().
         self._system_prompt = _load_prompt(PRE_OPEN_PROMPT_VERSION)
+        self._run_session_id: str | None = None
+
+    def _session_id_for(self, plan: DailyPlan) -> str:
+        """Per-run journal session id (#181): unique per run, stable within it.
+
+        Format ``s<YYYYMMDD><HHMMSS>-<6 hex>`` keeps the ``s<date>`` prefix
+        that report parsing relies on while distinguishing same-day restarts.
+        Reset at the start of every :meth:`run`.
+        """
+        if self._run_session_id is None:
+            now = datetime.now(timezone.utc)
+            self._run_session_id = (  # pylint: disable=attribute-defined-outside-init
+                f"s{plan.trading_date:%Y%m%d}{now:%H%M%S}-{uuid.uuid4().hex[:6]}"
+            )
+        return self._run_session_id
 
     # ------------------------------------------------------------------
     # Entry point
@@ -220,62 +247,59 @@ class PreOpenAgentTurn:
             defenses applied) or from the deterministic fallback path.
         """
         as_of = as_of or datetime.now(timezone.utc)
+        self._run_session_id = None  # fresh id per run (#181)  # pylint: disable=attribute-defined-outside-init
 
         tool_call: ToolCall | None = None
         source_error: Exception | None = None
-
-        # --- Attempt LLM call ---
-        try:
-            self.bandwidth.charge_agent_turn_budget(estimated_tokens=8000)
-            tool_call = self.backend.run_turn(
-                system_prompt=self._system_prompt,
-                user_prompt=self._build_user_prompt(as_of),
-                tools=self._tools(),
-                required_final_tool="submit_daily_plan",
-                budget=self.bandwidth,
-                temperature=0.0,  # A6: reproducibility + audit
-                max_iterations=8,  # A4: cap tool-call round-trips
-                max_tokens=4096,
-            )
-            # A4: reconcile bandwidth against actual usage
-            if getattr(tool_call, "output_tokens", None) is not None:
-                actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
-                if hasattr(self.bandwidth, "reconcile"):
-                    self.bandwidth.reconcile(estimated=8000, actual=actual)
-        except AgentUnavailable as exc:
-            source_error = exc
-            logger.info("PreOpenAgentTurn: agent unavailable (%s); using fallback", exc)
-        except Exception as exc:  # noqa: BLE001 — security-review #3
-            # Any backend failure (network, SDK bug, transient) must fall
-            # through to the deterministic fallback rather than crash the
-            # turn. Market open doesn't wait for a stack trace.
-            source_error = exc
-            logger.error(
-                "PreOpenAgentTurn: unexpected backend failure (%s: %s); "
-                "using fallback",
-                type(exc).__name__,
-                exc,
-            )
-
-        # --- Validate + apply P0/P1 defenses ---
         plan: DailyPlan | None = None
-        if tool_call is not None:
+        user_prompt = self._build_user_prompt(as_of)
+
+        # A2: one attempt plus ONE validation retry. Only schema /
+        # defense failures are retried (with the field errors fed back);
+        # backend unavailability and cap breaches go straight to fallback.
+        for attempt in (1, 2):
+            tool_call = None
+            try:
+                tool_call = self._call_backend(user_prompt)
+            except AgentUnavailable as exc:
+                source_error = exc
+                logger.info(
+                    "PreOpenAgentTurn: agent unavailable (%s); using fallback", exc
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 — security-review #3
+                # Any backend failure (network, SDK bug, transient) must fall
+                # through to the deterministic fallback rather than crash the
+                # turn. Market open doesn't wait for a stack trace.
+                source_error = exc
+                logger.error(
+                    "PreOpenAgentTurn: unexpected backend failure (%s: %s); "
+                    "using fallback",
+                    type(exc).__name__,
+                    exc,
+                )
+                break
             try:
                 plan = self._validate_and_defend(tool_call, as_of)
+                break
             except (
                 ValidationError,
                 RiskOverrideLoosening,
                 InjectionRejected,
             ) as exc:
-                # A2: retry once. Real retry-with-model-context lands in
-                # P3.3 alongside the live SDK loop; for now we log and
-                # fall through so the invariant (never crash) holds today.
                 source_error = exc
                 logger.warning(
                     "PreOpenAgentTurn: LLM output failed defense/validation "
-                    "(%s: %s); falling through to deterministic fallback",
+                    "(attempt %d, %s: %s)",
+                    attempt,
                     type(exc).__name__,
-                    exc,
+                    self._error_summary(exc),
+                )
+                user_prompt = (
+                    f"{self._build_user_prompt(as_of)}\n\nYour previous "
+                    "submit_daily_plan was rejected: "
+                    f"{self._error_summary(exc)}. Call submit_daily_plan "
+                    "again with a corrected plan."
                 )
 
         # --- Fallback path ---
@@ -291,11 +315,40 @@ class PreOpenAgentTurn:
         self._journal_commit(plan, tool_call)
         return plan
 
+    def _call_backend(self, user_prompt: str) -> ToolCall:
+        """One backend turn: bandwidth pre-charge, caps, reconcile (A4, #140)."""
+        self.bandwidth.charge_agent_turn_budget(estimated_tokens=8000)
+        # pylint: disable-next=assignment-from-no-return
+        tool_call = self.backend.run_turn(
+            system_prompt=self._system_prompt,
+            user_prompt=user_prompt,
+            tools=self._tools(),
+            required_final_tool="submit_daily_plan",
+            budget=self.bandwidth,
+            temperature=0.0,  # A6: reproducibility + audit
+            max_iterations=8,  # A4: cap tool-call round-trips
+            max_tokens=PRE_OPEN_CAPS.max_output,
+        )
+        # Reconcile BEFORE caps: a breach raises, but the spend happened (#137).
+        if getattr(tool_call, "output_tokens", None) is not None:
+            actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
+            if hasattr(self.bandwidth, "reconcile"):
+                self.bandwidth.reconcile(estimated=8000, actual=actual)
+        enforce_token_caps(tool_call, PRE_OPEN_CAPS)
+        return tool_call
+
+    @staticmethod
+    def _error_summary(exc: Exception) -> str:
+        """Short, model-safe description: schema field paths + types only."""
+        return safe_error_summary(exc, DailyPlan)
+
     # ------------------------------------------------------------------
     # LLM output validation + P0 defense stack
     # ------------------------------------------------------------------
 
-    def _validate_and_defend(self, tool_call: ToolCall, as_of: datetime) -> DailyPlan:
+    def _validate_and_defend(
+        self, tool_call: ToolCall, as_of: datetime  # pylint: disable=unused-argument
+    ) -> DailyPlan:
         """Parse + defend the LLM's ``submit_daily_plan`` args.
 
         Runs in this order — earlier defenses catch cheaper failures:
@@ -346,7 +399,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             PromptInjectionRejectedEvent(
                 ts=datetime.now(timezone.utc),
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "defense_layer": "watchlist_size_cap",
                     "field": "watchlist",
@@ -382,7 +435,7 @@ class PreOpenAgentTurn:
             self.journal.write(
                 PromptInjectionRejectedEvent(
                     ts=datetime.now(timezone.utc),
-                    session_id=str(plan.trading_date),
+                    session_id=self._session_id_for(plan),
                     payload={
                         "defense_layer": "tradable_universe",
                         "field": "watchlist",
@@ -542,7 +595,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             PromptInjectionRejectedEvent(
                 ts=datetime.now(timezone.utc),
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "defense_layer": "risk_clamp",
                     "field_count": len(violations),
@@ -577,7 +630,9 @@ class PreOpenAgentTurn:
     # T2 pre-flight prune (placeholder shipping — full impl in a follow-up)
     # ------------------------------------------------------------------
 
-    def _preflight_prune(self, plan: DailyPlan, as_of: datetime) -> DailyPlan:
+    def _preflight_prune(
+        self, plan: DailyPlan, as_of: datetime  # pylint: disable=unused-argument
+    ) -> DailyPlan:
         """T2: at 09:25 ET drop halted / gapped / illiquid symbols.
 
         P3.1 shipping: **placeholder** that returns the plan unchanged
@@ -654,7 +709,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             AgentFallbackEvent(
                 ts=as_of,
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "turn": "pre_open",
                     "reason": "agent_unavailable_or_invalid_output",
@@ -677,7 +732,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             DailyPlanCommittedEvent(
                 ts=datetime.now(timezone.utc),
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "agent_backend": plan.agent_backend,
                     "is_deterministic_fallback": plan.is_deterministic_fallback,
@@ -762,7 +817,8 @@ class PreOpenAgentTurn:
 
     def _tools(self) -> list:
         """Return the tool set for this turn. Lazy import per A3 — the
-        registry stays off the core import path."""
+        registry stays off the core import path.
+        """
         from openbb_fmp_trading.agent.tool_registry import PRE_OPEN_TOOLS
 
         return list(PRE_OPEN_TOOLS)
