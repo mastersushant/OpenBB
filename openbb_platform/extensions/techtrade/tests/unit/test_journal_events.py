@@ -203,7 +203,8 @@ def test_no_journal_param_in_router_signature_or_api(fn):
     from fastapi.routing import APIRoute
 
     for route in plan_router.router.api_router.routes:
-        if isinstance(route, APIRoute):
+        # replay (#157 part B) is read-only and takes the path by design (path policy enforced)
+        if isinstance(route, APIRoute) and not route.path.endswith("/replay"):
             names = {p.name for p in route.dependant.query_params}
             names |= {p.name for p in route.dependant.body_params}
             assert not any("journal" in n for n in names)
