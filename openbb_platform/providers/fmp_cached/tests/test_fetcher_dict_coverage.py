@@ -196,5 +196,5 @@ def test_fallback_registrations_have_explicit_persistence_descriptors() -> None:
         if fetcher.__module__ == "openbb_fmp_cached.models.base_cached"
         and fetcher.__name__.startswith("Fallback")
     }
-    assert len(fallbacks) == 58
+    assert len(fallbacks) == 55
     assert descriptors == fallbacks

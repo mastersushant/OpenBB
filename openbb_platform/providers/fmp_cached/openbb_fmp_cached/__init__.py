@@ -49,9 +49,7 @@ from openbb_fmp.models.calendar_splits import FMPCalendarSplitsFetcher
 from openbb_fmp.models.cash_flow_growth import FMPCashFlowStatementGrowthFetcher
 from openbb_fmp.models.company_filings import FMPCompanyFilingsFetcher
 from openbb_fmp.models.company_news import FMPCompanyNewsFetcher
-from openbb_fmp.models.crypto_historical import FMPCryptoHistoricalFetcher
 from openbb_fmp.models.crypto_search import FMPCryptoSearchFetcher
-from openbb_fmp.models.currency_historical import FMPCurrencyHistoricalFetcher
 from openbb_fmp.models.currency_pairs import FMPCurrencyPairsFetcher
 from openbb_fmp.models.currency_snapshots import FMPCurrencySnapshotsFetcher
 from openbb_fmp.models.discovery_filings import FMPDiscoveryFilingsFetcher
@@ -82,7 +80,6 @@ from openbb_fmp.models.historical_eps import FMPHistoricalEpsFetcher
 from openbb_fmp.models.historical_market_cap import FmpHistoricalMarketCapFetcher
 from openbb_fmp.models.historical_splits import FMPHistoricalSplitsFetcher
 from openbb_fmp.models.income_statement_growth import FMPIncomeStatementGrowthFetcher
-from openbb_fmp.models.index_historical import FMPIndexHistoricalFetcher
 from openbb_fmp.models.insider_trading import FMPInsiderTradingFetcher
 from openbb_fmp.models.key_executives import FMPKeyExecutivesFetcher
 from openbb_fmp.models.market_snapshots import FMPMarketSnapshotsFetcher
@@ -139,7 +136,10 @@ from openbb_fmp_cached.models.cash_flow import FMPCachedCashFlowStatementFetcher
 from openbb_fmp_cached.models.economic_indicators import (
     FMPCachedEconomicIndicatorsFetcher,
 )
+from openbb_fmp_cached.models.crypto_historical import FMPCachedCryptoHistoricalFetcher
+from openbb_fmp_cached.models.currency_historical import FMPCachedCurrencyHistoricalFetcher
 from openbb_fmp_cached.models.equity_historical import FMPCachedEquityHistoricalFetcher
+from openbb_fmp_cached.models.index_historical import FMPCachedIndexHistoricalFetcher
 from openbb_fmp_cached.models.equity_intraday_historical import (
     FMPCachedEquityIntradayHistoricalFetcher,
 )
@@ -297,6 +297,10 @@ def create_all_cached_fetchers():
         "AvailableIndustries": FMPCachedAvailableIndustriesFetcher,
         "AvailableSectors": FMPCachedAvailableSectorsFetcher,
         "EquityHistorical": FMPCachedEquityHistoricalFetcher,
+        # #1305: upstream behaviour + adjustment="light" (via the equity light path)
+        "CryptoHistorical": FMPCachedCryptoHistoricalFetcher,
+        "CurrencyHistorical": FMPCachedCurrencyHistoricalFetcher,
+        "IndexHistorical": FMPCachedIndexHistoricalFetcher,
         "EquityInfo": FMPCachedEquityProfileFetcher,
         "EquityIntradayHistorical": FMPCachedEquityIntradayHistoricalFetcher,
         "EquityPeers": FMPCachedEquityPeersFetcher,
@@ -457,9 +461,7 @@ def create_all_cached_fetchers():
         ("CashFlowStatementGrowth", FMPCashFlowStatementGrowthFetcher),
         ("CompanyFilings", FMPCompanyFilingsFetcher),
         ("CompanyNews", FMPCompanyNewsFetcher),
-        ("CryptoHistorical", FMPCryptoHistoricalFetcher),
         ("CryptoSearch", FMPCryptoSearchFetcher),
-        ("CurrencyHistorical", FMPCurrencyHistoricalFetcher),
         ("CurrencyPairs", FMPCurrencyPairsFetcher),
         ("CurrencySnapshots", FMPCurrencySnapshotsFetcher),
         ("DiscoveryFilings", FMPDiscoveryFilingsFetcher),
@@ -486,7 +488,6 @@ def create_all_cached_fetchers():
         ("HistoricalMarketCap", FmpHistoricalMarketCapFetcher),
         ("HistoricalSplits", FMPHistoricalSplitsFetcher),
         ("IncomeStatementGrowth", FMPIncomeStatementGrowthFetcher),
-        ("IndexHistorical", FMPIndexHistoricalFetcher),
         ("InsiderTrading", FMPInsiderTradingFetcher),
         ("KeyExecutives", FMPKeyExecutivesFetcher),
         ("MarketSnapshots", FMPMarketSnapshotsFetcher),
