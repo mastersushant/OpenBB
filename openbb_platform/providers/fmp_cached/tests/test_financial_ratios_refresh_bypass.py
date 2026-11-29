@@ -129,9 +129,9 @@ def test_aextract_data_refresh_true_bypasses_cache():
         "_store_financial_ratios",
         return_value=None,
     ), patch.object(
-        # the eviction runs a DELETE: never let it reach MySQL (#1405)
+        # refresh expires the fetch state (a DB write): never let it reach MySQL (#1405)
         financial_ratios,
-        "_evict_symbols_from_cache",
+        "expire_fetch_state",
         return_value=None,
     ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher,
@@ -206,9 +206,9 @@ def test_aextract_data_refresh_kwarg_stripped_before_upstream_call():
         "_store_financial_ratios",
         return_value=None,
     ), patch.object(
-        # the eviction runs a DELETE: never let it reach MySQL (#1405)
+        # refresh expires the fetch state (a DB write): never let it reach MySQL (#1405)
         financial_ratios,
-        "_evict_symbols_from_cache",
+        "expire_fetch_state",
         return_value=None,
     ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher,
