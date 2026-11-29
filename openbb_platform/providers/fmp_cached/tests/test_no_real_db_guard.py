@@ -145,6 +145,7 @@ def test_record_script_child_never_gets_the_db_opt_in(monkeypatch):
     seen = {}
 
     def fake_run(args, **kwargs):
+        seen["args"] = args
         seen["env"] = kwargs.get("env")
         return MagicMock(returncode=1)
 
@@ -153,6 +154,10 @@ def test_record_script_child_never_gets_the_db_opt_in(monkeypatch):
     monkeypatch.setenv(testing.ALLOW_REAL_DB_ENV, "1")
     monkeypatch.setattr("sys.argv", ["pi_fmp_record.py"])
     script.main()
+    assert (
+        seen["args"][seen["args"].index("-m", 3) + 1]
+        == "record_http and not integration"
+    )
     assert seen["env"] is not None
     assert testing.ALLOW_REAL_DB_ENV not in seen["env"]
 
@@ -322,6 +327,71 @@ def test_root_conftest_installs_the_guard_for_every_suite():
     try:
         pymysql.connections.Connection.__init__ = testing._original_init  # noqa: SLF001
         module.pytest_configure()
+        with pytest.raises(RuntimeError, match="real MySQL disabled"):
+            pymysql.connect(host="127.0.0.1", user="u", password="p")
+    finally:
+        pymysql.connections.Connection.__init__ = before
+
+
+@pytest.mark.parametrize("code", [1054, 1205, 1213, 1045])
+def test_store_reraises_non_connection_operational_errors(monkeypatch, code):
+    from openbb_fmp_cached.models import equity_historical as eh
+
+    monkeypatch.setattr(
+        eh,
+        "execute_many",
+        MagicMock(side_effect=pymysql.err.OperationalError(code, "not a connection")),
+    )
+    with pytest.raises(pymysql.err.OperationalError):
+        eh._store_in_database_cache(  # noqa: SLF001
+            MagicMock(symbol="AAPL"), _eh_rows()
+        )
+
+
+@pytest.mark.parametrize("code", [2002, 2003, 2006, 2013])
+def test_store_returns_false_only_for_connection_codes(monkeypatch, code):
+    from openbb_fmp_cached.models import equity_historical as eh
+
+    monkeypatch.setattr(
+        eh,
+        "execute_many",
+        MagicMock(side_effect=pymysql.err.OperationalError(code, "gone")),
+    )
+    assert (
+        eh._store_in_database_cache(MagicMock(symbol="A"), _eh_rows()) is False
+    )  # noqa: SLF001
+
+
+def test_setup_test_database_does_not_connect_when_not_opted_in(monkeypatch):
+    """FMP_CACHE_AUTO_CREATE_DB=true in a dev env must not break unit tests."""
+    import sys
+
+    monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
+    monkeypatch.setenv("FMP_CACHE_AUTO_CREATE_DB", "true")
+    fixture = sys.modules["tests.conftest"].setup_test_database
+    func = (
+        fixture._get_wrapped_function()  # noqa: SLF001
+        if hasattr(fixture, "_get_wrapped_function")
+        else fixture.__wrapped__
+    )
+    gen = func()
+    next(gen)  # must not raise RealDatabaseBlockedError
+    gen.close()
+
+
+def test_repo_root_conftest_guards_suites_outside_openbb_platform():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[4] / "conftest.py"
+    assert path.is_file()
+    spec = importlib.util.spec_from_file_location("_repo_root_conftest", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    before = pymysql.connections.Connection.__init__
+    try:
+        pymysql.connections.Connection.__init__ = testing._original_init  # noqa: SLF001
+        module.pytest_configure(None)
         with pytest.raises(RuntimeError, match="real MySQL disabled"):
             pymysql.connect(host="127.0.0.1", user="u", password="p")
     finally:

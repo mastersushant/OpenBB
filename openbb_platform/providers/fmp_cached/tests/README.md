@@ -141,27 +141,31 @@ redirects anyone looking at the historical path.
 `tests/conftest.py` installs an autouse session guard
 (`openbb_fmp_cached.testing.install_db_guard`). While it is active:
 
-- any attempt to open a pymysql connection raises
-  `RuntimeError: real MySQL disabled in tests; set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and use a throwaway database`;
-- the environment and `user_settings.json` are left untouched (API keys keep working);
-  only the connection is refused.
+- any attempt to open a pymysql connection raises `RealDatabaseBlockedError`
+  ("real MySQL disabled in tests; set `FMP_CACHED_TESTS_ALLOW_REAL_DB=1` and use a
+  throwaway database"). It subclasses `pymysql.err.OperationalError` and
+  `RuntimeError`, so code that degrades on a down database keeps degrading;
+- the environment and `user_settings.json` are left untouched (API keys keep
+  working); only the connection is refused.
 
 Use mocks or the SQLite seam. A test that genuinely needs MySQL must be marked
-`@pytest.mark.integration` and run only with `FMP_CACHED_TESTS_ALLOW_REAL_DB=1`
-against a throwaway database (the `setup_test_database` fixture defaults to
-`DB_NAME=openbb_fmp_cache_scratch`). Even when opted in, the guard refuses
-connections to the live databases `openbb_fmp_cache` and `openbb_fmp_cache_test`,
-to whatever database `DatabaseConfig` resolves (unless it is the scratch DB), to
-connections with no `database=`/`db=`, and to `read_default_file` connections, and test fixtures no longer force
-`FMP_CACHE_TEST_MODE`, which hard-codes `openbb_fmp_cache_test`.
-The guard is a dependency-free module (`openbb_fmp_cached/testing.py`); the
-`fmp_cached_mcp`, `mcp_server` and `portfolio_utils` conftests load it by file
-path, so a stale editable install cannot silently disable it. The blocked-connection
-error, `RealDatabaseBlockedError`, subclasses `pymysql.err.OperationalError` and `RuntimeError`, so code that degrades on a
-down database keeps degrading. `scripts/pi_fmp_record.py` no longer touches MySQL.
+`@pytest.mark.integration` and run only with `FMP_CACHED_TESTS_ALLOW_REAL_DB=1`.
+Opted-in runs may use **only** the scratch database `openbb_fmp_cache_scratch`;
+the guard refuses every other target: the live `openbb_fmp_cache` and
+`openbb_fmp_cache_test`, whatever `DatabaseConfig` resolves, connections with no
+`database=`/`db=`, and `read_default_file` connections. Test fixtures no longer
+force `FMP_CACHE_TEST_MODE` (it hard-codes `openbb_fmp_cache_test`).
+`setup_test_database` creates the scratch database and its tables when opted in;
+it is the only place a database-less connection is allowed
+(`allow_scratch_database_creation()`). techtrade's `requires_mysql` smoke tests
+also need the opt-in and use the scratch database (create it by hand first).
 
-Opted-in runs use only the scratch database `openbb_fmp_cache_scratch`; any other
-target is refused. `setup_test_database` creates it (and its tables) when opted in
--- the only place a database-less connection is allowed, via
-`allow_scratch_database_creation()`. The guard is also installed for every suite
-by `openbb_platform/conftest.py` (`pytest_configure`).
+Where the guard is installed: the provider conftest; the `fmp_cached_mcp`,
+`mcp_server` and `portfolio_utils` conftests; `openbb_platform/conftest.py`
+(`pytest_configure`, every suite under `openbb_platform/`); and a repo-root
+`conftest.py` (covers `Analysis/tests`). The guard is a dependency-free module
+(`openbb_fmp_cached/testing.py`) loaded by file path, so a stale editable install
+cannot silently disable it.
+
+`scripts/pi_fmp_record.py` never touches MySQL and records only
+`record_http and not integration` tests.

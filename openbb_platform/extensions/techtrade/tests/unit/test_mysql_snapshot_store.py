@@ -6167,26 +6167,43 @@ def test_schema_mismatch_and_version_are_public(store: MysqlSnapshotStore) -> No
 # that will actually run it:
 #
 #     $env:PI_SNAPSHOT_MYSQL_SMOKE = "1"
+#     $env:FMP_CACHED_TESTS_ALLOW_REAL_DB = "1"
 #     .venv_portfolio\Scripts\python.exe -m pytest `
 #         openbb_platform\extensions\techtrade\tests\unit\test_mysql_snapshot_store.py `
 #         -m "integration and requires_mysql" -v
 #
-# Connection parameters come from the shared `fmp_cached` DatabaseConfig
-# (`~/.openbb_platform/user_settings.json` or `DB_*` env vars), exactly like
-# production. The tests write and then remove rows under a dedicated
+# Credentials come from the shared `fmp_cached` DatabaseConfig
+# (`~/.openbb_platform/user_settings.json` or `DB_*` env vars), but the tests
+# ALWAYS target the throwaway database `openbb_fmp_cache_scratch` (#1405): the
+# suite-wide DB guard refuses every MySQL connection unless
+# `FMP_CACHED_TESTS_ALLOW_REAL_DB=1` and, even then, any database except the
+# scratch one. Create it once by hand (`CREATE DATABASE
+# openbb_fmp_cache_scratch;`) - the guard refuses database-less connections
+# here. The tests write and then remove rows under a dedicated
 # `techtrade.snapshot.smoke` dataset and never touch any other dataset.
 
 _LIVE_SMOKE_ENV = "PI_SNAPSHOT_MYSQL_SMOKE"
 _SMOKE_DATASET = "techtrade.snapshot.smoke"
 
 _requires_live_mysql = pytest.mark.skipif(
-    os.environ.get(_LIVE_SMOKE_ENV, "").strip().lower() not in ("1", "true", "yes"),
+    os.environ.get(_LIVE_SMOKE_ENV, "").strip().lower() not in ("1", "true", "yes")
+    or os.environ.get("FMP_CACHED_TESTS_ALLOW_REAL_DB") != "1",
     reason=(
-        f"live MySQL smoke test: set {_LIVE_SMOKE_ENV}=1 with a reachable "
-        "fmp_cached MySQL to exercise the real server. Skipped by default so "
-        "stock CI (no MySQL) stays green - see #1963 review I5."
+        f"live MySQL smoke test: set {_LIVE_SMOKE_ENV}=1 and "
+        "FMP_CACHED_TESTS_ALLOW_REAL_DB=1 with a reachable MySQL holding the "
+        "throwaway database openbb_fmp_cache_scratch. Skipped by default so "
+        "stock CI (no MySQL) stays green - see #1963 review I5 and #1405."
     ),
 )
+
+
+@pytest.fixture
+def _live_scratch_database() -> Iterator[None]:
+    """Point the shared pool at the throwaway scratch database, never the live one."""
+    from openbb_fmp_cached.utils.database import database_override  # noqa: PLC0415
+
+    with database_override("openbb_fmp_cache_scratch"):
+        yield
 
 
 @contextmanager
@@ -6210,6 +6227,7 @@ def _live_mysql_store() -> Iterator[MysqlSnapshotStore]:
 @pytest.mark.integration
 @pytest.mark.requires_mysql
 @_requires_live_mysql
+@pytest.mark.usefixtures("_live_scratch_database")
 def test_live_mysql_accepts_the_ddl_and_enforces_the_generated_live_key() -> None:
     """The real server allows STAGING, rejects duplicate LIVE, and rolls back."""
     with _live_mysql_store() as store:
@@ -6256,6 +6274,7 @@ def test_live_mysql_accepts_the_ddl_and_enforces_the_generated_live_key() -> Non
 @pytest.mark.integration
 @pytest.mark.requires_mysql
 @_requires_live_mysql
+@pytest.mark.usefixtures("_live_scratch_database")
 def test_live_mysql_round_trips_every_protocol_entry_point() -> None:
     """One smoke pass over all ten Protocol methods on a real server."""
     with _live_mysql_store() as store:
@@ -6307,6 +6326,7 @@ def test_live_mysql_round_trips_every_protocol_entry_point() -> None:
 @pytest.mark.integration
 @pytest.mark.requires_mysql
 @_requires_live_mysql
+@pytest.mark.usefixtures("_live_scratch_database")
 def test_live_mysql_pins_innodb_and_binary_collation_on_the_key_columns() -> None:
     """The server reports InnoDB and the collations the DDL asked for.
 
@@ -6353,6 +6373,7 @@ def test_live_mysql_pins_innodb_and_binary_collation_on_the_key_columns() -> Non
 @pytest.mark.integration
 @pytest.mark.requires_mysql
 @_requires_live_mysql
+@pytest.mark.usefixtures("_live_scratch_database")
 def test_live_mysql_has_exact_full_live_key_index() -> None:
     """The deployed table exposes the pre-8.0.13-compatible guard metadata."""
     with _live_mysql_store() as store:

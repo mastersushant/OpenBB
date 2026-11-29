@@ -103,7 +103,7 @@ def main() -> int:
         "pytest",
         str(TEST_FILE),
         "-m",
-        "record_http",
+        "record_http and not integration",
         "--record=http",
     ]
     if not args.overwrite:

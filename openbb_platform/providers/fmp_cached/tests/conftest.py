@@ -47,7 +47,11 @@ def pytest_collection_modifyitems(config, items):
 
 
 def _load_db_guard():
-    """Load the guard from this checkout by path (a stale install cannot win)."""
+    """Load the guard from this checkout by path (a stale install cannot win).
+
+    Registered as ``openbb_fmp_cached.testing`` so tests patch the module that is
+    actually installed.
+    """
     name = "openbb_fmp_cached.testing"
     path = Path(__file__).resolve().parents[1] / "openbb_fmp_cached" / "testing.py"
     loaded = sys.modules.get(name)
@@ -58,6 +62,9 @@ def _load_db_guard():
     sys.modules[name] = module  # tests import it by this name and patch it
     spec.loader.exec_module(module)
     return module
+
+
+_load_db_guard()  # register at import time, before any test module imports it
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -204,7 +211,9 @@ def setup_test_database():
             with allow_scratch_database_creation():
                 init_database(auto_create=True)
         else:
-            init_database()  # honours FMP_CACHE_AUTO_CREATE_DB; no connection by default
+            # Never connect: FMP_CACHE_AUTO_CREATE_DB=true in a dev env must not
+            # make every fixture-dependent unit test fail on the guard.
+            init_database(auto_create=False)
 
         yield
 

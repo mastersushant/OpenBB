@@ -1199,6 +1199,19 @@ def _fill_holiday_gaps(
     return fetched_data + filled_records
 
 
+_CONNECTION_ERROR_CODES = frozenset({2002, 2003, 2006, 2013})
+
+
+def _is_connection_failure(exc: Exception) -> bool:
+    """True when ``exc`` means MySQL is unreachable (not a failed statement)."""
+    if isinstance(exc, pymysql.err.InterfaceError):
+        return True
+    if type(exc).__name__ == "RealDatabaseBlockedError":  # test-suite guard
+        return True
+    code = exc.args[0] if exc.args else None
+    return code in _CONNECTION_ERROR_CODES
+
+
 def _store_in_database_cache(
     query: FMPCachedEquityHistoricalQueryParams,
     fmp_data: list[dict[str, Any]],
@@ -1319,7 +1332,7 @@ def _store_in_database_cache(
         return True
 
     except (pymysql.err.OperationalError, pymysql.err.InterfaceError) as e:
-        if strict:
+        if strict or not _is_connection_failure(e):
             raise
         # Cache writes are best-effort: a down/unreachable database must not
         # lose the fresh FMP data the caller is waiting for (#1405).

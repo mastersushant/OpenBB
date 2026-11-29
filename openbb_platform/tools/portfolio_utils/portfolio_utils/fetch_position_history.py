@@ -388,7 +388,8 @@ def _fetch_one_symbol_history_in_scope(
         # --- fmp_cached: store in MySQL cache (sync) ---------------
         if new_data:
             print(f"    storing {len(new_data)} rows in cache ...", flush=True)
-            _store_in_database_cache(query, new_data)
+            # strict: a failed cache write must fail this symbol, not look refreshed
+            _store_in_database_cache(query, new_data, strict=True)
 
         # Re-read complete data from cache
         try:
