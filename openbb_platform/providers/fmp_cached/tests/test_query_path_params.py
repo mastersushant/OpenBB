@@ -20,15 +20,14 @@ from __future__ import annotations
 import json
 from dataclasses import fields, make_dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
-from openbb_core.app.model.command_context import CommandContext
-from openbb_core.app.model.credentials import Credentials
-from openbb_core.app.model.user_settings import UserSettings
 from openbb_core.app.provider_interface import ProviderInterface
 from openbb_core.app.query import Query
+from pydantic import SecretStr
 from pydantic_core import PydanticUndefined
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "fmp_rest"
@@ -83,9 +82,13 @@ async def _execute(seen_requests, model: str, body: list, **extra: Any) -> dict:
     # request; do the same here so only the caller's values differ.
     extra_cls = interface.params[model]["extra"]
     given = extra_cls(**{**_resolved(extra_cls), **extra})
-    context = CommandContext(
-        user_settings=UserSettings(
-            credentials=Credentials(fmp_cached_api_key="MOCK_API_KEY")
+    # Self-contained: no HOME, user_settings.json or environment involved.
+    context = SimpleNamespace(
+        user_settings=SimpleNamespace(
+            credentials=SimpleNamespace(
+                model_dump=lambda: {"fmp_cached_api_key": SecretStr("MOCK_API_KEY")}
+            ),
+            preferences=SimpleNamespace(model_dump=dict),
         )
     )
     choices = make_dataclass("ProviderChoices", [("provider", str)])(
@@ -98,7 +101,7 @@ async def _execute(seen_requests, model: str, body: list, **extra: Any) -> dict:
         extra_params=given,
     ).execute()
     wire = dict(seen_requests[-1].url.params)
-    assert wire.pop("apikey")  # whichever configured key resolved
+    assert wire.pop("apikey") == "MOCK_API_KEY"
     return wire
 
 
