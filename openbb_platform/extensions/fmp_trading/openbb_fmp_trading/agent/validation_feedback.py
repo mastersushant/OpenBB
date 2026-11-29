@@ -21,7 +21,8 @@ def _collect(tp: Any, names: set[str], seen: set[type]) -> None:
         if tp in seen:
             return
         seen.add(tp)
-        for fname, info in tp.model_fields.items():
+        model = typing.cast("type[BaseModel]", tp)
+        for fname, info in model.model_fields.items():
             names.add(fname)
             if info.alias:
                 names.add(info.alias)
