@@ -102,9 +102,13 @@ def _fill_timestamp(bar: object) -> datetime:
         localized = raw if raw.tzinfo is not None else raw.replace(tzinfo=_MARKET_TZ)
         return localized.astimezone(timezone.utc)
     if isinstance(raw, date):
-        close = datetime(raw.year, raw.month, raw.day, _CLOSE_HOUR, 0, tzinfo=_MARKET_TZ)
+        close = datetime(
+            raw.year, raw.month, raw.day, _CLOSE_HOUR, 0, tzinfo=_MARKET_TZ
+        )
         return close.astimezone(timezone.utc)
-    raise ValueError("Bar must carry a 'timestamp' (datetime) or 'date' (date) for the fill stamp.")
+    raise ValueError(
+        "Bar must carry a 'timestamp' (datetime) or 'date' (date) for the fill stamp."
+    )
 
 
 def _coerce_temporal(raw: object) -> object:
@@ -168,7 +172,9 @@ class PaperBroker:
 
         slip_per_share = reference * self.slippage_bps / _BPS
         is_buy = order.side in _BUY_SIDES
-        fill_price = reference + slip_per_share if is_buy else reference - slip_per_share
+        fill_price = (
+            reference + slip_per_share if is_buy else reference - slip_per_share
+        )
         quantity = order.quantity
         return Fill(
             order_ref=f"{order.symbol}:{order.intent}",
@@ -213,11 +219,23 @@ class PaperBroker:
                 return None
             high, low = _dec(_get(bar, "high")), _dec(_get(bar, "low"))
             triggered = low <= level if is_buy else high >= level
-            return level if triggered else None
+            if not triggered:
+                return None
+            if order.intent == "entry_limit":
+                # A resting entry fills at the limit, or at a better open on a gap through it.
+                opened = _dec(_get(bar, "open"))
+                return min(opened, level) if is_buy else max(opened, level)
+            return level
         return None
 
 
-def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None = None) -> list[Fill]:
+def simulate(
+    orders: list[Order],
+    bars: list,
+    *,
+    broker: BrokerInterface | None = None,
+    cancellations: list[dict] | None = None,
+) -> list[Fill]:
     """Paper-fill ``orders`` across a forward bar window, returning the realized FillList (§14.1).
 
     ``bars[0]`` is the next-bar-open session *t+1*: the ``entry`` leg fills there, then the
@@ -231,7 +249,10 @@ def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None 
     OHLCV simulator has no forward signal chain to re-evaluate per bar, so that leg is skipped (its
     live realization belongs to the swap-in broker / live path, §14.1). The signal bar *t* is never
     read, so the result is no-look-ahead by construction. An empty order list (a flat plan) yields
-    ``[]``.
+    ``[]``. An ``entry_limit`` leg (limit entry) instead rests for ``expiry_bars`` bars (all bars
+    when ``None``): it fills on the first bar whose low reaches the limit (at ``min(open, limit)``)
+    and the exit walk starts on that bar; if no bar fills it, it cancels and a
+    ``{"order_ref", "reason": "expired", "bars"}`` record is appended to ``cancellations``.
 
     Parameters
     ----------
@@ -241,6 +262,8 @@ def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None 
         The forward OHLCV window starting at *t+1*; each bar is a duck-typed dict / object.
     broker : BrokerInterface | None, optional
         The broker to fill through; defaults to a zero-commission, 5 bps :class:`PaperBroker`.
+    cancellations : list[dict] | None, optional
+        Out-list receiving a record for each limit entry that expired unfilled.
 
     Returns
     -------
@@ -253,17 +276,40 @@ def simulate(orders: list[Order], bars: list, *, broker: BrokerInterface | None 
     broker = broker or PaperBroker()
     by_intent = {order.intent: order for order in orders}
 
+    start = 0
     entry = by_intent.get("entry")
-    if entry is None:
-        return []
-    entry_fill = broker.submit(entry, bars[0])
+    if entry is not None:
+        entry_fill = broker.submit(entry, bars[0])
+    else:
+        entry = by_intent.get("entry_limit")
+        if entry is None:
+            return []
+        live = bars if entry.expiry_bars is None else bars[: entry.expiry_bars]
+        entry_fill = None
+        for start, bar in enumerate(live):
+            entry_fill = broker.submit(entry, bar)
+            if entry_fill is not None:
+                break
+        if entry_fill is None:
+            broker.cancel(f"{entry.symbol}:{entry.intent}")
+            if cancellations is not None:
+                cancellations.append(
+                    {
+                        "order_ref": f"{entry.symbol}:{entry.intent}",
+                        "reason": "expired",
+                        "bars": len(live),
+                    }
+                )
+            return []
     if entry_fill is None:
         return []
     fills = [entry_fill]
 
     stop = by_intent.get("exit_stop")
     target = by_intent.get("exit_target")
-    for bar in bars:  # stop checked before target -> conservative stop-wins tie-break
+    for bar in bars[
+        start:
+    ]:  # stop checked before target -> conservative stop-wins tie-break
         if stop is not None:
             stop_fill = broker.submit(stop, bar)
             if stop_fill is not None:

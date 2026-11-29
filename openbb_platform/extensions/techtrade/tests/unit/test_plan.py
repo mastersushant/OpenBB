@@ -13,6 +13,7 @@ pinned to the #76 "worked golden" (entry 121.40, ATR 1.90, account 100000, risk 
 the risk->sizing flow, the as_of look-ahead discipline, or the orders round-trip is caught.
 """
 
+# pylint: disable=unused-argument
 from __future__ import annotations
 
 import json
@@ -132,7 +133,7 @@ def test_build_plans_empty_universe_yields_empty_plans():
         signal_fetcher=_signal_fetcher(),
         level_fetcher=_level_fetcher(),
     )
-    assert plans == []
+    assert not plans
 
 
 def test_build_plans_long_plan_assembles_full_skeleton():
@@ -240,7 +241,9 @@ def test_materialize_orders_round_trips_through_dict():
     plan = _long_plan()
     reloaded = plan.model_dump()
     materialized = materialize_orders(reloaded)
-    assert [o.model_dump() for o in materialized] == [o.model_dump() for o in plan.orders]
+    assert [o.model_dump() for o in materialized] == [
+        o.model_dump() for o in plan.orders
+    ]
     assert all(isinstance(o, Order) for o in materialized)
 
 
@@ -267,7 +270,10 @@ def _levels3(ema_fast):
 
 def _plan_with_ema(ema_fast, preset="trend_follow", direction="long"):
     return build_plans(
-        symbols=["AAA"], preset=preset, risk=0.01, as_of=_AS_OF,
+        symbols=["AAA"],
+        preset=preset,
+        risk=0.01,
+        as_of=_AS_OF,
         signal_fetcher=_signal_fetcher(_signal("AAA", direction)),
         level_fetcher=_levels3(ema_fast),
     )[0]
@@ -310,8 +316,10 @@ def test_limit_entry_old_plan_json_still_loads():
     """A serialized plan from before #9 (no limit fields) validates with market-only defaults."""
     data = json.loads(json.dumps(to_jsonable(_long_plan())))
     for key in (
-        "entry_limit_price", "entry_limit_expiry_bars",
-        "limit_position_size", "limit_risk_reward",
+        "entry_limit_price",
+        "entry_limit_expiry_bars",
+        "limit_position_size",
+        "limit_risk_reward",
     ):
         data["recommendation"].pop(key, None)
     rec = TradePlan.model_validate(data).recommendation
@@ -323,3 +331,34 @@ def test_limit_entry_round_trips_through_jsonable():
     plan = _plan_with_ema(120.0)
     again = TradePlan.model_validate(json.loads(json.dumps(to_jsonable(plan))))
     assert again.recommendation.entry_limit_price == Decimal("120.00")
+
+
+# --- #9 limit entry order legs ---------------------------------------------------------------
+
+
+def test_materialize_orders_default_is_market_entry():
+    """Back-compat: the default entry mode keeps the market entry and the plan's orders."""
+    plan = _plan_with_ema(120.0)
+    orders = materialize_orders(plan)
+    assert orders == plan.orders
+    assert [o.intent for o in orders] == _CANONICAL
+    assert orders[0].order_type == "market"
+
+
+def test_materialize_orders_limit_swaps_entry_for_gtc_limit_leg():
+    """Limit mode: entry_limit GTC leg at the limit, 3-bar expiry, all legs at 416 sh."""
+    plan = _plan_with_ema(120.0)
+    orders = materialize_orders(plan, entry_mode="limit")
+    assert [o.intent for o in orders] == ["entry_limit", *_CANONICAL[1:]]
+    leg = orders[0]
+    assert (leg.order_type, leg.tif, leg.side) == ("limit", "gtc", "buy")
+    assert leg.limit_price == Decimal("120.00")
+    assert leg.expiry_bars == 3
+    assert {o.quantity for o in orders} == {Decimal("416")}
+    assert plan.orders[0].intent == "entry"  # the plan itself is not mutated
+
+
+def test_materialize_orders_limit_falls_back_to_market_without_a_limit():
+    """Breakout / flat plans carry no limit price, so limit mode keeps the market entry."""
+    for plan in (_plan_with_ema(120.0, preset="breakout"), _plan_with_ema(None)):
+        assert materialize_orders(plan, entry_mode="limit") == plan.orders

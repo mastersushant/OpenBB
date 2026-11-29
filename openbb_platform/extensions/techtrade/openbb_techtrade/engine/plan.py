@@ -35,6 +35,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from openbb_techtrade.engine.execution import build_recommendation
 from openbb_techtrade.engine.orders import build_trade_plan
@@ -236,7 +237,9 @@ def build_plans(
     return plans
 
 
-def materialize_orders(plan: TradePlan | dict) -> list[Order]:
+def materialize_orders(
+    plan: TradePlan | dict, *, entry_mode: Literal["market", "limit"] = "market"
+) -> list[Order]:
     """Re-validate a plan (model or dict) and return its broker-ready ``orders`` (idempotent).
 
     The pure helper behind ``obb.techtrade.orders``: accepts either an in-memory :class:`TradePlan`
@@ -248,6 +251,11 @@ def materialize_orders(plan: TradePlan | dict) -> list[Order]:
     ----------
     plan : TradePlan | dict
         The plan whose orders to materialize, as a model or a plain mapping.
+    entry_mode : {"market", "limit"}, optional
+        Keyword-only entry selection. ``"market"`` (default) returns the plan's orders
+        unchanged. ``"limit"`` swaps the market entry for a GTC ``entry_limit`` leg at
+        ``entry_limit_price`` (expiring after ``entry_limit_expiry_bars``) and re-sizes
+        every leg to ``limit_position_size``; plans without a limit keep the market entry.
 
     Returns
     -------
@@ -256,4 +264,32 @@ def materialize_orders(plan: TradePlan | dict) -> list[Order]:
     """
     if not isinstance(plan, TradePlan):
         plan = TradePlan.model_validate(plan)
+    if entry_mode == "limit":
+        return _limit_entry_orders(plan)
     return plan.orders
+
+
+def _limit_entry_orders(plan: TradePlan) -> list[Order]:
+    """Return ``plan.orders`` with the market entry replaced by the limit entry leg."""
+    rec = plan.recommendation
+    if rec is None or rec.entry_limit_price is None or not plan.orders:
+        return plan.orders
+    qty = rec.limit_position_size or plan.position_size
+    out: list[Order] = []
+    for order in plan.orders:
+        if order.intent == "entry":
+            out.append(
+                order.model_copy(
+                    update={
+                        "order_type": "limit",
+                        "limit_price": rec.entry_limit_price,
+                        "tif": "gtc",
+                        "intent": "entry_limit",
+                        "quantity": qty,
+                        "expiry_bars": rec.entry_limit_expiry_bars,
+                    }
+                )
+            )
+        else:
+            out.append(order.model_copy(update={"quantity": qty}))
+    return out
