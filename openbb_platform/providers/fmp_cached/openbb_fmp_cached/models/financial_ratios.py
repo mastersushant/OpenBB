@@ -43,6 +43,7 @@ from openbb_fmp_cached.utils.durable_cache import (
     DEFAULT_STATEMENT_LIMIT,
     Segment,
     ensure_statement_history_key,
+    expire_fetch_state,
     metric_segments,
     read_statement_cache,
     record_currency,
@@ -144,11 +145,14 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
 
         if refresh:
             # Bypass the cache read; every requested symbol goes to
-            # upstream. Rows are not evicted (#1302).
+            # upstream. Rows are not evicted (#1302), but their fetch state
+            # is, so a failed or empty refresh is not followed by stale
+            # cache hits (#1406).
             logger.info(
                 "financial_ratios refresh=True: bypassing cache for %d symbol(s)",
                 len(symbols),
             )
+            expire_fetch_state(_TABLE, symbols)
             symbols_to_fetch = list(symbols)
         else:
             for symbol in symbols:

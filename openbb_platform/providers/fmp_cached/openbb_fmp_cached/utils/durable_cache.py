@@ -24,11 +24,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
+
+from openbb_core.provider.utils.errors import UnauthorizedError
 
 from .database import (
     execute_many,
@@ -66,6 +69,11 @@ _REQUIRED_KEY_COLUMNS: tuple[str, ...] = ("symbol", "period", "date")
 MIGRATION_RETRY_SECONDS = 600
 _QUARTERS: tuple[str, ...] = ("Q1", "Q2", "Q3", "Q4")
 _DEDUPE_DELETE_BATCH = 500
+# FMP raises UnauthorizedError for every non-200 status; only these codes
+# (and FMP's plan/upgrade messages, which carry no code) mean the key or
+# plan is wrong, so stored rows must not hide them.
+_AUTH_STATUS_CODES = frozenset({401, 402, 403})
+_STATUS_IN_MESSAGE = re.compile(r"->\s*(\d{3})\s*->")
 _MYSQL_DUPLICATE_KEY_NAME = 1061
 
 # Keyed by (database, table): a database_override must not reuse another
@@ -168,6 +176,14 @@ def stored_period(item: dict[str, Any], override: str | None = None) -> str | No
         return override
     value = item.get("fiscal_period") or item.get("period")
     return str(value).strip().upper() if value else None
+
+
+def is_auth_error(exc: BaseException) -> bool:
+    """Return True for an FMP key or plan rejection (401/402/403 or upgrade)."""
+    if not isinstance(exc, UnauthorizedError):
+        return False
+    match = _STATUS_IN_MESSAGE.search(str(exc))
+    return match is None or int(match.group(1)) in _AUTH_STATUS_CODES
 
 
 def _db_error(exc: BaseException) -> str:
@@ -288,10 +304,12 @@ def ensure_statement_history_key(table: str) -> bool:
         ):
             return False
         try:
-            if migration_ran(version):
+            if migration_ran(version) and _has_history_key(table):
                 execute_query(_FETCH_STATE_DDL)
                 removed = None
             else:
+                # Not migrated yet, or the table was recreated without its
+                # key after the migration was recorded.
                 removed = _migrate_history_key(table)
         except Exception as exc:  # noqa: BLE001
             _KEY_FAILED_AT[scope] = time.monotonic()
@@ -466,10 +484,16 @@ def record_fetch_counts(
                 if str(r.get("symbol") or "").strip().upper() == symbol.strip().upper()
             ]
             for periods, limit in segments:
-                fresh = [r for r in mine if stored_period(r, period) in periods]
+                fresh = [
+                    r
+                    for r in mine
+                    if stored_period(r, period) in periods
+                    and str(r.get("date") or "").strip()
+                ]
                 _drop_superseded(table, periods, fresh, period)
+                returned = len({_record_key(table, r, period) for r in fresh})
                 params.append(
-                    (table, symbol, _segment_label(periods), int(limit), len(fresh))
+                    (table, symbol, _segment_label(periods), int(limit), returned)
                 )
         if params:
             execute_many(
@@ -482,6 +506,27 @@ def record_fetch_counts(
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("%s: fetch reconcile failed: %s", table, _db_error(exc))
+
+
+def expire_fetch_state(table: str, symbols: Iterable[str]) -> None:
+    """Forget the last fetch of ``symbols`` so the next read goes to FMP.
+
+    Used by ``refresh=True`` before it fetches: if that refresh fails or
+    returns nothing, the stored rows stay (#1302) but are no longer treated
+    as fresh. Best effort: a failure is logged, not raised.
+    """
+    symbols = list(symbols)
+    if not symbols:
+        return
+    marks = ", ".join(["%s"] * len(symbols))
+    try:
+        execute_query(
+            f"DELETE FROM {FETCH_STATE_TABLE} "  # noqa: S608
+            f"WHERE table_name = %s AND symbol IN ({marks})",
+            (table, *symbols),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("%s: fetch-state expiry failed: %s", table, _db_error(exc))
 
 
 def _as_datetime(value: Any) -> datetime | None:
@@ -539,6 +584,9 @@ def _segment_complete(
     if fetched_at is None or fetched_at < cutoff:
         return False
     requested, returned = int(state["requested"]), int(state["returned"])
+    if returned == 0:
+        # FMP has nothing for this segment (e.g. no TTM row for an ETF).
+        return True
     if requested >= limit:
         need = min(limit, returned)
     elif returned < requested:
@@ -650,8 +698,15 @@ def serve_stored_or_raise(
 
     The stale fallback applies only when every requested symbol has stored
     rows; otherwise the original error propagates (the contract before
-    #1302), after a WARNING naming the symbols without rows.
+    #1302), after a WARNING naming the symbols without rows. A key or plan
+    rejection (:func:`is_auth_error`) always propagates.
     """
+    if is_auth_error(exc):
+        logger.warning(
+            "%s: FMP rejected the API key or plan; stored rows are not served",
+            label,
+        )
+        raise exc
     symbols = list(symbols)
     served: list[dict[str, Any]] = []
     uncovered: list[str] = []

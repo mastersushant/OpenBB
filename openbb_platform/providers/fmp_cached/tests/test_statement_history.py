@@ -959,3 +959,157 @@ def test_short_history_proven_by_a_smaller_request_is_served(seam, fetcher):
     _bs("annual", 3)
     assert len(_bs("annual", 5)) == 2
     assert fetcher.calls == ["annual"]
+
+
+# ---------------------------------------------------------------------------
+# Review round 3 (#1406)
+# ---------------------------------------------------------------------------
+
+
+def test_refresh_invalidates_the_fetch_state(seam, monkeypatch):
+    """Item 1: after a refresh that got nothing, a normal call goes to FMP."""
+    row = {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"}
+    rows = [dict(row, reportedCurrency="USD")]
+    module, calls = _ratios_env(seam, monkeypatch, rows)
+    _ratios(module)
+    rows.clear()  # FMP now returns nothing
+
+    assert _ratios(module, refresh=True) == []
+    _ratios(module)
+
+    assert calls == [1, 1, 1], "the normal call after refresh must refetch"
+    assert len(seam.rows("SELECT id FROM financial_ratios")) == 1, "data kept"
+
+
+def test_refresh_that_raises_still_invalidates(seam, monkeypatch):
+    from openbb_fmp_cached.models import financial_ratios
+
+    row = {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"}
+    module, calls = _ratios_env(seam, monkeypatch, [dict(row, reportedCurrency="USD")])
+    _ratios(module)
+
+    async def boom(query, credentials, **kwargs):
+        calls.append("boom")
+        raise RuntimeError("upstream down")
+
+    monkeypatch.setattr(
+        financial_ratios.FMPFinancialRatiosFetcher, "aextract_data", staticmethod(boom)
+    )
+    with pytest.raises(RuntimeError):
+        _ratios(module, refresh=True)
+    assert seam.rows("SELECT * FROM fmp_statement_fetch_state") == []
+
+
+def test_empty_ttm_segment_is_complete_when_fresh(seam, monkeypatch):
+    """Item 2: an ETF with no TTM row must not cost an FMP call every time."""
+    calls = []
+
+    async def upstream(query, credentials, **kwargs):
+        calls.append(query.ttm)
+        return [
+            {"symbol": "SPY", "date": "2025-12-31", "period": "FY", "marketCap": 1.0},
+            {"symbol": "SPY", "date": "2024-12-31", "period": "FY", "marketCap": 2.0},
+        ]
+
+    monkeypatch.setattr(key_metrics, "init_database", lambda: None)
+    monkeypatch.setattr(
+        key_metrics,
+        "create_key_metrics_table",
+        lambda: seam.conn.executescript(STATEMENT_DDL.format(name="key_metrics")),
+    )
+    monkeypatch.setattr(
+        key_metrics.FMPKeyMetricsFetcher, "aextract_data", staticmethod(upstream)
+    )
+    query = FMPKeyMetricsQueryParams(symbol="SPY", ttm="include", limit=2)
+
+    def run():
+        return asyncio.run(
+            key_metrics.FMPCachedKeyMetricsFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+
+    first = run()
+    second = run()
+    assert calls == ["include"], "second call must be a cache hit"
+    assert [r["date"] for r in second] == [r["date"] for r in first]
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        "create_balance_sheet_table",
+        "create_cash_flow_table",
+        "create_income_statement_table",
+        "create_key_metrics_table",
+    ],
+)
+def test_fresh_install_ddl_declares_the_history_key(create):
+    """Item 3: new tables get UNIQUE uk_symbol_period_date directly."""
+    import inspect
+
+    from openbb_fmp_cached.utils import cache_schema
+
+    src = inspect.getsource(getattr(cache_schema, create))
+    assert "UNIQUE KEY uk_symbol_period_date (symbol, period, date)" in src
+
+
+def test_recorded_migration_with_a_missing_key_is_re_ensured(seam):
+    """Item 3: table recreated without its key while the migration is recorded."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    seam.conn.executescript(
+        "DROP TABLE balance_sheet;" + STATEMENT_DDL.format(name="balance_sheet")
+    )
+    durable_cache._reset_statement_key_flags_for_tests()
+    assert seam.rows("SELECT version FROM schema_version")
+
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    assert durable_cache._has_history_key("balance_sheet")
+
+
+def test_fetch_state_counts_distinct_keyable_rows(seam):
+    """Item 4: duplicates and unkeyable rows are not counted as returned."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    fresh = [
+        {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"},
+        {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"},
+        {"symbol": "AAPL", "date": None, "period": "FY"},
+    ]
+    durable_cache.record_fetch_counts("balance_sheet", ["AAPL"], [(("FY",), 5)], fresh)
+    assert seam.rows("SELECT returned FROM fmp_statement_fetch_state") == [
+        {"returned": 1}
+    ]
+
+
+@pytest.mark.parametrize(
+    "message, served",
+    [
+        ("Unauthorized FMP request -> 401 -> Invalid API KEY", False),
+        ("Unauthorized FMP request -> 402 -> Payment Required", False),
+        ("Unauthorized FMP request -> 403 -> Forbidden", False),
+        ("Unauthorized FMP request -> Upgrade your plan", False),
+        ("Unauthorized FMP request -> 503 -> Service Unavailable", True),
+    ],
+)
+def test_auth_and_plan_errors_are_not_masked(
+    seam, fetcher, monkeypatch, message, served
+):
+    """Item 5: a broken key or plan surfaces; an outage still falls back."""
+    from openbb_core.provider.utils.errors import UnauthorizedError
+
+    _bs("annual", 3)
+    seam.age_fetches(_ago(days=2))
+
+    async def rejected(query, credentials, **kwargs):
+        raise UnauthorizedError(message)
+
+    monkeypatch.setattr(
+        balance_sheet.FMPBalanceSheetFetcher, "aextract_data", staticmethod(rejected)
+    )
+    if served:
+        assert len(_bs("annual", 3)) == 3
+    else:
+        with pytest.raises(UnauthorizedError):
+            _bs("annual", 3)

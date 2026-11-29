@@ -321,7 +321,11 @@ def test_refresh_true_never_evicts_stored_rows(mysqlish_seam, monkeypatch, upstr
 
     assert upstream_mock.call_count == 1, "refresh=True must still go upstream"
     assert db.rows("SELECT symbol FROM financial_ratios") == [{"symbol": "AAPL"}]
-    assert not any(q.lstrip().upper().startswith("DELETE") for q in db.statements)
+    # Data rows are never deleted; only the fetch state is expired (#1406).
+    assert not any(
+        q.lstrip().upper().startswith("DELETE FROM FINANCIAL_RATIOS")
+        for q in db.statements
+    )
     if upstream == "empty":
         assert result == [], "refresh=True must not serve stored rows"
     assert not hasattr(financial_ratios, "_evict_symbols_from_cache")

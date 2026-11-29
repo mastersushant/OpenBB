@@ -292,7 +292,8 @@ def create_balance_sheet_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        UNIQUE KEY unique_symbol_date_period (symbol, date, period)
+        -- #1303: the statement history key (rows upsert on it).
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -838,7 +839,8 @@ def create_cash_flow_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        UNIQUE KEY unique_symbol_date_period (symbol, date, period)
+        -- #1303: the statement history key (rows upsert on it).
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -3946,7 +3948,8 @@ def create_income_statement_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        UNIQUE KEY unique_symbol_date_period (symbol, date, period)
+        -- #1303: the statement history key (rows upsert on it).
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
