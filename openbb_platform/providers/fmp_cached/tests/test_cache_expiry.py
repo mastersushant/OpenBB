@@ -717,6 +717,30 @@ def test_prune_skips_the_mcp_table_on_databases_without_it(seam):
     assert report["tables"]["fmp_mcp_ephemeral"]["rows"] == 0
 
 
+def test_missing_optional_table_is_probed_without_touching_it(seam, monkeypatch):
+    """#1313: information_schema says it is absent, so no statement hits the
+    table (a failing statement would log a connection ERROR on every prune)."""
+    real = seam
+    touched = []
+
+    def probe(query, params=()):
+        if "information_schema.tables" in query.lower():
+            return []
+        if "fmp_mcp_ephemeral" in query:
+            touched.append(query)
+        return real(query, params)
+
+    monkeypatch.setattr(cache_schema, "execute_query", probe)
+    report = cache_schema.prune_expired_cache(tables=["fmp_mcp_ephemeral"])
+    assert report["errors"] == {}
+    assert report["tables"]["fmp_mcp_ephemeral"] == {
+        "ttl_seconds": 0,
+        "rows": 0,
+        "missing": True,
+    }
+    assert touched == []
+
+
 def test_create_all_flattened_tables_does_not_create_mcp_tables(monkeypatch):
     created = []
     monkeypatch.setattr(

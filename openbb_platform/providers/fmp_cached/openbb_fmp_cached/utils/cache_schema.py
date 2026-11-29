@@ -6186,6 +6186,25 @@ def _is_missing_table(exc: BaseException) -> bool:
     return code == 1146 or "no such table" in str(exc).lower()
 
 
+def _optional_table_absent(table: str) -> bool:
+    """Return True when ``information_schema`` says ``table`` does not exist.
+
+    Asking first keeps the driver from logging a connection ERROR for the
+    optional table on hosts that never ran the MCP server (#1313). Any failure
+    of the probe itself (no ``information_schema``, e.g. SQLite) falls through
+    to the per-table handling in :func:`prune_expired_cache`.
+    """
+    try:
+        rows = execute_query(
+            "SELECT 1 AS present FROM information_schema.tables "
+            "WHERE table_schema = DATABASE() AND table_name = %s",
+            (table,),
+        )
+    except Exception:  # noqa: BLE001 - the probe is best effort
+        return False
+    return not rows
+
+
 def _database_now(utc: bool = False) -> datetime:
     """Read the database clock, the clock that stamps ``cached_at``.
 
@@ -6318,6 +6337,13 @@ def prune_expired_cache(
     for utc in sorted({rule.utc_clock for rule, _ in resolved}):
         clocks[utc] = _database_now(utc=utc)
     for rule, table in resolved:
+        if rule.optional and _optional_table_absent(table):
+            report["tables"][rule.label] = {
+                "ttl_seconds": rule.ttl_seconds,
+                "rows": 0,
+                "missing": True,
+            }
+            continue
         try:
             cutoff = clocks[rule.utc_clock] - timedelta(seconds=rule.ttl_seconds)
             entry = _prune_rule(rule, table, cutoff, dry_run, batch_size)
