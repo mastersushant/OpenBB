@@ -36,7 +36,9 @@ from openbb_fmp_cached.utils.database import (
 )
 from openbb_fmp_cached.utils.durable_cache import (
     STALE_OK_SECONDS,
+    fmp_rejection,
     serve_stored_rows,
+    warn_fmp_rejection,
 )
 
 logger = logging.getLogger(__name__)
@@ -204,10 +206,14 @@ async def _try_fmp(
 ) -> list[dict]:
     """FMP API tier. Returns [] on 402 / any error (never raises).
 
+    A key or plan rejection is recorded in the optional ``_rejections`` list
+    (kwarg) so the caller can surface it if no other tier answers (#1416).
+
     bd-3ka: per-tier failures are logged at DEBUG here (never WARNING).
     The aggregate ALL-tiers-failed WARNING lives in aextract_data so
     a benign 402-then-rescue doesn't produce user-facing noise.
     """
+    rejections = kwargs.pop("_rejections", None)
     try:
         fetch_query = query.model_copy(update={"symbol": symbol})
         raw = await FMPEtfHoldingsFetcher.aextract_data(
@@ -221,6 +227,9 @@ async def _try_fmp(
         # The aggregate WARNING at aextract_data fires only when EVERY
         # tier fails, so ops still sees real breakage.
         logger.debug("FMP etf_holdings %s failed: %s", symbol, exc)
+        rejection = fmp_rejection(exc, "etf_holdings", [symbol])
+        if rejection is not None and rejections is not None:
+            rejections.append(rejection)
         return []
 
 
@@ -419,7 +428,10 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             return []
 
         # Tier 1: FMP
-        fmp_rows = await _try_fmp(query, symbol, credentials, **kwargs)
+        rejections: list[BaseException] = []
+        fmp_rows = await _try_fmp(
+            query, symbol, credentials, _rejections=rejections, **kwargs
+        )
         if fmp_rows:
             for r in fmp_rows:
                 r.setdefault("data_source", "fmp")
@@ -431,12 +443,16 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
         if issuer_rows:
             tag = issuer_rows[0].get("data_source", "issuer_ssga")
             _store_etf_holdings(symbol, issuer_rows, data_source=tag)
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return issuer_rows
 
         # Tier 3: SEC N-PORT (local nport_index, then live SEC fetch)
         nport_rows = await _try_nport(symbol)
         if nport_rows:
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return nport_rows
 
         # #1302: every tier failed; the last good copy wins.
@@ -448,7 +464,20 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             warn_uncovered=False,
         )
         if stored:
+            # #1416: stored rows are results; the rejection is a warning.
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return stored
+
+        # #1416: FMP rejected the key or plan and nothing at all can be
+        # returned; surface the rejection instead of empty holdings.
+        if rejections:
+            logger.warning(
+                "etf_holdings %s: FMP rejected the API key or plan and no "
+                "other tier answered",
+                symbol,
+            )
+            raise rejections[0]
 
         # bd-3ka: single aggregate WARNING when ALL tiers exhausted.
         # This is the ONLY log line ops should see at WARNING level from
