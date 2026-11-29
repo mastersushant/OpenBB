@@ -142,6 +142,58 @@ _SUBMIT_END_OF_DAY_MD = ToolSchema(
 )
 
 
+_SUBMIT_PRESET_REVIEW = ToolSchema(
+    name="submit_preset_review",
+    description=(
+        "Submit the PresetReview for the preset traded today. Call at most "
+        "once, before submit_end_of_day_md."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "preset": {"type": "string"},
+            "verdict": {"type": "string", "enum": ["keep", "switch", "retire"]},
+            "suggested_preset": {"type": "string"},
+            "rationale": {"type": "string"},
+        },
+        "required": ["preset", "verdict", "rationale"],
+    },
+    dispatch=None,
+)
+
+
+_SUBMIT_NEXT_DAY_HINTS = ToolSchema(
+    name="submit_next_day_hints",
+    description=(
+        "Submit up to 5 NextDayHint entries for tomorrow's pre-open turn. "
+        "Call at most once, before submit_end_of_day_md."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "hints": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["watch", "avoid", "level", "risk"],
+                        },
+                        "detail": {"type": "string"},
+                        "symbol": {"type": "string"},
+                    },
+                    "required": ["kind", "detail"],
+                },
+            }
+        },
+        "required": ["hints"],
+    },
+    dispatch=None,
+)
+
+
 # ---------------------------------------------------------------------------
 # Read-only tool builders — pull from obb.fmp_trading.* at first call
 # ---------------------------------------------------------------------------
@@ -283,7 +335,9 @@ def _build_post_close_only_tools() -> list[ToolSchema]:
 PRE_OPEN_TOOLS: list[ToolSchema] = _build_read_only_tools() + [_SUBMIT_DAILY_PLAN]
 
 POST_CLOSE_TOOLS: list[ToolSchema] = (
-    _build_read_only_tools() + _build_post_close_only_tools() + [_SUBMIT_END_OF_DAY_MD]
+    _build_read_only_tools()
+    + _build_post_close_only_tools()
+    + [_SUBMIT_PRESET_REVIEW, _SUBMIT_NEXT_DAY_HINTS, _SUBMIT_END_OF_DAY_MD]
 )
 
 

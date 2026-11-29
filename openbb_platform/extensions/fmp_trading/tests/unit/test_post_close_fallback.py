@@ -251,3 +251,82 @@ def _no_state_store(monkeypatch):
             f"openbb_fmp_trading.core.state_store.{name}",
             lambda *a, **kw: None,
         )
+
+
+class TestPostCloseExtraSubmitTools:
+    """#138: submit_preset_review + submit_next_day_hints routing."""
+
+    def _run(self, extra_calls, journal):
+        from openbb_fmp_trading.agent.backend import ToolCall
+        from openbb_fmp_trading.agent.post_close import PostCloseAgentTurn
+
+        backend = MagicMock()
+        backend.run_turn.return_value = ToolCall(
+            name="submit_end_of_day_md",
+            args={
+                "session_date": "2026-07-13",
+                "session_id": "s20260713",
+                "agent_backend": "claude",
+                "briefing_md": "# brief",
+                "metrics": {"realized_pnl": "0"},
+            },
+            extra_calls=extra_calls,
+        )
+        turn = PostCloseAgentTurn(
+            config=_cfg(),
+            backend=backend,
+            bandwidth=MagicMock(),
+            journal=journal,
+            plan=_plan(),
+        )
+        return turn.run(
+            session_id="s20260713",
+            as_of=datetime(2026, 7, 13, 20, 15, tzinfo=timezone.utc),
+        )
+
+    def test_valid_extras_populate_report_and_journal(self, monkeypatch):
+        from openbb_fmp_trading.agent.backend import ToolCall
+
+        _no_state_store(monkeypatch)
+        journal = MagicMock()
+        calls = [
+            ToolCall(
+                name="submit_preset_review",
+                args={"preset": "trend_follow", "verdict": "keep", "rationale": "ok"},
+            ),
+            ToolCall(
+                name="submit_next_day_hints",
+                args={"hints": [{"kind": "watch", "detail": "gap", "symbol": "SPY"}]},
+            ),
+        ]
+        report = self._run(calls, journal)
+        assert report.preset_review.verdict == "keep"
+        assert report.next_day_hints[0].symbol == "SPY"
+        payload = journal.write.call_args_list[-1].args[0].payload
+        assert payload["preset_review"]["preset"] == "trend_follow"
+        assert payload["next_day_hints"][0]["kind"] == "watch"
+
+    def test_invalid_extras_dropped_report_kept(self, monkeypatch):
+        from openbb_fmp_trading.agent.backend import ToolCall
+
+        _no_state_store(monkeypatch)
+        calls = [
+            ToolCall(
+                name="submit_preset_review",
+                args={"preset": "x", "verdict": "bogus", "rationale": "r"},
+            ),
+            ToolCall(
+                name="submit_next_day_hints",
+                args={"hints": [{"kind": "nope", "detail": "d"}]},
+            ),
+        ]
+        report = self._run(calls, MagicMock())
+        assert report.is_deterministic_fallback is False
+        assert report.preset_review is None
+        assert report.next_day_hints == []
+
+    def test_tools_registered(self):
+        from openbb_fmp_trading.agent.tool_registry import POST_CLOSE_TOOLS
+
+        names = {t.name for t in POST_CLOSE_TOOLS}
+        assert {"submit_preset_review", "submit_next_day_hints"} <= names

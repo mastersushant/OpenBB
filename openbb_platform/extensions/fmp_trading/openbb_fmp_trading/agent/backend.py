@@ -21,7 +21,7 @@ the fallback decisions.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from openbb_fmp_trading.agent.errors import AgentUnavailable
@@ -54,6 +54,8 @@ class ToolCall:
     input_tokens: int | None = None
     output_tokens: int | None = None
     tool_call_count: int = 1
+    # Extra ``submit_*`` calls emitted alongside the final one (#138).
+    extra_calls: list[ToolCall] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

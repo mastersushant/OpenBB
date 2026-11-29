@@ -26,7 +26,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from openbb_fmp_trading.agent.backend import (
     POST_CLOSE_CAPS,
@@ -43,6 +43,8 @@ from openbb_fmp_trading.models.journal_events import (
 from openbb_fmp_trading.models.plan import DailyPlan
 from openbb_fmp_trading.models.report import (
     EndOfDayReport,
+    NextDayHint,
+    PresetReview,
     SessionMetrics,
     TomorrowRecommendation,
 )
@@ -187,6 +189,7 @@ class PostCloseAgentTurn:
                 # Force our computed metrics rather than trusting the LLM
                 # to re-derive them — the journal is the source of truth.
                 raw["metrics"] = metrics.model_dump()
+                self._apply_extra_submissions(raw, tool_call)
                 report = EndOfDayReport.model_validate(raw)
             except ValidationError as exc:
                 source_error = exc
@@ -208,6 +211,29 @@ class PostCloseAgentTurn:
         # --- Commit + journal ---
         self._journal_commit(report, tool_call)
         return report
+
+    def _apply_extra_submissions(self, raw: dict, tool_call: ToolCall) -> None:
+        """Fold submit_preset_review / submit_next_day_hints into ``raw``.
+
+        Invalid extras are dropped with a warning (as pre_open: bad LLM
+        output never crashes the turn) so they cannot poison the report.
+        """
+        for call in getattr(tool_call, "extra_calls", None) or []:
+            try:
+                if call.name == "submit_preset_review":
+                    review = PresetReview.model_validate(call.args)
+                    raw["preset_review"] = review.model_dump()
+                elif call.name == "submit_next_day_hints":
+                    hints = TypeAdapter(list[NextDayHint]).validate_python(
+                        call.args.get("hints", [])
+                    )
+                    raw["next_day_hints"] = [h.model_dump() for h in hints[:5]]
+            except ValidationError as exc:
+                logger.warning(
+                    "PostCloseAgentTurn: %s failed validation (%s); dropped",
+                    call.name,
+                    exc,
+                )
 
     # ------------------------------------------------------------------
     # Deterministic narrator (#84 fallback)
@@ -359,6 +385,12 @@ class PostCloseAgentTurn:
                     # is a dead knob.
                     "briefing_md_content": report.briefing_md,
                     "recommendation_count": len(report.tomorrow_recommendations),
+                    "preset_review": (
+                        report.preset_review.model_dump()
+                        if report.preset_review
+                        else None
+                    ),
+                    "next_day_hints": [h.model_dump() for h in report.next_day_hints],
                     "model_id": (
                         getattr(tool_call, "model_id", None) if tool_call else None
                     ),
@@ -376,7 +408,8 @@ class PostCloseAgentTurn:
             f"Realized P&L: {metrics.realized_pnl}\n"
             f"Fills: {metrics.fill_count}, Orders: {metrics.order_count}\n"
             f"Veto counts: {metrics.veto_counts_by_gate}\n\n"
-            "Produce the EndOfDayReport via submit_end_of_day_md."
+            "Optionally call submit_preset_review and submit_next_day_hints, "
+            "then produce the EndOfDayReport via submit_end_of_day_md."
         )
 
     def _tools(self) -> list:
