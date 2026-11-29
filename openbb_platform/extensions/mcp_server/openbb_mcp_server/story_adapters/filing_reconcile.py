@@ -4,7 +4,8 @@ Four read-only tools under ``/api/v1/story/analytics/filing``:
 
 - ``story_filing_evidence`` reads public SEC company facts (XBRL) through the
   seam :func:`_company_facts` and keeps the annual facts the eight W2 checks
-  need, with filing provenance (accession, form, filed date).
+  need, with filing provenance (accession, form, filed date). Facts filed
+  after ``as_of`` are ignored.
 - ``story_vendor_reconciliation`` compares fmp_cached values (seam
   :func:`_vendor_snapshot`) with those facts on a matched basis. Its request
   takes filing evidence only, so it cannot see pipeline conclusions.
@@ -14,71 +15,56 @@ Four read-only tools under ``/api/v1/story/analytics/filing``:
 - ``story_reconcile_memo`` builds the scorecard and the "Differences vs.
   pipeline" section, abstaining when a source is missing.
 
-Unknowns are explicit: statuses and limitation codes are closed vocabularies,
-vendor values are echoed unchanged and no alternative XBRL tag, class sum or
-fill is ever applied. No prices, stops, targets or order tickets are produced.
+Unknowns are explicit: statuses and limitation codes are closed vocabularies
+(:mod:`.filing_models`), vendor values are echoed unchanged and no alternative
+XBRL tag, class sum or fill is ever applied. No prices, stops, targets or order
+tickets are produced.
 """
 
 from __future__ import annotations
 
+import calendar
+import json
 import logging
-from collections.abc import Iterable, Mapping
-from typing import Any, Literal
+from collections.abc import AsyncIterator, Iterable, Mapping
+from datetime import date, timedelta
+from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from openbb_core.app.service.auth_service import AuthService
-from pydantic import BaseModel, ConfigDict, Field
+
+from .filing_models import (
+    ANNUAL_SPAN_DAYS,
+    ANNUAL_TAGS,
+    CHECK_PHASES,
+    CHECKS,
+    COVER_TAG,
+    DURATION_TAGS,
+    MATCH_TOLERANCE,
+    PHASES,
+    REPEAT_RUN,
+    CheckResult,
+    DifferenceRow,
+    FilingEvidence,
+    FilingEvidenceRequest,
+    FilingFact,
+    Limitation,
+    LimitationItem,
+    Memo,
+    MemoRequest,
+    PhaseEvidence,
+    PhaseEvidenceRequest,
+    PhaseEvidenceResponse,
+    ReconciliationReport,
+    ReconciliationRequest,
+    ScoreRow,
+    Status,
+    VendorPeriod,
+    VendorSnapshot,
+)
 
 logger = logging.getLogger(__name__)
 
-MATCH_TOLERANCE = 0.01
-REPEAT_RUN = 3
-
-Status = Literal["match", "discrepancy", "diagnostic", "unknown", "not_applicable"]
-Limitation = Literal[
-    "source_unavailable",
-    "truncated_filing",
-    "unsupported_tag",
-    "period_not_matched",
-    "share_class_ambiguous",
-    "unit_mismatch",
-    "restated",
-    "repeated_shares",
-    "vendor_value_missing",
-    "estimate_period_missing",
-]
-CHECKS = (
-    "cover_shares",
-    "float_vs_shares",
-    "preferred_equity",
-    "cogs_basis",
-    "cash",
-    "fair_value_gains",
-    "diluted_shares",
-    "estimate_coverage",
-)
-PHASES = tuple(f"p{i}" for i in range(1, 8))
-COVER_TAG = ("dei", "EntityCommonStockSharesOutstanding", "shares")
-ANNUAL_TAGS: dict[str, tuple[str, str]] = {
-    "StockholdersEquity": ("us-gaap", "USD"),
-    "TemporaryEquityCarryingAmountAttributableToParent": ("us-gaap", "USD"),
-    "CostOfRevenue": ("us-gaap", "USD"),
-    "CashAndCashEquivalentsAtCarryingValue": ("us-gaap", "USD"),
-    "FairValueAdjustmentOfWarrants": ("us-gaap", "USD"),
-    "OperatingIncomeLoss": ("us-gaap", "USD"),
-    "WeightedAverageNumberOfDilutedSharesOutstanding": ("us-gaap", "shares"),
-}
-# Vendor fields each check reads, and the pipeline phases that consume them.
-CHECK_PHASES: dict[str, tuple[str, ...]] = {
-    "cover_shares": ("p1", "p4"),
-    "float_vs_shares": ("p1", "p4"),
-    "preferred_equity": ("p4",),
-    "cogs_basis": ("p2",),
-    "cash": ("p2", "p4"),
-    "fair_value_gains": ("p2",),
-    "diluted_shares": ("p4",),
-    "estimate_coverage": ("p1", "p7"),
-}
 _VERDICT_FIELD = {
     "p3": "bullish_count",
     "p4": "valuation_verdict",
@@ -92,175 +78,61 @@ _SCORE = {
     "unknown": "UNKNOWN",
     "not_applicable": "N/A",
 }
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class FilingFact(_Strict):
-    """One reported XBRL value with its filing provenance."""
-
-    concept: str
-    unit: str
-    start: str | None = None
-    end: str
-    value: float
-    fy: int | None = None
-    form: str
-    filed: str
-    accn: str
-    prior_values: list[float] = Field(default_factory=list)
-
-
-class LimitationItem(_Strict):
-    """A closed-vocabulary limitation and what it applies to."""
-
-    code: Limitation
-    subject: str
-
-
-class FilingEvidence(_Strict):
-    """Annual filing facts for the eight checks (no vendor data)."""
-
-    symbol: str
-    cik: str | None = None
-    available: bool
-    cover: list[FilingFact] = Field(default_factory=list)
-    annual: dict[str, list[FilingFact]] = Field(default_factory=dict)
-    latest_fy: int | None = None
-    limitations: list[LimitationItem] = Field(default_factory=list)
-
-
-class FilingEvidenceRequest(_Strict):
-    """Symbol and evaluation date."""
-
-    symbol: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9.\-]+$")
-    as_of: str
-
-
-class VendorPeriod(_Strict):
-    """One fmp_cached annual period (values as the vendor reports them)."""
-
-    period_ending: str
-    total_common_equity: float | None = None
-    cash_and_cash_equivalents: float | None = None
-    cost_of_revenue: float | None = None
-    operating_income: float | None = None
-    weighted_average_diluted_shares_outstanding: float | None = None
-
-
-class VendorSnapshot(_Strict):
-    """fmp_cached values the checks compare (never modified)."""
-
-    shares_outstanding: float | None = None
-    shares_date: str | None = None
-    float_shares: float | None = None
-    annual: list[VendorPeriod] = Field(default_factory=list)
-    estimate_fiscal_years: list[int] = Field(default_factory=list)
-
-
-class CheckResult(_Strict):
-    """Outcome of one matched-basis diagnostic."""
-
-    check: str
-    status: Status
-    periods: list[str] = Field(default_factory=list)
-    filing_values: list[float | None] = Field(default_factory=list)
-    vendor_values: list[float | None] = Field(default_factory=list)
-    filing_refs: list[str] = Field(default_factory=list)
-    limitations: list[LimitationItem] = Field(default_factory=list)
-
-
-class ReconciliationRequest(_Strict):
-    """Filing evidence only: pipeline output is rejected (extra=forbid)."""
-
-    symbol: str
-    as_of: str
-    filing: FilingEvidence
-
-
-class ReconciliationReport(_Strict):
-    """VendorReconciliationReport: eight checks, no cache side effects."""
-
-    symbol: str
-    as_of: str
-    filing_available: bool
-    pipeline_inputs_seen: Literal[False] = False
-    checks: list[CheckResult]
-    vendor: VendorSnapshot
-
-
-class PhaseEvidenceRequest(_Strict):
-    """The ``story_single_name_analysis`` response."""
-
-    analysis: dict[str, Any]
-
-
-class PhaseEvidence(_Strict):
-    """One phase's gate, verdict and source timestamp."""
-
-    phase: str
-    ran: bool
-    gate_passed: bool | None = None
-    gate_notes: str | None = None
-    verdict: str | int | None = None
-    source_as_of: str | None = None
-    source_as_of_status: Literal["known", "as_of_unknown", "not_run"]
-
-
-class PhaseEvidenceResponse(_Strict):
-    """Per-phase evidence plus the bridge's provenance."""
-
-    phases: list[PhaseEvidence]
-    stopped_at: str | None = None
-    provenance: dict[str, Any] = Field(default_factory=dict)
-
-
-class MemoRequest(_Strict):
-    """Reconciliation and phase evidence."""
-
-    reconciliation: ReconciliationReport
-    phases: PhaseEvidenceResponse
-
-
-class ScoreRow(_Strict):
-    """One plain-language scorecard row."""
-
-    item: str
-    kind: Literal["vendor_check", "phase_gate"]
-    score: Literal["PASS", "CAUTION", "FAIL", "UNKNOWN", "N/A"]
-    codes: list[str] = Field(default_factory=list)
-
-
-class DifferenceRow(_Strict):
-    """A check outcome next to a pipeline phase that used the vendor value."""
-
-    check: str
-    status: Status
-    phase: str
-    phase_status: Literal["ran", "abstained"]
-    gate_passed: bool | None = None
-    verdict: str | int | None = None
-
-
-class Memo(_Strict):
-    """Scorecard and "Differences vs. pipeline" (no trade levels)."""
-
-    symbol: str
-    scorecard: list[ScoreRow]
-    differences: list[DifferenceRow]
-    abstained: bool
-    abstain_reason: Limitation | None = None
+# 52/53-week fiscal years end up to a week after the nominal month/day.
+_FY_SLACK = timedelta(days=7)
+# SEC companyfacts read bounds (fail closed as ``source_unavailable``).
+SEC_MAX_BYTES = 50 * 1024 * 1024
+SEC_TIMEOUT_SECONDS = 60
+# fmp_cached model field -> VendorPeriod field. The contract test asserts each
+# provider field exists on the real provider data models.
+BALANCE_FIELDS = {
+    "total_common_equity": "total_common_equity",
+    "cash_and_cash_equivalents": "cash_and_cash_equivalents",
+}
+INCOME_FIELDS = {
+    "cost_of_revenue": "cost_of_revenue",
+    "total_operating_income": "operating_income",
+    "weighted_average_diluted_shares_outstanding": (
+        "weighted_average_diluted_shares_outstanding"
+    ),
+}
+STATS_FIELDS = ("date", "outstanding_shares", "float_shares")
+ESTIMATE_FIELDS = ("date",)
 
 
 # --------------------------------------------------------------------- filing
 
 
-def _annual_rows(rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return [
-        r for r in rows if r.get("form") in ("10-K", "10-K/A") and r.get("fp") == "FY"
-    ]
+def _filed_by(row: Mapping[str, Any], as_of: str | None) -> bool:
+    return as_of is None or str(row.get("filed", ""))[:10] <= as_of
+
+
+def _span_days(row: Mapping[str, Any]) -> int | None:
+    try:
+        start = date.fromisoformat(str(row.get("start"))[:10])
+        end = date.fromisoformat(str(row.get("end"))[:10])
+    except (TypeError, ValueError):
+        return None
+    return (end - start).days
+
+
+def _annual_rows(
+    concept: str, rows: Iterable[Mapping[str, Any]], as_of: str | None
+) -> list[Mapping[str, Any]]:
+    """10-K rows with ``fp == FY``; duration concepts must span one year."""
+    low, high = ANNUAL_SPAN_DAYS
+    kept = []
+    for row in rows:
+        if row.get("form") not in ("10-K", "10-K/A") or row.get("fp") != "FY":
+            continue
+        if not _filed_by(row, as_of):
+            continue
+        if concept in DURATION_TAGS:
+            span = _span_days(row) if row.get("start") else None
+            if span is None or not low <= span <= high:
+                continue  # e.g. a Q4 (three-month) row inside the 10-K
+        kept.append(row)
+    return kept
 
 
 def _dedupe(
@@ -294,7 +166,49 @@ def _dedupe(
     return facts
 
 
-def filing_evidence(symbol: str, payload: Mapping[str, Any] | None) -> FilingEvidence:
+def _split_ambiguous(facts: list[FilingFact]) -> tuple[list[FilingFact], list[str]]:
+    """One fact per period end; distinct values at one end are never chosen."""
+    by_end: dict[str, list[FilingFact]] = {}
+    for fact in facts:
+        by_end.setdefault(fact.end, []).append(fact)
+    kept: list[FilingFact] = []
+    ambiguous: list[str] = []
+    for end, group in by_end.items():
+        if len({f.value for f in group}) > 1:
+            ambiguous.append(end)
+        else:
+            kept.append(max(group, key=lambda f: (f.filed, f.accn)))
+    return kept, ambiguous
+
+
+def _cover_facts(
+    rows: list[Mapping[str, Any]], tag: str, unit: str
+) -> list[FilingFact]:
+    """Latest cover date; one fact per distinct value (latest-filed accession)."""
+    latest_end = max((r["end"] for r in rows), default=None)
+    distinct: dict[float, Mapping[str, Any]] = {}
+    ordered = sorted(rows, key=lambda r: (r.get("filed", ""), r.get("accn", "")))
+    for row in ordered:
+        if row["end"] == latest_end:
+            distinct[float(row["val"])] = row  # a repeated 10-K/A is not a class
+    return [
+        FilingFact(
+            concept=tag,
+            unit=unit,
+            end=r["end"],
+            value=float(r["val"]),
+            fy=r.get("fy"),
+            form=r.get("form", ""),
+            filed=r.get("filed", ""),
+            accn=r.get("accn", ""),
+        )
+        for r in distinct.values()
+    ]
+
+
+def filing_evidence(
+    symbol: str, payload: Mapping[str, Any] | None, as_of: str | None = None
+) -> FilingEvidence:
     """Normalize a company-facts payload; never substitutes another tag."""
     if not payload:
         return FilingEvidence(
@@ -319,22 +233,10 @@ def filing_evidence(symbol: str, payload: Mapping[str, Any] | None) -> FilingEvi
     cover_units = (facts[taxonomy].get(tag) or {}).get("units") or {}
     cover: list[FilingFact] = []
     if unit in cover_units:
-        rows = cover_units[unit]
-        latest_end = max((r["end"] for r in rows), default=None)
-        latest = [r for r in rows if r["end"] == latest_end]
-        cover = [
-            FilingFact(
-                concept=tag,
-                unit=unit,
-                end=r["end"],
-                value=float(r["val"]),
-                fy=r.get("fy"),
-                form=r.get("form", ""),
-                filed=r.get("filed", ""),
-                accn=r.get("accn", ""),
-            )
-            for r in latest
-        ]
+        rows = [r for r in cover_units[unit] if _filed_by(r, as_of)]
+        cover = _cover_facts(rows, tag, unit)
+        if not cover:
+            limitations.append(LimitationItem(code="period_not_matched", subject=tag))
     elif cover_units:
         limitations.append(LimitationItem(code="unit_mismatch", subject=tag))
     else:
@@ -347,8 +249,14 @@ def filing_evidence(symbol: str, payload: Mapping[str, Any] | None) -> FilingEvi
             code: Limitation = "unit_mismatch" if units else "unsupported_tag"
             limitations.append(LimitationItem(code=code, subject=concept))
             continue
-        found = _dedupe(concept, want_unit, _annual_rows(units[want_unit]))
+        found, ambiguous = _split_ambiguous(
+            _dedupe(concept, want_unit, _annual_rows(concept, units[want_unit], as_of))
+        )
         annual[concept] = found
+        limitations.extend(
+            LimitationItem(code="period_ambiguous", subject=f"{concept}@{end}")
+            for end in ambiguous
+        )
         for fact in found:
             if fact.prior_values:
                 limitations.append(
@@ -365,6 +273,48 @@ def filing_evidence(symbol: str, payload: Mapping[str, Any] | None) -> FilingEvi
         latest_fy=latest_fy,
         limitations=limitations,
     )
+
+
+def _fy_end(year: int, anchor: date) -> date:
+    day = min(anchor.day, calendar.monthrange(year, anchor.month)[1])
+    return date(year, anchor.month, day)
+
+
+def estimate_fiscal_years(
+    dates: Iterable[str], filing: FilingEvidence
+) -> list[int] | None:
+    """Fiscal-year labels of vendor estimate dates, in the filing's convention.
+
+    Rule (plan section 2, row 8): the fiscal-year end is the latest annual
+    period end reported with the latest ``fy`` (the latest 10-K's own year). An
+    estimate date belongs to the first fiscal-year end on or after it (7 days
+    slack for 52/53-week years). Its label is that end's calendar year plus the
+    filing's offset (``latest_fy`` minus the anchor end's year), so a fiscal
+    year ending in January carries the prior calendar year's label when the
+    filer labels it so (FY2024 ending 2025-02-01). ``None`` without an anchor.
+    """
+    if filing.latest_fy is None:
+        return None
+    ends = [
+        f.end
+        for facts in filing.annual.values()
+        for f in facts
+        if f.fy == filing.latest_fy
+    ]
+    if not ends:
+        return None
+    anchor = date.fromisoformat(max(ends)[:10])
+    offset = filing.latest_fy - anchor.year
+    years: set[int] = set()
+    for raw in dates:
+        try:
+            when = date.fromisoformat(str(raw)[:10])
+        except ValueError:
+            continue
+        candidates = (_fy_end(y, anchor) for y in range(when.year - 1, when.year + 2))
+        end = min(e for e in candidates if when <= e + _FY_SLACK)
+        years.add(end.year + offset)
+    return sorted(years)
 
 
 # ------------------------------------------------------------- reconciliation
@@ -410,6 +360,9 @@ def _per_period(
     if early:
         return early
     facts = _by_end(filing, concept)
+    ambiguous = {
+        lim.subject for lim in filing.limitations if lim.code == "period_ambiguous"
+    }
     result = CheckResult(check=check, status="match")
     lims: list[LimitationItem] = []
     matched = 0
@@ -418,9 +371,12 @@ def _per_period(
         fact = facts.get(period.period_ending)
         value = getattr(period, field)
         if fact is None:
-            lims.append(
-                LimitationItem(code="period_not_matched", subject=period.period_ending)
+            code: Limitation = (
+                "period_ambiguous"
+                if f"{concept}@{period.period_ending}" in ambiguous
+                else "period_not_matched"
             )
+            lims.append(LimitationItem(code=code, subject=period.period_ending))
             continue
         if value is None:
             lims.append(
@@ -555,7 +511,8 @@ def _diluted_shares(filing: FilingEvidence, vendor: VendorSnapshot) -> CheckResu
 
 def _estimate_coverage(filing: FilingEvidence, vendor: VendorSnapshot) -> CheckResult:
     check = "estimate_coverage"
-    if not filing.available or filing.latest_fy is None:
+    years = estimate_fiscal_years(vendor.estimate_dates, filing)
+    if not filing.available or filing.latest_fy is None or years is None:
         code: Limitation = (
             "source_unavailable" if not filing.available else "unsupported_tag"
         )
@@ -565,7 +522,7 @@ def _estimate_coverage(filing: FilingEvidence, vendor: VendorSnapshot) -> CheckR
             limitations=[LimitationItem(code=code, subject=check)],
         )
     target = filing.latest_fy + 1
-    if target in vendor.estimate_fiscal_years:
+    if target in years:
         return CheckResult(check=check, status="match", periods=[f"FY{target}"])
     lim = LimitationItem(code="estimate_period_missing", subject=f"FY{target}")
     return CheckResult(
@@ -718,12 +675,26 @@ def memo(reconciliation: ReconciliationReport, phases: PhaseEvidenceResponse) ->
 # ------------------------------------------------------------------- seams
 
 
+async def read_capped(chunks: AsyncIterator[bytes], cap: int) -> bytes:
+    """Concatenate a byte stream; raise once it exceeds ``cap`` bytes."""
+    body = bytearray()
+    async for chunk in chunks:
+        body.extend(chunk)
+        if len(body) > cap:
+            raise ValueError("response_too_large")
+    return bytes(body)
+
+
 def _company_facts(symbol: str) -> dict[str, Any] | None:  # pragma: no cover - live
-    """Public SEC company facts for ``symbol`` (live seam; None when absent)."""
+    """Public SEC company facts for ``symbol`` (live seam; None when absent).
+
+    Fixed host, CIK from the SEC ticker map, 60 s total timeout and a 50 MB cap
+    on the decompressed body; any failure reads as ``source_unavailable``.
+    """
     # pylint: disable=import-outside-toplevel
     import asyncio
 
-    from openbb_core.provider.utils.helpers import amake_request
+    import aiohttp
     from openbb_sec.utils.definitions import HEADERS
     from openbb_sec.utils.helpers import symbol_map
 
@@ -732,8 +703,18 @@ def _company_facts(symbol: str) -> dict[str, Any] | None:  # pragma: no cover - 
         if not cik:
             return None
         url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{str(cik).zfill(10)}.json"
-        resp = await amake_request(url, headers=HEADERS, timeout=300)
-        return resp if isinstance(resp, dict) else None
+        timeout = aiohttp.ClientTimeout(total=SEC_TIMEOUT_SECONDS)
+        async with (
+            aiohttp.ClientSession(timeout=timeout, headers=HEADERS) as session,
+            session.get(url, allow_redirects=False) as resp,
+        ):
+            if resp.status != 200:
+                return None
+            if (resp.content_length or 0) > SEC_MAX_BYTES:
+                raise ValueError("response_too_large")
+            body = await read_capped(resp.content.iter_chunked(1 << 16), SEC_MAX_BYTES)
+        data = json.loads(body)
+        return data if isinstance(data, dict) else None
 
     return asyncio.run(_fetch())
 
@@ -768,32 +749,46 @@ def _vendor_snapshot(
         )
     )
     by_end: dict[str, dict[str, Any]] = {}
-    for row in balance + income:
-        end = str(row.get("period_ending"))[:10]
-        if end <= as_of:
-            by_end.setdefault(end, {}).update(
-                {k: v for k, v in row.items() if v is not None}
-            )
-    annual = [
-        VendorPeriod(
-            period_ending=end,
-            **{
-                k: vals.get(k)
-                for k in VendorPeriod.model_fields  # pylint: disable=not-an-iterable
-                if k != "period_ending"
-            },
-        )
-        for end, vals in sorted(by_end.items())
-    ]
+    for source, fields in ((balance, BALANCE_FIELDS), (income, INCOME_FIELDS)):
+        for row in source:
+            end = str(row.get("period_ending"))[:10]
+            if end <= as_of:
+                slot = by_end.setdefault(end, {})
+                slot.update(
+                    {
+                        dst: row[src]
+                        for src, dst in fields.items()
+                        if row.get(src) is not None
+                    }
+                )
     stat = stats[0] if stats else {}
     return VendorSnapshot(
         shares_outstanding=stat.get("outstanding_shares"),
         shares_date=str(stat.get("date"))[:10] if stat.get("date") else None,
         float_shares=stat.get("float_shares"),
-        annual=annual,
-        estimate_fiscal_years=sorted(
-            {int(e["fiscal_year"]) for e in estimates if e.get("fiscal_year")}
+        annual=[
+            VendorPeriod(period_ending=end, **vals)
+            for end, vals in sorted(by_end.items())
+        ],
+        estimate_dates=sorted(
+            {str(e["date"])[:10] for e in estimates if e.get("date")}
         ),
+    )
+
+
+def _vendor_unavailable(
+    symbol: str, as_of: str, filing: FilingEvidence
+) -> ReconciliationReport:
+    """Every check unknown: the vendor snapshot could not be read."""
+    lim = LimitationItem(code="vendor_value_missing", subject="vendor_snapshot")
+    return ReconciliationReport(
+        symbol=symbol,
+        as_of=as_of,
+        filing_available=filing.available,
+        checks=[
+            CheckResult(check=c, status="unknown", limitations=[lim]) for c in CHECKS
+        ],
+        vendor=VendorSnapshot(),
     )
 
 
@@ -821,7 +816,7 @@ def build_router() -> APIRouter:
                 "SEC company facts unavailable for %s: %s", symbol, type(exc).__name__
             )
             payload = None
-        evidence = filing_evidence(symbol, payload)
+        evidence = filing_evidence(symbol, payload, request.as_of)
         if not evidence.available:
             logger.warning(
                 "filing evidence for %s is unavailable: %s",
@@ -841,12 +836,16 @@ def build_router() -> APIRouter:
     ) -> ReconciliationReport:
         """Matched-basis vendor-versus-filing report (runs before synthesis)."""
         symbol = request.symbol.upper()
-        return reconcile(
-            symbol,
-            request.as_of,
-            request.filing,
-            _vendor_snapshot(symbol, request.as_of),
-        )
+        if request.filing.symbol.upper() != symbol:
+            raise HTTPException(status_code=422, detail="symbol_mismatch")
+        try:
+            vendor = _vendor_snapshot(symbol, request.as_of)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "vendor snapshot unavailable for %s: %s", symbol, type(exc).__name__
+            )
+            return _vendor_unavailable(symbol, request.as_of, request.filing)
+        return reconcile(symbol, request.as_of, request.filing, vendor)
 
     @router.post(
         "/phases",

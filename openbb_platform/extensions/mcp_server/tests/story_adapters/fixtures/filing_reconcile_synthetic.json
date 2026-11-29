@@ -1,5 +1,5 @@
 {
- "_note": "Synthetic, shaped like data.sec.gov/api/xbrl/companyfacts; derivations in specs/gh-1350-hfp-filing-reconcile/plan.md section 7",
+ "_note": "Synthetic, shaped like data.sec.gov/api/xbrl/companyfacts; derivations in specs/gh-1350-hfp-filing-reconcile/plan.md section 7; the 2025-10-01..2025-12-31 rows are Q4 facts inside the 10-K (not annual)",
  "companyfacts": {
   "cik": 1,
   "entityName": "Synthetic Filer Inc",
@@ -92,6 +92,16 @@
         "fp": "FY",
         "form": "10-K",
         "filed": "2026-02-15"
+       },
+       {
+        "start": "2025-10-01",
+        "end": "2025-12-31",
+        "val": 105000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
        }
       ]
      }
@@ -167,6 +177,16 @@
         "fp": "FY",
         "form": "10-K",
         "filed": "2026-02-15"
+       },
+       {
+        "start": "2025-10-01",
+        "end": "2025-12-31",
+        "val": 30000000,
+        "accn": "0000000001-26-000010",
+        "fy": 2025,
+        "fp": "FY",
+        "form": "10-K",
+        "filed": "2026-02-15"
        }
       ]
      }
@@ -236,9 +256,9 @@
     "weighted_average_diluted_shares_outstanding": 99000000
    }
   ],
-  "estimate_fiscal_years": [
-   2024,
-   2025
+  "estimate_dates": [
+   "2024-12-31",
+   "2025-12-31"
   ]
  }
 }
