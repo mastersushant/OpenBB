@@ -68,7 +68,7 @@ def _build_ssga_fixture_workbook(path: Path) -> None:
             "594918104",
             "2588173",
             8.180864,
-            "-",
+            "Information Technology",
             27815318.0,
             "USD",
         ]
@@ -164,6 +164,18 @@ def test_parse_ssga_xlsx_extracts_name(ssga_fixture_path):
     rows = _parse_ssga_xlsx(ssga_fixture_path.read_bytes(), ticker="XLK")
     aapl = next(r for r in rows if r["symbol"] == "AAPL")
     assert aapl["name"] == "APPLE INC"
+
+
+def test_parse_ssga_xlsx_keeps_sector_and_nulls_dash(ssga_fixture_path):
+    """Sector column maps to ``sector``; SSGA's "-" placeholder becomes None (#183)."""
+    from openbb_fmp_cached.models.etf_holdings_issuer import _parse_ssga_xlsx
+
+    rows = {
+        r["symbol"]: r
+        for r in _parse_ssga_xlsx(ssga_fixture_path.read_bytes(), ticker="XLK")
+    }
+    assert rows["MSFT"]["sector"] == "Information Technology"
+    assert rows["NVDA"]["sector"] is None
 
 
 def test_parse_ssga_xlsx_sets_data_source_tag(ssga_fixture_path):

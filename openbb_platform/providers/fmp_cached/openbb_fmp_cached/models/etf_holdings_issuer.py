@@ -50,7 +50,7 @@ class IssuerSpec(NamedTuple):
 def _parse_ssga_xlsx(content: bytes, *, ticker: str) -> list[dict]:
     """Parse an SSGA holdings .xlsx (spike-confirmed layout) into dict rows.
 
-    Returns rows with keys: ``symbol, name, weight (fraction), shares,
+    Returns rows with keys: ``symbol, name, weight (fraction), shares, sector,
     value (None for SSGA), cusip, isin (None for SSGA), data_source``.
     Skips USD CASH and dash-only rows. Never raises -- returns ``[]`` on any
     error (workbook open failure, missing header, missing columns).
@@ -90,6 +90,7 @@ def _parse_ssga_xlsx(content: bytes, *, ticker: str) -> list[dict]:
     idx_shares = _idx("Shares Held")
     idx_value = _idx("Market Value")  # not in current SSGA file; will be None
     idx_isin = _idx("ISIN")
+    idx_sector = _idx("Sector")
 
     if idx_ticker is None or idx_name is None:
         logger.warning("SSGA %s: missing required Ticker/Name column", ticker)
@@ -142,6 +143,13 @@ def _parse_ssga_xlsx(content: bytes, *, ticker: str) -> list[dict]:
         ):
             cusip = str(cusip_raw).strip().zfill(9)[:9]
 
+        sector_raw = _g(row, idx_sector)
+        sector = (
+            str(sector_raw).strip()
+            if sector_raw is not None and str(sector_raw).strip() not in ("-", "")
+            else None
+        )
+
         holdings.append(
             {
                 "symbol": str(sym).strip().upper(),
@@ -149,6 +157,7 @@ def _parse_ssga_xlsx(content: bytes, *, ticker: str) -> list[dict]:
                 "weight": weight,
                 "shares": _to_float(_g(row, idx_shares)),
                 "value": _to_float(_g(row, idx_value)),
+                "sector": sector,
                 "cusip": cusip,
                 "isin": str(_g(row, idx_isin)).strip() if _g(row, idx_isin) else None,
                 "data_source": "issuer_ssga",
