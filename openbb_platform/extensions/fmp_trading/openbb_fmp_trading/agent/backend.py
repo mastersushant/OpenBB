@@ -30,6 +30,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from openbb_fmp_trading.agent.errors import AgentUnavailable
 
@@ -128,9 +129,13 @@ class AgentBackend(Protocol):
 
 
 MODEL_ENV_VAR = "OPENBB_FMP_TRADING_AGENT_MODEL"
-# Current general default per the Anthropic API guidance. Override with the
-# ``model`` field or the ``OPENBB_FMP_TRADING_AGENT_MODEL`` environment variable.
-DEFAULT_MODEL = "claude-opus-5-5"
+# Sonnet-tier default (proxy-compatible alias) for well-specified work; Opus is
+# an override via the ``model`` field or ``OPENBB_FMP_TRADING_AGENT_MODEL``.
+# Model IDs are opaque strings passed through to the endpoint.
+DEFAULT_MODEL = "claude-sonnet-5.5"
+# Optional Messages-API endpoint (e.g. a local LiteLLM proxy). When unset the
+# SDK's own ``ANTHROPIC_BASE_URL`` handling applies.
+BASE_URL_ENV_VAR = "OPENBB_FMP_TRADING_AGENT_BASE_URL"
 # Per-request ``max_tokens`` sent to the API. Deliberately generous so a full
 # plan/report is never truncated (stop_reason=max_tokens -> silent fallback);
 # the #140 output caps are enforced on the SUMMED usage by enforce_token_caps.
@@ -156,12 +161,22 @@ def _wrap_untrusted(tool_name: str, out: Any) -> str:
     )
 
 
+def _validate_base_url(url: str) -> str:
+    """Require an http(s) URL with a host; return the host only (for logging)."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise AgentUnavailable("agent base URL must be an http(s) URL")
+    return parsed.hostname
+
+
 @dataclass
 class ClaudeAgentBackend:
     """Real backend using the Anthropic Messages API tool-use loop (D1).
 
     Requires ``pip install openbb-fmp-trading[agent]`` and
-    ``ANTHROPIC_API_KEY``. A missing key, missing SDK, SDK/network error,
+    ``ANTHROPIC_API_KEY`` (or ``ANTHROPIC_AUTH_TOKEN``). Requests go to
+    ``base_url`` / ``OPENBB_FMP_TRADING_AGENT_BASE_URL`` when set (e.g. a
+    local LiteLLM proxy), else the SDK default. A missing key, missing SDK, SDK/network error,
     timeout, refusal, truncation or a model that never calls
     ``required_final_tool`` all surface as :class:`AgentUnavailable`, so
     the turn wrapper takes its deterministic fallback.
@@ -181,10 +196,15 @@ class ClaudeAgentBackend:
     timeout: float = 60.0
     client: Any = None  # injected in tests; built lazily from the SDK otherwise
     request_max_tokens: int | None = None
+    base_url: str | None = None
 
     def __post_init__(self) -> None:
         """Resolve the model and build the SDK client unless one is injected."""
         self.model = self.model or os.environ.get(MODEL_ENV_VAR) or DEFAULT_MODEL
+        self.base_url = self.base_url or os.environ.get(BASE_URL_ENV_VAR) or None
+        if self.base_url is not None:
+            host = _validate_base_url(self.base_url)
+            logger.info("agent LLM endpoint host: %s", host)
         if self.request_max_tokens is None:
             try:
                 self.request_max_tokens = int(os.environ[REQUEST_MAX_TOKENS_ENV])
@@ -205,7 +225,10 @@ class ClaudeAgentBackend:
             ) from exc
         # Credentials come from the environment - never logged, journaled
         # or placed in prompts (6.3 API-key handling invariant).
-        self.client = Anthropic(timeout=self.timeout)
+        kwargs: dict[str, Any] = {"timeout": self.timeout}
+        if self.base_url:
+            kwargs["base_url"] = self.base_url
+        self.client = Anthropic(**kwargs)
 
     def run_turn(  # pylint: disable=too-many-positional-arguments,unused-argument
         self,
@@ -361,6 +384,7 @@ class AlwaysUnavailableBackend:
 
 
 __all__ = [
+    "BASE_URL_ENV_VAR",
     "DEFAULT_MODEL",
     "MODEL_ENV_VAR",
     "DEFAULT_REQUEST_MAX_TOKENS",

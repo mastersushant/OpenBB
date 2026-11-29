@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from openbb_fmp_trading.agent.backend import (
+    DEFAULT_MODEL,
     DEFAULT_REQUEST_MAX_TOKENS,
     POST_CLOSE_CAPS,
     PRE_OPEN_CAPS,
@@ -267,3 +268,80 @@ def test_extra_calls_only_offered_submit_tools(caplog):
     assert [c.name for c in tc.extra_calls] == ["submit_next_day_hints"]
     assert any("submit_order" in r.getMessage() for r in caplog.records)
     assert not any("symbol" in r.getMessage() for r in caplog.records)
+
+
+# --- base URL routing / default model (#136, local LiteLLM proxy) ---------
+
+
+class _CtorSpy:
+    """Stand-in for ``anthropic.Anthropic`` recording constructor kwargs."""
+
+    last_kwargs: dict = {}
+
+    def __init__(self, **kwargs):
+        type(self).last_kwargs = kwargs
+        self.messages = NS(create=lambda **kw: None)
+
+
+@pytest.fixture
+def spy_sdk(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anthropic", NS(Anthropic=_CtorSpy))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+    monkeypatch.delenv("OPENBB_FMP_TRADING_AGENT_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENBB_FMP_TRADING_AGENT_MODEL", raising=False)
+    _CtorSpy.last_kwargs = {}
+    return _CtorSpy
+
+
+def test_default_model_is_proxy_sonnet_alias(spy_sdk):
+    assert ClaudeAgentBackend().model == "claude-sonnet-5.5"
+    assert DEFAULT_MODEL == "claude-sonnet-5.5"
+
+
+def test_model_env_override_wins_over_default(spy_sdk, monkeypatch):
+    monkeypatch.setenv("OPENBB_FMP_TRADING_AGENT_MODEL", "claude-opus-5.5")
+    assert ClaudeAgentBackend().model == "claude-opus-5.5"
+
+
+def test_base_url_omitted_when_unset(spy_sdk):
+    ClaudeAgentBackend()
+    assert "base_url" not in spy_sdk.last_kwargs
+
+
+def test_base_url_arg_reaches_client(spy_sdk):
+    ClaudeAgentBackend(base_url="http://127.0.0.1:4000")
+    assert spy_sdk.last_kwargs["base_url"] == "http://127.0.0.1:4000"
+
+
+def test_base_url_env_reaches_client(spy_sdk, monkeypatch):
+    monkeypatch.setenv("OPENBB_FMP_TRADING_AGENT_BASE_URL", "http://127.0.0.1:4000")
+    ClaudeAgentBackend()
+    assert spy_sdk.last_kwargs["base_url"] == "http://127.0.0.1:4000"
+
+
+def test_base_url_arg_beats_env(spy_sdk, monkeypatch):
+    monkeypatch.setenv("OPENBB_FMP_TRADING_AGENT_BASE_URL", "http://env.invalid")
+    ClaudeAgentBackend(base_url="http://arg.invalid")
+    assert spy_sdk.last_kwargs["base_url"] == "http://arg.invalid"
+
+
+@pytest.mark.parametrize("bad", ["ftp://x", "127.0.0.1:4000", "file:///etc/x"])
+def test_base_url_must_be_http(spy_sdk, bad):
+    with pytest.raises(AgentUnavailable):
+        ClaudeAgentBackend(base_url=bad)
+
+
+def test_base_url_log_is_host_only(spy_sdk, caplog):
+    url = "http://127.0.0.1:4000/v1?key=SECRETQ"
+    with caplog.at_level("INFO"):
+        ClaudeAgentBackend(base_url=url)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "127.0.0.1" in text
+    assert "SECRETQ" not in text
+
+
+def test_missing_key_with_base_url_still_unavailable(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    with pytest.raises(AgentUnavailable):
+        ClaudeAgentBackend(base_url="http://127.0.0.1:4000")
