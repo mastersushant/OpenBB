@@ -114,7 +114,7 @@ class JournalReader:
                     continue
 
     def read_all(self) -> list[JournalEvent]:
-        """Convenience: eagerly materialize the whole journal.
+        """Eagerly materialize the whole journal (convenience wrapper).
 
         Prefer stream() for large journals. read_all() is fine for tests and
         small artifacts (< ~100k events).
