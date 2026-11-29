@@ -1,0 +1,64 @@
+{
+ "path": "/insider-trading-transaction-type",
+ "params": {},
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 18,
+ "truncated": false,
+ "body": [
+  {
+   "transactionType": "A-Award"
+  },
+  {
+   "transactionType": "C-Conversion"
+  },
+  {
+   "transactionType": "D-Return"
+  },
+  {
+   "transactionType": "E-ExpireShort"
+  },
+  {
+   "transactionType": "F-InKind"
+  },
+  {
+   "transactionType": "G-Gift"
+  },
+  {
+   "transactionType": "H-ExpireLong"
+  },
+  {
+   "transactionType": "I-Discretionary"
+  },
+  {
+   "transactionType": "J-Other"
+  },
+  {
+   "transactionType": "L-Small"
+  },
+  {
+   "transactionType": "M-Exempt"
+  },
+  {
+   "transactionType": "O-OutOfTheMoney"
+  },
+  {
+   "transactionType": "P-Purchase"
+  },
+  {
+   "transactionType": "S-Sale"
+  },
+  {
+   "transactionType": "U-Tender"
+  },
+  {
+   "transactionType": "W-Will"
+  },
+  {
+   "transactionType": "X-InTheMoney"
+  },
+  {
+   "transactionType": "Z-Trust"
+  }
+ ]
+}

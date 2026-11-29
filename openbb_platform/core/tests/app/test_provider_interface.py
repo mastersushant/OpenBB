@@ -162,3 +162,133 @@ def test_create_field_explicit_choices_not_overwritten():
     extra = result.default.json_schema_extra
     # The explicit single-item choices list must be preserved, not expanded to both values
     assert extra["oecd"]["choices"] == ["annual"]
+
+
+def _window_field(provider: str, alias: str | None):
+    from fastapi import Query
+    from openbb_core.app.provider_interface import DataclassField
+
+    return DataclassField(
+        "from_date",
+        Optional[str],
+        Query(default=None, title=provider, description="Range start.", alias=alias),
+    )
+
+
+@pytest.mark.parametrize("alias", ["from", "to"])
+def test_merge_fields_keeps_the_from_to_window_alias(alias):
+    """A window declared by two providers keeps its wire name (#1306)."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    merged = ProviderInterface._merge_fields(
+        _window_field("fmp", alias), _window_field("fmp_cached", alias), query=True
+    )
+    assert merged.default.alias == alias
+    assert merged.default.title == "fmp,fmp_cached"
+
+
+def test_merge_fields_still_drops_other_aliases():
+    """Other aliases keep the long-standing Python-name behaviour."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    merged = ProviderInterface._merge_fields(
+        _window_field("fmp", "senateID"),
+        _window_field("fmp_cached", "senateID"),
+        query=True,
+    )
+    assert merged.default.alias is None
+
+
+def _limit_field(provider: str, default):
+    from fastapi import Query
+    from openbb_core.app.provider_interface import DataclassField
+
+    return DataclassField(
+        "limit",
+        Optional[int],
+        Query(default=default, title=provider, description="Rows."),
+    )
+
+
+def test_merge_fields_extra_params_with_different_defaults_merge_to_none():
+    """An explicit value equal to one provider's default must not be swallowed."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    merged = ProviderInterface._merge_fields(
+        _limit_field("fmp", 10),
+        _limit_field("fmp_cached", None),
+        query=True,
+        provider_defaults=True,
+    )
+    assert merged.default.default is None
+
+
+def test_merge_fields_keeps_a_shared_default_and_the_standard_behaviour():
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    same = ProviderInterface._merge_fields(
+        _limit_field("a", 10), _limit_field("b", 10), query=True, provider_defaults=True
+    )
+    assert same.default.default == 10
+    # standard parameters (no provider_defaults) keep the first provider's default
+    standard = ProviderInterface._merge_fields(
+        _limit_field("a", 10), _limit_field("b", None), query=True
+    )
+    assert standard.default.default == 10
+
+
+def test_merge_fields_keeps_the_window_alias_only_when_both_declare_it():
+    """One aliased, one not: the old behaviour (no alias) stays."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    for first, second in (("from", None), (None, "from"), ("from", "to")):
+        merged = ProviderInterface._merge_fields(
+            _window_field("fmp", first), _window_field("fmp_cached", second), query=True
+        )
+        assert merged.default.alias is None, (first, second)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [Literal["a", "b"], Optional[Literal["a", "b"]], Literal["a", "b"] | None],
+)
+def test_create_field_unwraps_optional_literal_choices(annotation):
+    """``Optional[Literal[...]]`` still yields the provider's choices."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    field = FieldInfo(annotation=annotation, default=None, description="x")
+    created = ProviderInterface._create_field("x", field, "prov", query=True)
+    assert created.default.json_schema_extra == {"prov": {"choices": ["a", "b"]}}
+
+
+def test_create_field_ignores_optional_non_literals():
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    field = FieldInfo(annotation=Optional[int], default=None, description="x")
+    created = ProviderInterface._create_field("x", field, "prov", query=True)
+    assert not created.default.json_schema_extra
+
+
+def test_merge_fields_differing_defaults_reset_only_for_the_fmp_pair():
+    """Every other provider combination keeps the first provider's default."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    reversed_pair = ProviderInterface._merge_fields(
+        _limit_field("fmp_cached", None),
+        _limit_field("fmp", 10),
+        query=True,
+        provider_defaults=True,
+    )
+    assert reversed_pair.default.default is None
+    for first, second in (
+        ("fmp", "yfinance"),
+        ("alpha_vantage", "fmp"),
+        ("fmp,sec", "fmp_cached"),
+    ):
+        merged = ProviderInterface._merge_fields(
+            _limit_field(first, 10),
+            _limit_field(second, None),
+            query=True,
+            provider_defaults=True,
+        )
+        assert merged.default.default == 10, (first, second)

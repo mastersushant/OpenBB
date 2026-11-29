@@ -1,0 +1,45 @@
+{
+ "path": "/news/crypto",
+ "params": {
+  "symbols": "BTCUSD",
+  "from": "2026-11-20",
+  "to": "2026-11-21",
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "BTCUSD",
+   "publishedDate": "2026-11-21 23:45:10",
+   "publisher": "Bitcoin",
+   "title": "Bitcoin Retakes $60K After Michael Saylor's 4-Word Message to Holders",
+   "image": "https://images.financialmodelingprep.com/news/bitcoin-retakes-60k-after-michael-saylors-4word-message-to-20261121.jpg",
+   "site": "news.bitcoin.com",
+   "text": "Michael Saylor urged bitcoin holders to remember why they bought the crypto during the Nov. 20 sell-off. Bitcoin later fell to near $55K before recovering above $60K the next morning. Bitcoin Reclaims $60,000 on Nov. 21 Bitcoin's monthlong selloff had erased more than a quarter of its value by the morning of Nov. 21.",
+   "url": "https://news.bitcoin.com/market-updates/bitcoin-retakes-60k-after-michael-saylors-4-word-message-to-holders/"
+  },
+  {
+   "symbol": "BTCUSD",
+   "publishedDate": "2026-11-21 23:23:30",
+   "publisher": "The Currency Analytics",
+   "title": "Musk merger talk pools Tesla and SpaceX Bitcoin holdings",
+   "image": "https://images.financialmodelingprep.com/news/musk-merger-talk-pools-tesla-and-spacex-bitcoin-holdings-20261121.webp",
+   "site": "thecurrencyanalytics.com",
+   "text": "A Tesla-SpaceX merger would consolidate 30,221 BTC into one balance sheet.",
+   "url": "https://thecurrencyanalytics.com/bitcoin/tesla-spacex-merger-pools-30221-bitcoin-310234"
+  },
+  {
+   "symbol": "BTCUSD",
+   "publishedDate": "2026-11-21 23:12:57",
+   "publisher": "Blockonomi",
+   "title": "Bitcoin Four-Year Cycle: Is a Bottom Near After the $55,000 Dip?",
+   "image": "https://images.financialmodelingprep.com/news/bitcoin-fouryear-cycle-is-a-bottom-near-after-the-20261121.webp",
+   "site": "blockonomi.com",
+   "text": "Bitcoin's low came 411 days after its peak, but MVRV and SOPR data show a bottom remains unconfirmed",
+   "url": "https://blockonomi.com/bitcoin-four-year-cycle-is-a-bottom-near-after-the-55000-dip/"
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+ "path": "/news/crypto-latest",
+ "params": {
+  "page": 0,
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "ETHUSD",
+   "publishedDate": "2026-11-28 03:12:28",
+   "publisher": "Blockonomi",
+   "title": "WLFI Price Plunges Over 50% Amid World Liberty Wallet ETH Sale",
+   "image": "https://images.financialmodelingprep.com/news/wlfi-price-plunges-over-50-amid-world-liberty-wallet-20261128.webp",
+   "site": "blockonomi.com",
+   "text": "A World Liberty-linked wallet sold Ethereum assets at an estimated $19.26 million loss, while long liquidations exceeded $10 million.",
+   "url": "https://blockonomi.com/wlfi-price-plunges-over-50-amid-world-liberty-wallet-eth-sale/"
+  },
+  {
+   "symbol": "GATEUSD",
+   "publishedDate": "2026-11-28 03:11:32",
+   "publisher": "Tokenpost",
+   "title": "USD1 Diverged Across Exchanges, Falling to 84 Cents on Gate",
+   "image": "https://images.financialmodelingprep.com/news/usd1-diverged-across-exchanges-falling-to-84-cents-on-20261128.webp",
+   "site": "tokenpost.com",
+   "text": "USD1 traded at $0.8406 on Gate while Binance showed $0.963 at the same time Saturday, before prices converged near $0.995.",
+   "url": "https://www.tokenpost.com/news/investing/64084"
+  },
+  {
+   "symbol": "BTCUSD",
+   "publishedDate": "2026-11-28 03:04:51",
+   "publisher": "Crypto Briefing",
+   "title": "Fidelity's spot Bitcoin ETF records $20.8 million in net outflows",
+   "image": "https://images.financialmodelingprep.com/news/fidelitys-spot-bitcoin-etf-records-208-million-in-net-20261128.jpg",
+   "site": "cryptobriefing.com",
+   "text": "The recent outflows from Fidelity's Bitcoin ETF highlight investor caution and potential reevaluation of cryptocurrency exposure amid market volatility. Fidelity's spot Bitcoin ETF records $20.8 million in net outflows.",
+   "url": "https://cryptobriefing.com/fidelity-bitcoin-etf-fbtc-net-outflows/"
+  }
+ ]
+}

@@ -18,6 +18,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP statement extras and as-reported data.")
 
 
@@ -37,9 +39,19 @@ async def _dispatch(
     )
 
 
-def _reject_unknown(arguments: set[str]) -> Callable:
+def _reject_unknown(
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+    model: str = "",
+) -> Callable:
     async def dependency(request: Request) -> None:
-        unknown = set(request.query_params) - {"provider"} - arguments
+        provider = effective_provider(request, model)
+        allowed = (
+            cached_arguments
+            if provider == "fmp_cached" and cached_arguments is not None
+            else arguments
+        )
+        unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -49,15 +61,21 @@ def _reject_unknown(arguments: set[str]) -> Callable:
     return dependency
 
 
-def _command(model: str, description: str, arguments: set[str]):
+def _command(
+    model: str,
+    description: str,
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+):
     def decorator(func):
         func.__doc__ = description
-        if "cik" in arguments:
+        shown = cached_arguments or arguments
+        if "cik" in shown:
             parameters: dict[str, Any] = {
                 "provider": "fmp_cached",
                 "cik": "0000320193",
             }
-        elif "year" in arguments:
+        elif "year" in shown:
             parameters = {
                 "provider": "fmp_cached",
                 "symbol": "AAPL",
@@ -69,7 +87,7 @@ def _command(model: str, description: str, arguments: set[str]):
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters=parameters)],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -211,7 +229,12 @@ async def profile_cik(
     return await _dispatch(**locals())
 
 
-@_command("IncomeStatementAsReported", "Get income statements as reported.", {"symbol"})
+@_command(
+    "IncomeStatementAsReported",
+    "Get income statements as reported.",
+    {"symbol"},
+    {"symbol", "limit", "period"},
+)
 async def income_statement_as_reported(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -222,7 +245,10 @@ async def income_statement_as_reported(
 
 
 @_command(
-    "BalanceSheetStatementAsReported", "Get balance sheets as reported.", {"symbol"}
+    "BalanceSheetStatementAsReported",
+    "Get balance sheets as reported.",
+    {"symbol"},
+    {"symbol", "limit", "period"},
 )
 async def balance_sheet_statement_as_reported(
     cc: CommandContext,
@@ -234,7 +260,10 @@ async def balance_sheet_statement_as_reported(
 
 
 @_command(
-    "CashFlowStatementAsReported", "Get cash flow statements as reported.", {"symbol"}
+    "CashFlowStatementAsReported",
+    "Get cash flow statements as reported.",
+    {"symbol"},
+    {"symbol", "limit", "period"},
 )
 async def cash_flow_statement_as_reported(
     cc: CommandContext,
@@ -249,6 +278,7 @@ async def cash_flow_statement_as_reported(
     "FinancialStatementFullAsReported",
     "Get full financial statements as reported.",
     {"symbol"},
+    {"symbol", "limit", "period"},
 )
 async def financial_statement_full_as_reported(
     cc: CommandContext,
@@ -265,6 +295,20 @@ async def financial_statement_full_as_reported(
     {"symbol", "year", "period"},
 )
 async def financial_reports_json(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "FinancialReportsXlsx",
+    "Get a 10-K financial report as an XLSX workbook.",
+    {"symbol", "year", "period"},
+)
+async def financial_reports_xlsx(
     cc: CommandContext,
     provider_choices: ProviderChoices,
     standard_params: StandardParams,

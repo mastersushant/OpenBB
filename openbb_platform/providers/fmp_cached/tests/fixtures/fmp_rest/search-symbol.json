@@ -1,0 +1,21 @@
+{
+ "path": "/search-symbol",
+ "params": {
+  "query": "AAPL",
+  "limit": 3,
+  "exchange": "NASDAQ"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 1,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "name": "Apple Inc.",
+   "currency": "USD",
+   "exchangeFullName": "NASDAQ Global Select",
+   "exchange": "NASDAQ"
+  }
+ ]
+}

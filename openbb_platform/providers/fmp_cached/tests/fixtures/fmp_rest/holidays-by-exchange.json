@@ -1,0 +1,104 @@
+{
+ "path": "/holidays-by-exchange",
+ "params": {
+  "exchange": "NASDAQ",
+  "from": "2026-01-01",
+  "to": "2026-12-31"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 11,
+ "truncated": false,
+ "body": [
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-12-25",
+   "name": "Christmas",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-12-24",
+   "name": "Christmas Eve (early close)",
+   "isClosed": null,
+   "adjOpenTime": null,
+   "adjCloseTime": "13:00",
+   "isFullyClosed": false
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-11-27",
+   "name": "Day after Thanksgiving (early close)",
+   "isClosed": null,
+   "adjOpenTime": null,
+   "adjCloseTime": "13:00",
+   "isFullyClosed": false
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-11-26",
+   "name": "Thanksgiving Day",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-09-07",
+   "name": "Labor Day",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-07-03",
+   "name": "Independence Day",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-06-19",
+   "name": "Juneteenth",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-05-25",
+   "name": "Memorial Day",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-04-03",
+   "name": "Good Friday",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-02-16",
+   "name": "Washington's Birthday",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  },
+  {
+   "exchange": "NASDAQ",
+   "date": "2026-01-19",
+   "name": "Martin Luther King, Jr. Day",
+   "isClosed": true,
+   "adjOpenTime": null,
+   "adjCloseTime": null
+  }
+ ]
+}

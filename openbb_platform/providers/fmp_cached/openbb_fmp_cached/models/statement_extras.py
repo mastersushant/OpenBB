@@ -173,7 +173,7 @@ class FMPCachedKeyMetricsTtmFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedKeyMetricsTtmFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedKeyMetricsTtmFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -205,7 +205,7 @@ class FMPCachedRatiosTtmFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedRatiosTtmFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedRatiosTtmFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -238,7 +238,7 @@ class FMPCachedFinancialScoresFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedFinancialScoresFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedFinancialScoresFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -271,7 +271,7 @@ class FMPCachedOwnerEarningsFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedOwnerEarningsFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedOwnerEarningsFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -303,7 +303,7 @@ class FMPCachedEnterpriseValuesFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedEnterpriseValuesFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedEnterpriseValuesFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -336,7 +336,7 @@ class FMPCachedFinancialGrowthFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedFinancialGrowthFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedFinancialGrowthFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -369,8 +369,8 @@ class FMPCachedFinancialReportsDatesFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedFinancialReportsDatesFetcher._fetch(
-            query.symbol, credentials
+        return await FMPCachedFinancialReportsDatesFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -403,7 +403,7 @@ class FMPCachedDcfFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedDcfFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedDcfFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -435,7 +435,7 @@ class FMPCachedLeveredDcfFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedLeveredDcfFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedLeveredDcfFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -467,7 +467,7 @@ class FMPCachedCustomDcfFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedCustomDcfFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedCustomDcfFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -499,7 +499,7 @@ class FMPCachedCustomLeveredDcfFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedCustomLeveredDcfFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedCustomLeveredDcfFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -531,7 +531,7 @@ class FMPCachedProfileCikFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedProfileCikFetcher._fetch(query.cik, credentials)
+        return await FMPCachedProfileCikFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(

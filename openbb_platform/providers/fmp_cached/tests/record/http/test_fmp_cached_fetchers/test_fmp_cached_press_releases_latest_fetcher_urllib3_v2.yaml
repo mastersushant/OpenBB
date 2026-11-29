@@ -1,0 +1,82 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - '*/*'
+      host:
+      - financialmodelingprep.com
+    method: GET
+    uri: https://financialmodelingprep.com/stable/news/press-releases-latest?page=0&limit=3&apikey=MOCK_API_KEY
+  response:
+    body:
+      string: !!binary |
+        WwogIHsKICAgICJzeW1ib2wiOiAiUU1DTyIsCiAgICAicHVibGlzaGVkRGF0ZSI6ICIyMDI2LTEx
+        LTI3IDIzOjIzOjAwIiwKICAgICJwdWJsaXNoZXIiOiAiTmV3c2ZpbGUgQ29ycCIsCiAgICAidGl0
+        bGUiOiAiUk9TRU4sIEhJR0hMWSBSRUdBUkRFRCBJTlZFU1RPUiBDT1VOU0VMLCBFbmNvdXJhZ2Vz
+        IEQtV2F2ZSBRdWFudHVtIEluYy4gSW52ZXN0b3JzIHRvIFNlY3VyZSBDb3Vuc2VsIEJlZm9yZSBJ
+        bXBvcnRhbnQgRGVhZGxpbmUgaW4gU2VjdXJpdGllcyBDbGFzcyBBY3Rpb24gLSBRQlRTIiwKICAg
+        ICJpbWFnZSI6ICJodHRwczovL2ltYWdlcy5maW5hbmNpYWxtb2RlbGluZ3ByZXAuY29tL25ld3Mv
+        cm9zZW4taGlnaGx5LXJlZ2FyZGVkLWludmVzdG9yLWNvdW5zZWwtZW5jb3VyYWdlcy1kd2F2ZS1x
+        dWFudHVtLWluYy0yMDI2MTEyNy5qcGciLAogICAgInNpdGUiOiAibmV3c2ZpbGVjb3JwLmNvbSIs
+        CiAgICAidGV4dCI6ICJOZXcgWW9yaywgTmV3IFlvcmstLShOZXdzZmlsZSBDb3JwLiAtIE5vdmVt
+        YmVyIDI3LCAyMDI2KSAtIFdIWTogUm9zZW4gTGF3IEZpcm0sIGEgZ2xvYmFsIGludmVzdG9yIHJp
+        Z2h0cyBsYXcgZmlybSwgcmVtaW5kcyBwdXJjaGFzZXJzIG9mIHNlY3VyaXRpZXMgb2YgRC1XYXZl
+        IFF1YW50dW0gSW5jLiAoTkFTREFROiBRQlRTKSBiZXR3ZWVuIEZlYnJ1YXJ5IDI2LCAyMDI2IGFu
+        ZCBBdWd1c3QgMjUsIDIwMjYsIGJvdGggZGF0ZXMgaW5jbHVzaXZlICh0aGUgXCJDbGFzcyBQZXJp
+        b2RcIiksIG9mIHRoZSBpbXBvcnRhbnQgRGVjZW1iZXIgMTUsIDIwMjYgbGVhZCBwbGFpbnRpZmYg
+        ZGVhZGxpbmUuIFNPIFdIQVQ6IElmIHlvdSBwdXJjaGFzZWQgRC1XYXZlIHNlY3VyaXRpZXMgZHVy
+        aW5nIHRoZSBDbGFzcyBQZXJpb2QgeW91IG1heSBiZSBlbnRpdGxlZCB0byBjb21wZW5zYXRpb24g
+        d2l0aG91dCBwYXltZW50IG9mIGFueSBvdXQgb2YgcG9ja2V0IGZlZXMgb3IgY29zdHMgdGhyb3Vn
+        aCBhIGNvbnRpbmdlbmN5IGZlZSBhcnJhbmdlbWVudC4iLAogICAgInVybCI6ICJodHRwczovL3d3
+        dy5uZXdzZmlsZWNvcnAuY29tL3JlbGVhc2UvMzI2Mjk1L1JPU0VOLUhJR0hMWS1SRUdBUkRFRC1J
+        TlZFU1RPUi1DT1VOU0VMLUVuY291cmFnZXMtRFdhdmUtUXVhbnR1bS1JbmMuLUludmVzdG9ycy10
+        by1TZWN1cmUtQ291bnNlbC1CZWZvcmUtSW1wb3J0YW50LURlYWRsaW5lLWluLVNlY3VyaXRpZXMt
+        Q2xhc3MtQWN0aW9uLVFCVFMiCiAgfSwKICB7CiAgICAic3ltYm9sIjogIkxBVyIsCiAgICAicHVi
+        bGlzaGVkRGF0ZSI6ICIyMDI2LTExLTI3IDIzOjEzOjAwIiwKICAgICJwdWJsaXNoZXIiOiAiTmV3
+        c2ZpbGUgQ29ycCIsCiAgICAidGl0bGUiOiAiUk9TRU4sIEEgTkFUSU9OQUwgTEFXIEZJUk0sIEVu
+        Y291cmFnZXMgU0sgaHluaXggSW5jLiBJbnZlc3RvcnMgdG8gSW5xdWlyZSBBYm91dCBTZWN1cml0
+        aWVzIENsYXNzIEFjdGlvbiBJbnZlc3RpZ2F0aW9uIC0gU0tIWSIsCiAgICAiaW1hZ2UiOiAiaHR0
+        cHM6Ly9pbWFnZXMuZmluYW5jaWFsbW9kZWxpbmdwcmVwLmNvbS9uZXdzL3Jvc2VuLWEtbmF0aW9u
+        YWwtbGF3LWZpcm0tZW5jb3VyYWdlcy1zay1oeW5peC1pbmMtMjAyNjExMjcuanBnIiwKICAgICJz
+        aXRlIjogIm5ld3NmaWxlY29ycC5jb20iLAogICAgInRleHQiOiAiTmV3IFlvcmssIE5ldyBZb3Jr
+        LS0oTmV3c2ZpbGUgQ29ycC4gLSBOb3ZlbWJlciAyNywgMjAyNikgLSBXSFk6IFJvc2VuIExhdyBG
+        aXJtLCBhIGdsb2JhbCBpbnZlc3RvciByaWdodHMgbGF3IGZpcm0sIGNvbnRpbnVlcyB0byBpbnZl
+        c3RpZ2F0ZSBwb3RlbnRpYWwgc2VjdXJpdGllcyBjbGFpbXMgb24gYmVoYWxmIG9mIHNoYXJlaG9s
+        ZGVycyBvZiBTSyBoeW5peCBJbmMuIChOQVNEQVE6IFNLSFkpIHJlc3VsdGluZyBmcm9tIGFsbGVn
+        YXRpb25zIHRoYXQgU0sgaHluaXggbWF5IGhhdmUgaXNzdWVkIG1hdGVyaWFsbHkgbWlzbGVhZGlu
+        ZyBidXNpbmVzcyBpbmZvcm1hdGlvbiB0byB0aGUgaW52ZXN0aW5nIHB1YmxpYy4gU08gV0hBVDog
+        SWYgeW91IHB1cmNoYXNlZCBTSyBoeW5peCBzZWN1cml0aWVzIHlvdSBtYXkgYmUgZW50aXRsZWQg
+        dG8gY29tcGVuc2F0aW9uIHdpdGhvdXQgcGF5bWVudCBvZiBhbnkgb3V0IG9mIHBvY2tldCBmZWVz
+        IG9yIGNvc3RzIHRocm91Z2ggYSBjb250aW5nZW5jeSBmZWUgYXJyYW5nZW1lbnQuIiwKICAgICJ1
+        cmwiOiAiaHR0cHM6Ly93d3cubmV3c2ZpbGVjb3JwLmNvbS9yZWxlYXNlLzMyNjI4Ni9ST1NFTi1B
+        LU5BVElPTkFMLUxBVy1GSVJNLUVuY291cmFnZXMtU0staHluaXgtSW5jLi1JbnZlc3RvcnMtdG8t
+        SW5xdWlyZS1BYm91dC1TZWN1cml0aWVzLUNsYXNzLUFjdGlvbi1JbnZlc3RpZ2F0aW9uLVNLSFki
+        CiAgfSwKICB7CiAgICAic3ltYm9sIjogIkZSVk8iLAogICAgInB1Ymxpc2hlZERhdGUiOiAiMjAy
+        Ni0xMS0yNyAyMzoxMzowMCIsCiAgICAicHVibGlzaGVyIjogIk5ld3NmaWxlIENvcnAiLAogICAg
+        InRpdGxlIjogIlJPU0VOLCBOQVRJT05BTCBJTlZFU1RPUiBDT1VOU0VMLCBFbmNvdXJhZ2VzIEZl
+        cnZvIEVuZXJneSBDb21wYW55IEludmVzdG9ycyB0byBTZWN1cmUgQ291bnNlbCBCZWZvcmUgSW1w
+        b3J0YW50IERlYWRsaW5lIGluIFNlY3VyaXRpZXMgQ2xhc3MgQWN0aW9uIC0gRlJWTyIsCiAgICAi
+        aW1hZ2UiOiAiaHR0cHM6Ly9pbWFnZXMuZmluYW5jaWFsbW9kZWxpbmdwcmVwLmNvbS9uZXdzL3Jv
+        c2VuLW5hdGlvbmFsLWludmVzdG9yLWNvdW5zZWwtZW5jb3VyYWdlcy1mZXJ2by1lbmVyZ3ktY29t
+        cGFueS1pbnZlc3RvcnMtMjAyNjExMjcuanBnIiwKICAgICJzaXRlIjogIm5ld3NmaWxlY29ycC5j
+        b20iLAogICAgInRleHQiOiAiTmV3IFlvcmssIE5ldyBZb3JrLS0oTmV3c2ZpbGUgQ29ycC4gLSBO
+        b3ZlbWJlciAyNywgMjAyNikgLSBXSFk6IFJvc2VuIExhdyBGaXJtLCBhIGdsb2JhbCBpbnZlc3Rv
+        ciByaWdodHMgbGF3IGZpcm0sIGFubm91bmNlcyBhIGNsYXNzIGFjdGlvbiBsYXdzdWl0IG9uIGJl
+        aGFsZiBvZiBwdXJjaGFzZXJzIG9mIGNvbW1vbiBzdG9jayBvZiBGZXJ2byBFbmVyZ3kgQ29tcGFu
+        eSAoTkFTREFROiBGUlZPKSBwdXJzdWFudCBhbmQvb3IgdHJhY2VhYmxlIHRvIHRoZSBSZWdpc3Ry
+        YXRpb24gU3RhdGVtZW50IGFuZCBQcm9zcGVjdHVzIChjb2xsZWN0aXZlbHksIHRoZSBcIk9mZmVy
+        aW5nIERvY3VtZW50c1wiKSBpc3N1ZWQgaW4gY29ubmVjdGlvbiB3aXRoIEZlcnZvJ3MgTWF5IDIw
+        MjYgaW5pdGlhbCBwdWJsaWMgb2ZmZXJpbmcgKHRoZSBcIklQT1wiKS4gQSBjbGFzcyBhY3Rpb24g
+        bGF3c3VpdCBoYXMgYWxyZWFkeSBiZWVuIGZpbGVkLiIsCiAgICAidXJsIjogImh0dHBzOi8vd3d3
+        Lm5ld3NmaWxlY29ycC5jb20vcmVsZWFzZS8zMjYyOTMvUk9TRU4tTkFUSU9OQUwtSU5WRVNUT1It
+        Q09VTlNFTC1FbmNvdXJhZ2VzLUZlcnZvLUVuZXJneS1Db21wYW55LUludmVzdG9ycy10by1TZWN1
+        cmUtQ291bnNlbC1CZWZvcmUtSW1wb3J0YW50LURlYWRsaW5lLWluLVNlY3VyaXRpZXMtQ2xhc3Mt
+        QWN0aW9uLUZSVk8iCiAgfQpd
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

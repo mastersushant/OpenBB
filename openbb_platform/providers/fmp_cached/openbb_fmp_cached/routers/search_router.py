@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP identifier and text search.")
 
 
@@ -32,9 +34,10 @@ async def _dispatch(
 def _reject_unknown(
     allowed: set[str],
     cached_allowed: set[str] | None = None,
+    model: str = "",
 ) -> Callable:
     async def dependency(request: Request) -> None:
-        provider = request.query_params.get("provider")
+        provider = effective_provider(request, model)
         provider_allowed = (
             cached_allowed
             if provider == "fmp_cached" and cached_allowed is not None
@@ -61,7 +64,7 @@ def _command(
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters={"provider": "fmp_cached"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -75,7 +78,12 @@ def _command(
     return decorator
 
 
-@_command("SearchCik", "Search companies by string-preserving CIK.", {"cik"})
+@_command(
+    "SearchCik",
+    "Search companies by string-preserving CIK.",
+    {"cik"},
+    {"cik", "limit"},
+)
 async def search_cik(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -88,8 +96,7 @@ async def search_cik(
 @_command(
     "SearchCusip",
     "Search securities by CUSIP text.",
-    {"cusip", "query"},
-    {"query"},
+    {"cusip"},
 )
 async def search_cusip(
     cc: CommandContext,
@@ -103,8 +110,7 @@ async def search_cusip(
 @_command(
     "SearchIsin",
     "Search securities by ISIN text.",
-    {"isin", "query"},
-    {"query"},
+    {"isin"},
 )
 async def search_isin(
     cc: CommandContext,
@@ -115,7 +121,12 @@ async def search_isin(
     return await _dispatch(**locals())
 
 
-@_command("SearchName", "Search securities by company name.", {"query"})
+@_command(
+    "SearchName",
+    "Search securities by company name.",
+    {"query"},
+    {"query", "limit", "exchange"},
+)
 async def search_name(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -125,7 +136,12 @@ async def search_name(
     return await _dispatch(**locals())
 
 
-@_command("SearchSymbol", "Search securities by ticker text.", {"query"})
+@_command(
+    "SearchSymbol",
+    "Search securities by ticker text.",
+    {"query"},
+    {"query", "limit", "exchange"},
+)
 async def search_symbol(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -138,8 +154,7 @@ async def search_symbol(
 @_command(
     "SearchExchangeVariants",
     "Search exchange-specific symbol variants.",
-    {"symbol", "query"},
-    {"query"},
+    {"symbol"},
 )
 async def search_exchange_variants(
     cc: CommandContext,

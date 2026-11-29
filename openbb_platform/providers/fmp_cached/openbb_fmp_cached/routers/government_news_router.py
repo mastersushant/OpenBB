@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP government disclosure and news data.")
 
 
@@ -37,10 +39,12 @@ async def _dispatch(
 
 
 def _reject_unknown(
-    arguments: set[str], cached_arguments: set[str] | None = None
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+    model: str = "",
 ) -> Callable:
     async def dependency(request: Request) -> None:
-        provider = request.query_params.get("provider")
+        provider = effective_provider(request, model)
         allowed = (
             cached_arguments
             if provider == "fmp_cached" and cached_arguments is not None
@@ -56,6 +60,10 @@ def _reject_unknown(
     return dependency
 
 
+#: ``name`` is required by these routes, so their published examples carry one.
+_NAME_EXAMPLES = {"HouseTradesByName": "Pelosi", "SenateTradesByName": "Cruz"}
+
+
 def _command(
     model: str,
     description: str,
@@ -69,10 +77,12 @@ def _command(
             parameters["symbols"] = "BTCUSD,ETHUSD"
         if "senate_id" in (cached_arguments or arguments):
             parameters["senate_id"] = "A000360"
+        if model in _NAME_EXAMPLES:
+            parameters["name"] = _NAME_EXAMPLES[model]
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters=parameters)],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -106,7 +116,12 @@ async def commitment_of_traders_report(
     return await _dispatch(**locals())
 
 
-@_command("FmpArticles", "Get FMP articles as external data.", {"page", "limit"}, set())
+@_command(
+    "FmpArticles",
+    "Get FMP articles as external data.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def fmp_articles(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -116,7 +131,12 @@ async def fmp_articles(
     return await _dispatch(**locals())
 
 
-@_command("HouseLatest", "Get latest House disclosures.", {"page", "limit"}, set())
+@_command(
+    "HouseLatest",
+    "Get latest House disclosures.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def house_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -127,7 +147,10 @@ async def house_latest(
 
 
 @_command(
-    "NewsCrypto", "Get crypto news by symbols.", {"symbols", "from", "to"}, {"symbols"}
+    "NewsCrypto",
+    "Get crypto news by symbols.",
+    {"symbols", "from", "to"},
+    {"symbols", "from", "to", "page", "limit"},
 )
 async def news_crypto(
     cc: CommandContext,
@@ -138,7 +161,12 @@ async def news_crypto(
     return await _dispatch(**locals())
 
 
-@_command("NewsCryptoLatest", "Get latest crypto news.", {"page", "limit"}, set())
+@_command(
+    "NewsCryptoLatest",
+    "Get latest crypto news.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def news_crypto_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -149,7 +177,10 @@ async def news_crypto_latest(
 
 
 @_command(
-    "NewsForex", "Get forex news by symbols.", {"symbols", "from", "to"}, {"symbols"}
+    "NewsForex",
+    "Get forex news by symbols.",
+    {"symbols", "from", "to"},
+    {"symbols", "from", "to", "page", "limit"},
 )
 async def news_forex(
     cc: CommandContext,
@@ -160,7 +191,12 @@ async def news_forex(
     return await _dispatch(**locals())
 
 
-@_command("NewsForexLatest", "Get latest forex news.", {"page", "limit"}, set())
+@_command(
+    "NewsForexLatest",
+    "Get latest forex news.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def news_forex_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -170,7 +206,12 @@ async def news_forex_latest(
     return await _dispatch(**locals())
 
 
-@_command("SenateLatest", "Get latest Senate disclosures.", {"page", "limit"}, set())
+@_command(
+    "SenateLatest",
+    "Get latest Senate disclosures.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def senate_latest(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -212,6 +253,62 @@ async def senate_positions(
 
 @_command("SenateProfile", "Get Senate profiles.", {"name"}, set())
 async def senate_profile(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "PressReleasesLatest",
+    "Get the latest press releases.",
+    {"page", "limit", "from", "to"},
+)
+async def press_releases_latest(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "StockNewsLatest",
+    "Get the latest stock news.",
+    {"page", "limit", "from", "to"},
+)
+async def stock_news_latest(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "HouseTradesByName",
+    "Get House trades by member name.",
+    {"name"},
+)
+async def house_trades_by_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SenateTradesByName",
+    "Get Senate trades by member name.",
+    {"name"},
+)
+async def senate_trades_by_name(
     cc: CommandContext,
     provider_choices: ProviderChoices,
     standard_params: StandardParams,

@@ -191,7 +191,7 @@ class FMPCachedMarketCapFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedMarketCapFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedMarketCapFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -224,7 +224,7 @@ class FMPCachedSharesFloatFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedSharesFloatFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedSharesFloatFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -256,7 +256,7 @@ class FMPCachedStockPriceChangeFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedStockPriceChangeFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedStockPriceChangeFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -288,7 +288,7 @@ class FMPCachedStockQuoteFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedStockQuoteFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedStockQuoteFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -320,7 +320,7 @@ class FMPCachedStockQuoteShortFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedStockQuoteShortFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedStockQuoteShortFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -358,7 +358,7 @@ class FMPCachedMarketCapBatchFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch (batch)."""
-        return await FMPCachedMarketCapBatchFetcher._fetch(query.symbols, credentials)
+        return await FMPCachedMarketCapBatchFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -390,7 +390,7 @@ class FMPCachedBatchQuoteFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch (batch)."""
-        return await FMPCachedBatchQuoteFetcher._fetch(query.symbols, credentials)
+        return await FMPCachedBatchQuoteFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -422,7 +422,7 @@ class FMPCachedBatchQuoteShortFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch (batch)."""
-        return await FMPCachedBatchQuoteShortFetcher._fetch(query.symbols, credentials)
+        return await FMPCachedBatchQuoteShortFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -455,8 +455,8 @@ class FMPCachedBatchAftermarketTradeFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch (batch aftermarket)."""
-        return await FMPCachedBatchAftermarketTradeFetcher._fetch(
-            query.symbols, credentials
+        return await FMPCachedBatchAftermarketTradeFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -490,8 +490,8 @@ class FMPCachedBatchAftermarketQuoteFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch (batch aftermarket)."""
-        return await FMPCachedBatchAftermarketQuoteFetcher._fetch(
-            query.symbols, credentials
+        return await FMPCachedBatchAftermarketQuoteFetcher._fetch_query(
+            query, credentials
         )
 
     @staticmethod
@@ -535,7 +535,9 @@ class FMPCachedAllExchangeMarketHoursFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch (no params)."""
-        return await FMPCachedAllExchangeMarketHoursFetcher._fetch("", credentials)
+        return await FMPCachedAllExchangeMarketHoursFetcher._fetch_query(
+            query, credentials
+        )
 
     @staticmethod
     def transform_data(

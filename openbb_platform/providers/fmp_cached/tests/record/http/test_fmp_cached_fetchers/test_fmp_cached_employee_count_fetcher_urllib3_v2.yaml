@@ -1,0 +1,40 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - '*/*'
+      host:
+      - financialmodelingprep.com
+    method: GET
+    uri: https://financialmodelingprep.com/stable/employee-count?symbol=AAPL&limit=3&apikey=MOCK_API_KEY
+  response:
+    body:
+      string: !!binary |
+        WwogIHsKICAgICJzeW1ib2wiOiAiQUFQTCIsCiAgICAiY2lrIjogIjAwMDAzMjAxOTMiLAogICAg
+        ImFjY2VwdGFuY2VUaW1lIjogIjIwMjYtMTEtMDMgMDg6MDU6MTUiLAogICAgInBlcmlvZE9mUmVw
+        b3J0IjogIjIwMjYtMDktMjYiLAogICAgImNvbXBhbnlOYW1lIjogIkFwcGxlIEluYy4iLAogICAg
+        ImZvcm1UeXBlIjogIjEwLUsiLAogICAgImZpbGluZ0RhdGUiOiAiMjAyNi0xMS0wMyIsCiAgICAi
+        ZW1wbG95ZWVDb3VudCI6IDE2NzAwMCwKICAgICJzb3VyY2UiOiAiaHR0cHM6Ly93d3cuc2VjLmdv
+        di9BcmNoaXZlcy9lZGdhci9kYXRhLzMyMDE5My8wMDAwMzIwMTkzMjYwMDAwMjYvMDAwMDMyMDE5
+        My0yNi0wMDAwMjYtaW5kZXguaHRtIgogIH0sCiAgewogICAgInN5bWJvbCI6ICJBQVBMIiwKICAg
+        ICJjaWsiOiAiMDAwMDMyMDE5MyIsCiAgICAiYWNjZXB0YW5jZVRpbWUiOiAiMjAyNS0xMC0zMSAw
+        NjowMToyNiIsCiAgICAicGVyaW9kT2ZSZXBvcnQiOiAiMjAyNS0wOS0yNyIsCiAgICAiY29tcGFu
+        eU5hbWUiOiAiQXBwbGUgSW5jLiIsCiAgICAiZm9ybVR5cGUiOiAiMTAtSyIsCiAgICAiZmlsaW5n
+        RGF0ZSI6ICIyMDI1LTEwLTMxIiwKICAgICJlbXBsb3llZUNvdW50IjogMTY2MDAwLAogICAgInNv
+        dXJjZSI6ICJodHRwczovL3d3dy5zZWMuZ292L0FyY2hpdmVzL2VkZ2FyL2RhdGEvMzIwMTkzLzAw
+        MDAzMjAxOTMyNTAwMDA3OS8wMDAwMzIwMTkzLTI1LTAwMDA3OS1pbmRleC5odG0iCiAgfSwKICB7
+        CiAgICAic3ltYm9sIjogIkFBUEwiLAogICAgImNpayI6ICIwMDAwMzIwMTkzIiwKICAgICJhY2Nl
+        cHRhbmNlVGltZSI6ICIyMDI0LTExLTAxIDA2OjAxOjM2IiwKICAgICJwZXJpb2RPZlJlcG9ydCI6
+        ICIyMDI0LTA5LTI4IiwKICAgICJjb21wYW55TmFtZSI6ICJBcHBsZSBJbmMuIiwKICAgICJmb3Jt
+        VHlwZSI6ICIxMC1LIiwKICAgICJmaWxpbmdEYXRlIjogIjIwMjQtMTEtMDEiLAogICAgImVtcGxv
+        eWVlQ291bnQiOiAxNjQwMDAsCiAgICAic291cmNlIjogImh0dHBzOi8vd3d3LnNlYy5nb3YvQXJj
+        aGl2ZXMvZWRnYXIvZGF0YS8zMjAxOTMvMDAwMDMyMDE5MzI0MDAwMTIzLzAwMDAzMjAxOTMtMjQt
+        MDAwMTIzLWluZGV4Lmh0bSIKICB9Cl0=
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

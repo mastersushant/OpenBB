@@ -1,0 +1,21 @@
+{
+ "path": "/sec-filings-company-search/symbol",
+ "params": {
+  "symbol": "AAPL"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 1,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "name": "APPLE INC.",
+   "cik": "0000320193",
+   "sicCode": "3571",
+   "industryTitle": "ELECTRONIC COMPUTERS",
+   "businessAddress": "ONE APPLE PARK WAY, CUPERTINO CA 95014",
+   "phoneNumber": "(408) 996-1010"
+  }
+ ]
+}

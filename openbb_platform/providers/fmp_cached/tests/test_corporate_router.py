@@ -48,6 +48,14 @@ MODELS = {
         "standard_industrial_classification_list",
         (),
     ),
+    # #1307: endpoints that had no fetcher
+    "InsiderTradingLatest": ("insider_trading_latest", ("page", "limit", "date")),
+    "InsiderTradingReportingName": ("insider_trading_reporting_name", ("name",)),
+    "InsiderTradingTransactionTypes": ("insider_trading_transaction_types", ()),
+    "SecCompanySearchCik": ("sec_company_search_cik", ("cik",)),
+    "SecCompanySearchSymbol": ("sec_company_search_symbol", ("symbol",)),
+    "SecCompanySearchName": ("sec_company_search_name", ("company",)),
+    "EmployeeCount": ("employee_count", ("symbol", "limit")),
 }
 
 
@@ -56,7 +64,7 @@ def _manifest() -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["routes"]
 
 
-def test_exact_seventeen_corporate_models_have_routes():
+def test_exact_corporate_models_have_routes():
     evidence = {row["model"]: row for row in _manifest() if row["model"] in MODELS}
     assert set(evidence) == set(MODELS)
     paths = {route.path for route in router.api_router.routes}
@@ -138,22 +146,26 @@ def test_no_route_accepts_a_user_supplied_url():
         assert "url" not in json.dumps(body).lower()
 
 
-def test_cached_routes_reject_unimplemented_union_filters():
-    """Cached provider never silently ignores fmp-only paging/date filters."""
+def test_cached_routes_forward_paging_and_date_filters_but_reject_unsupported_ones():
+    """8-K/latest feeds take page, limit and the date window (#1306).
+
+    ``ipos_disclosure`` still rejects ``limit``: FMP ignores it on that endpoint
+    (recorded: 14k rows for ``limit=2``), so accepting it would be a silent no-op.
+    """
     app = FastAPI()
     app.include_router(router.api_router)
-    response = TestClient(app).get(
-        "/sec_filings_8k",
-        params={"provider": "fmp_cached", "page": 1, "limit": 100},
+    unsupported = TestClient(app).get(
+        "/ipos_disclosure",
+        params={"provider": "fmp_cached", "limit": 5},
     )
-    assert response.status_code == 422
-    assert response.json()["detail"] == "Unknown query arguments: limit"
-    latest = TestClient(app).get(
+    assert unsupported.status_code == 422
+    assert unsupported.json()["detail"] == "Unknown query arguments: limit"
+    unknown = TestClient(app).get(
         "/fundraising_latest",
-        params={"provider": "fmp_cached", "page": 2},
+        params={"provider": "fmp_cached", "page": 2, "url": "x"},
     )
-    assert latest.status_code == 422
-    assert latest.json()["detail"] == "Unknown query arguments: page"
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"] == "Unknown query arguments: url"
 
     response_obj = corporate_router.OBBject(results=[])
     with (
@@ -164,19 +176,27 @@ def test_cached_routes_reject_unimplemented_union_filters():
             new=AsyncMock(return_value=response_obj),
         ),
     ):
-        accepted = TestClient(app).request(
+        for provider in ("fmp", "fmp_cached"):
+            accepted = TestClient(app).request(
+                "GET",
+                "/sec_filings_8k",
+                params={
+                    "provider": provider,
+                    "from": "2025-01-01",
+                    "to": "2025-01-31",
+                    "page": 1,
+                    "limit": 100,
+                },
+                json={},
+            )
+            assert accepted.status_code == 200, provider
+        latest = TestClient(app).request(
             "GET",
-            "/sec_filings_8k",
-            params={
-                "provider": "fmp",
-                "from": "2025-01-01",
-                "to": "2025-01-31",
-                "page": 1,
-                "limit": 100,
-            },
+            "/fundraising_latest",
+            params={"provider": "fmp_cached", "page": 2, "limit": 5},
             json={},
         )
-    assert accepted.status_code == 200
+        assert latest.status_code == 200
 
 
 def test_missing_corporate_records_remain_empty():

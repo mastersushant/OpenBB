@@ -15,6 +15,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP analyst ratings and recommendations.")
 
 
@@ -34,22 +36,38 @@ async def _dispatch(
     )
 
 
-async def _reject_unknown(request: Request) -> None:
-    unknown = set(request.query_params) - {"provider", "symbol"}
-    if unknown:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Unknown query arguments: {', '.join(sorted(unknown))}",
-        )
+def _reject_unknown(
+    arguments: frozenset[str], cached_arguments: frozenset[str], model: str = ""
+):
+    async def dependency(request: Request) -> None:
+        provider = effective_provider(request, model)
+        allowed = cached_arguments if provider == "fmp_cached" else arguments
+        unknown = set(request.query_params) - {"provider"} - allowed
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Unknown query arguments: {', '.join(sorted(unknown))}",
+            )
+
+    return dependency
 
 
-def _command(model: str, description: str):
+def _command(
+    model: str,
+    description: str,
+    arguments: frozenset[str] = frozenset({"symbol"}),
+    cached_arguments: frozenset[str] | None = None,
+):
     def decorator(func):
         func.__doc__ = description
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown)],
+            dependencies=[
+                Depends(
+                    _reject_unknown(arguments, cached_arguments or arguments, model)
+                )
+            ],
             examples=[APIEx(parameters={"provider": "fmp_cached", "symbol": "AAPL"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -83,7 +101,12 @@ async def ratings_snapshot(
     return await _dispatch(**locals())
 
 
-@_command("RatingsHistorical", "Get historical ratings.")
+@_command(
+    "RatingsHistorical",
+    "Get historical ratings.",
+    frozenset({"symbol"}),
+    frozenset({"symbol", "limit"}),
+)
 async def ratings_historical(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -113,7 +136,12 @@ async def grades(
     return await _dispatch(**locals())
 
 
-@_command("GradesHistorical", "Get historical analyst grade counts.")
+@_command(
+    "GradesHistorical",
+    "Get historical analyst grade counts.",
+    frozenset({"symbol"}),
+    frozenset({"symbol", "limit"}),
+)
 async def grades_historical(
     cc: CommandContext,
     provider_choices: ProviderChoices,

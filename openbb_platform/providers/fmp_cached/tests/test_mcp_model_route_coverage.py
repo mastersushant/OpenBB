@@ -1,4 +1,4 @@
-"""End-to-end contract gate for all 181 FMP Cached registrations."""
+"""End-to-end contract gate for all 193 FMP Cached registrations."""
 
 import hashlib
 import importlib
@@ -43,7 +43,7 @@ def _route_models(router) -> set[str]:
     }
 
 
-def test_all_181_provider_models_have_typed_routes():
+def test_all_193_provider_models_have_typed_routes():
     """Legacy plus provider-owned routes cover the complete denominator."""
     registered = set(fmp_cached_provider.fetcher_dict)
     manifest = {row["model"] for row in _manifest()}
@@ -55,9 +55,9 @@ def test_all_181_provider_models_have_typed_routes():
         and route.openapi_extra.get("model") in registered
         and not route.path.startswith("/fmp_cached/")
     }
-    assert len(registered) == 181
+    assert len(registered) == 193  # 181 + the 12 of #1307
     assert len(legacy) == 70
-    assert len(manifest) == 112
+    assert len(manifest) == 124  # 112 + the 12 of #1307
     assert legacy & manifest == {"RiskPremium"}
     assert legacy | manifest == registered
 
@@ -106,7 +106,7 @@ def test_eight_gap_batches_are_disjoint_and_equal_original_111():
             assert batch.isdisjoint(other)
     union = set().union(*batches)
     manifest = {row["model"] for row in _manifest()}
-    assert len(union) == 111
+    assert len(union) == 111 + 12  # the audited gap plus the 12 of #1307
     assert union == manifest - {"StockList"}
 
 
@@ -178,6 +178,7 @@ async def test_every_provider_owned_command_is_callable_with_synthetic_data(row)
         "from": "2025-01-01",
         "to": "2025-01-31",
         "sicCode": "3571",
+        "company": "Alpha",
     }
     python_names = {
         "from": "from_date",

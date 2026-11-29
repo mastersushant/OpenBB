@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP corporate and SEC reference data.")
 
 
@@ -39,9 +41,10 @@ async def _dispatch(
 def _reject_unknown(
     arguments: set[str],
     cached_arguments: set[str] | None = None,
+    model: str = "",
 ) -> Callable:
     async def dependency(request: Request) -> None:
-        provider = request.query_params.get("provider")
+        provider = effective_provider(request, model)
         allowed = (
             cached_arguments
             if provider == "fmp_cached" and cached_arguments is not None
@@ -70,13 +73,14 @@ def _command(
             ("symbol", "AAPL"),
             ("cik", "0000320193"),
             ("name", "Alpha Holdings"),
+            ("company", "Apple"),
         ):
             if argument in (cached_arguments or arguments):
                 parameters[argument] = value
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters=parameters)],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -128,7 +132,7 @@ async def crowdfunding_offerings(
     "CrowdfundingOfferingsLatest",
     "Get latest crowdfunding offerings.",
     {"page", "limit"},
-    set(),
+    {"page", "limit"},
 )
 async def crowdfunding_offerings_latest(
     cc: CommandContext,
@@ -149,7 +153,12 @@ async def crowdfunding_offerings_search(
     return await _dispatch(**locals())
 
 
-@_command("DelistedCompanies", "List delisted companies.", {"page", "limit"}, set())
+@_command(
+    "DelistedCompanies",
+    "List delisted companies.",
+    {"page", "limit"},
+    {"page", "limit"},
+)
 async def delisted_companies(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -170,7 +179,10 @@ async def fundraising(
 
 
 @_command(
-    "FundraisingLatest", "Get latest fundraising records.", {"page", "limit"}, set()
+    "FundraisingLatest",
+    "Get latest fundraising records.",
+    {"page", "limit"},
+    {"page", "limit"},
 )
 async def fundraising_latest(
     cc: CommandContext,
@@ -230,7 +242,7 @@ async def ipos_prospectus(
     "MergersAcquisitionsLatest",
     "Get latest M&A records.",
     {"page", "limit"},
-    set(),
+    {"page", "limit"},
 )
 async def mergers_acquisitions_latest(
     cc: CommandContext,
@@ -255,7 +267,7 @@ async def mergers_acquisitions_search(
     "SecFilings8K",
     "List SEC 8-K filings by page.",
     {"from", "to", "page", "limit"},
-    {"page"},
+    {"from", "to", "page", "limit"},
 )
 async def sec_filings_8k(
     cc: CommandContext,
@@ -278,6 +290,104 @@ async def sec_profile(
 
 @_command("StandardIndustrialClassificationList", "List SIC references.", set())
 async def standard_industrial_classification_list(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "InsiderTradingLatest",
+    "Get the latest insider filings.",
+    {"page", "limit", "date"},
+)
+async def insider_trading_latest(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "InsiderTradingReportingName",
+    "Search insiders by reporting name.",
+    {"name"},
+)
+async def insider_trading_reporting_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "InsiderTradingTransactionTypes",
+    "List insider transaction types.",
+    set(),
+)
+async def insider_trading_transaction_types(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SecCompanySearchCik",
+    "Search SEC registrants by CIK.",
+    {"cik"},
+)
+async def sec_company_search_cik(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SecCompanySearchSymbol",
+    "Search SEC registrants by symbol.",
+    {"symbol"},
+)
+async def sec_company_search_symbol(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "SecCompanySearchName",
+    "Search SEC registrants by company name.",
+    {"company"},
+)
+async def sec_company_search_name(
+    cc: CommandContext,
+    provider_choices: ProviderChoices,
+    standard_params: StandardParams,
+    extra_params: ExtraParams,
+) -> OBBject:
+    return await _dispatch(**locals())
+
+
+@_command(
+    "EmployeeCount",
+    "Get the employee count from the latest filings.",
+    {"symbol", "limit"},
+)
+async def employee_count(
     cc: CommandContext,
     provider_choices: ProviderChoices,
     standard_params: StandardParams,

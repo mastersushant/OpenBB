@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP sector and industry performance.")
 
 
@@ -39,9 +41,10 @@ async def _dispatch(
 def _reject_unknown(
     arguments: set[str],
     cached_arguments: set[str] | None = None,
+    model: str = "",
 ) -> Callable:
     async def dependency(request: Request) -> None:
-        provider = request.query_params.get("provider")
+        provider = effective_provider(request, model)
         allowed = (
             cached_arguments
             if provider == "fmp_cached" and cached_arguments is not None
@@ -68,7 +71,7 @@ def _command(
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters={"provider": "fmp_cached"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -82,7 +85,12 @@ def _command(
     return decorator
 
 
-@_command("SectorPerformanceSnapshot", "Get a sector performance snapshot.", {"date"})
+@_command(
+    "SectorPerformanceSnapshot",
+    "Get a sector performance snapshot.",
+    {"date"},
+    {"date", "exchange", "sector"},
+)
 async def sector_performance_snapshot(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -93,7 +101,10 @@ async def sector_performance_snapshot(
 
 
 @_command(
-    "IndustryPerformanceSnapshot", "Get an industry performance snapshot.", {"date"}
+    "IndustryPerformanceSnapshot",
+    "Get an industry performance snapshot.",
+    {"date"},
+    {"date", "exchange", "industry"},
 )
 async def industry_performance_snapshot(
     cc: CommandContext,
@@ -104,7 +115,12 @@ async def industry_performance_snapshot(
     return await _dispatch(**locals())
 
 
-@_command("SectorPeSnapshot", "Get a sector PE snapshot.", {"date"})
+@_command(
+    "SectorPeSnapshot",
+    "Get a sector PE snapshot.",
+    {"date"},
+    {"date", "exchange", "sector"},
+)
 async def sector_pe_snapshot(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -114,7 +130,12 @@ async def sector_pe_snapshot(
     return await _dispatch(**locals())
 
 
-@_command("IndustryPeSnapshot", "Get an industry PE snapshot.", {"date"})
+@_command(
+    "IndustryPeSnapshot",
+    "Get an industry PE snapshot.",
+    {"date"},
+    {"date", "exchange", "industry"},
+)
 async def industry_pe_snapshot(
     cc: CommandContext,
     provider_choices: ProviderChoices,
@@ -128,7 +149,7 @@ async def industry_pe_snapshot(
     "HistoricalSectorPerformance",
     "Get historical sector performance.",
     {"sector", "from", "to"},
-    {"sector"},
+    {"sector", "from", "to", "exchange"},
 )
 async def historical_sector_performance(
     cc: CommandContext,
@@ -143,7 +164,7 @@ async def historical_sector_performance(
     "HistoricalIndustryPerformance",
     "Get historical industry performance.",
     {"industry", "from", "to"},
-    {"industry"},
+    {"industry", "from", "to", "exchange"},
 )
 async def historical_industry_performance(
     cc: CommandContext,
@@ -158,7 +179,7 @@ async def historical_industry_performance(
     "HistoricalSectorPe",
     "Get historical sector PE.",
     {"sector", "from", "to"},
-    {"sector"},
+    {"sector", "from", "to", "exchange"},
 )
 async def historical_sector_pe(
     cc: CommandContext,
@@ -173,7 +194,7 @@ async def historical_sector_pe(
     "HistoricalIndustryPe",
     "Get historical industry PE.",
     {"industry", "from", "to"},
-    {"industry"},
+    {"industry", "from", "to", "exchange"},
 )
 async def historical_industry_pe(
     cc: CommandContext,
