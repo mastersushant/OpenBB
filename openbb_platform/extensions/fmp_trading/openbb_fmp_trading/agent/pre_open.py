@@ -44,7 +44,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from openbb_fmp_trading.agent.backend import AgentBackend, ToolCall
+from openbb_fmp_trading.agent.backend import (
+    PRE_OPEN_CAPS,
+    AgentBackend,
+    ToolCall,
+    enforce_token_caps,
+)
 from openbb_fmp_trading.agent.errors import (
     AgentUnavailable,
     InjectionRejected,
@@ -252,14 +257,16 @@ class PreOpenAgentTurn:
                 budget=self.bandwidth,
                 temperature=0.0,  # A6: reproducibility + audit
                 max_iterations=8,  # A4: cap tool-call round-trips
-                max_tokens=4096,
+                max_tokens=PRE_OPEN_CAPS.max_output,
             )
+            enforce_token_caps(tool_call, PRE_OPEN_CAPS)
             # A4: reconcile bandwidth against actual usage
             if getattr(tool_call, "output_tokens", None) is not None:
                 actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
                 if hasattr(self.bandwidth, "reconcile"):
                     self.bandwidth.reconcile(estimated=8000, actual=actual)
         except AgentUnavailable as exc:
+            tool_call = None  # cap-rejected output must not be used (#140)
             source_error = exc
             logger.info("PreOpenAgentTurn: agent unavailable (%s); using fallback", exc)
         except Exception as exc:  # noqa: BLE001 — security-review #3

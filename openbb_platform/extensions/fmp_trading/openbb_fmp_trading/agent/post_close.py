@@ -28,7 +28,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from openbb_fmp_trading.agent.backend import AgentBackend, ToolCall
+from openbb_fmp_trading.agent.backend import (
+    POST_CLOSE_CAPS,
+    AgentBackend,
+    ToolCall,
+    enforce_token_caps,
+)
 from openbb_fmp_trading.agent.errors import AgentUnavailable
 from openbb_fmp_trading.models.config import DailyConfig
 from openbb_fmp_trading.models.journal_events import (
@@ -159,15 +164,19 @@ class PostCloseAgentTurn:
                 budget=self.bandwidth,
                 temperature=0.0,
                 max_iterations=8,
-                max_tokens=8192,
+                max_tokens=POST_CLOSE_CAPS.max_output,
             )
+            enforce_token_caps(tool_call, POST_CLOSE_CAPS)
             if getattr(tool_call, "output_tokens", None) is not None:
                 actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
                 if hasattr(self.bandwidth, "reconcile"):
                     self.bandwidth.reconcile(estimated=12000, actual=actual)
         except AgentUnavailable as exc:
+            tool_call = None  # cap-rejected output must not be used (#140)
             source_error = exc
-            logger.info("PostCloseAgentTurn: agent unavailable (%s); using narrator", exc)
+            logger.info(
+                "PostCloseAgentTurn: agent unavailable (%s); using narrator", exc
+            )
 
         # --- Validate LLM output ---
         if tool_call is not None:
@@ -183,7 +192,8 @@ class PostCloseAgentTurn:
                 source_error = exc
                 logger.warning(
                     "PostCloseAgentTurn: LLM output failed validation "
-                    "(%s); falling through to narrator", exc,
+                    "(%s); falling through to narrator",
+                    exc,
                 )
 
         # --- Fallback path (delivers #84 narrator) ---
@@ -302,9 +312,7 @@ class PostCloseAgentTurn:
     # State persistence — always fires, even on fallback
     # ------------------------------------------------------------------
 
-    def _persist_state(
-        self, report: EndOfDayReport, metrics: SessionMetrics
-    ) -> None:
+    def _persist_state(self, report: EndOfDayReport, metrics: SessionMetrics) -> None:
         """Write last_watchlist, last_plan, last_session_summary.
 
         Tomorrow's pre-open fallback path relies on these being present;

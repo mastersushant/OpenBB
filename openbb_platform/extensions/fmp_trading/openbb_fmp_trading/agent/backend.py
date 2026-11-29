@@ -21,7 +21,7 @@ the fallback decisions.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from openbb_fmp_trading.agent.errors import AgentUnavailable
@@ -56,6 +56,35 @@ class ToolCall:
     tool_call_count: int = 1
 
 
+@dataclass(frozen=True)
+class TokenCaps:
+    """Hard per-turn token ceilings (#140)."""
+
+    max_input: int
+    max_output: int
+
+
+PRE_OPEN_CAPS = TokenCaps(max_input=50_000, max_output=2_000)
+POST_CLOSE_CAPS = TokenCaps(max_input=30_000, max_output=4_000)
+
+
+def enforce_token_caps(tool_call: ToolCall, caps: TokenCaps) -> ToolCall:
+    """Reject a turn whose reported usage exceeds ``caps``.
+
+    Raises :class:`AgentUnavailable` so the turn wrapper takes its
+    deterministic fallback path. Unreported (``None``) usage passes.
+    """
+    if (tool_call.input_tokens or 0) > caps.max_input:
+        raise AgentUnavailable(
+            f"input tokens {tool_call.input_tokens} exceed cap {caps.max_input}"
+        )
+    if (tool_call.output_tokens or 0) > caps.max_output:
+        raise AgentUnavailable(
+            f"output tokens {tool_call.output_tokens} exceed cap {caps.max_output}"
+        )
+    return tool_call
+
+
 class AgentBackend(Protocol):
     """One-shot LLM call with forced structured output via a required final tool.
 
@@ -82,8 +111,7 @@ class AgentBackend(Protocol):
         temperature: float = 0.0,
         max_iterations: int = 8,
         max_tokens: int = 4096,
-    ) -> ToolCall:
-        ...
+    ) -> ToolCall: ...
 
 
 @dataclass
@@ -179,14 +207,16 @@ class AlwaysUnavailableBackend:
         max_iterations: int = 8,
         max_tokens: int = 4096,
     ) -> ToolCall:
-        raise AgentUnavailable(
-            "AlwaysUnavailableBackend refuses every call by design"
-        )
+        raise AgentUnavailable("AlwaysUnavailableBackend refuses every call by design")
 
 
 __all__ = [
     "AgentBackend",
     "AlwaysUnavailableBackend",
     "ClaudeAgentBackend",
+    "POST_CLOSE_CAPS",
+    "PRE_OPEN_CAPS",
+    "TokenCaps",
     "ToolCall",
+    "enforce_token_caps",
 ]
