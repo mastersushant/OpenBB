@@ -36,6 +36,7 @@ Defense stack (design-spec §4.3 + §6.6):
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,7 +50,7 @@ from openbb_fmp_trading.agent.errors import (
     InjectionRejected,
     RiskOverrideLoosening,
 )
-from openbb_fmp_trading.models.config import DailyConfig, RiskConfig
+from openbb_fmp_trading.models.config import DailyConfig
 from openbb_fmp_trading.models.journal_events import (
     AgentFallbackEvent,
     DailyPlanCommittedEvent,
@@ -201,6 +202,21 @@ class PreOpenAgentTurn:
     def __post_init__(self) -> None:
         # Cache the prompt once per turn instance rather than per run().
         self._system_prompt = _load_prompt(PRE_OPEN_PROMPT_VERSION)
+        self._run_session_id: str | None = None
+
+    def _session_id_for(self, plan: DailyPlan) -> str:
+        """Per-run journal session id (#181): unique per run, stable within it.
+
+        Format ``s<YYYYMMDD><HHMMSS>-<6 hex>`` keeps the ``s<date>`` prefix
+        that report parsing relies on while distinguishing same-day restarts.
+        Reset at the start of every :meth:`run`.
+        """
+        if self._run_session_id is None:
+            now = datetime.now(timezone.utc)
+            self._run_session_id = (
+                f"s{plan.trading_date:%Y%m%d}{now:%H%M%S}-{uuid.uuid4().hex[:6]}"
+            )
+        return self._run_session_id
 
     # ------------------------------------------------------------------
     # Entry point
@@ -220,6 +236,7 @@ class PreOpenAgentTurn:
             defenses applied) or from the deterministic fallback path.
         """
         as_of = as_of or datetime.now(timezone.utc)
+        self._run_session_id = None  # fresh id per run (#181)
 
         tool_call: ToolCall | None = None
         source_error: Exception | None = None
@@ -346,7 +363,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             PromptInjectionRejectedEvent(
                 ts=datetime.now(timezone.utc),
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "defense_layer": "watchlist_size_cap",
                     "field": "watchlist",
@@ -382,7 +399,7 @@ class PreOpenAgentTurn:
             self.journal.write(
                 PromptInjectionRejectedEvent(
                     ts=datetime.now(timezone.utc),
-                    session_id=str(plan.trading_date),
+                    session_id=self._session_id_for(plan),
                     payload={
                         "defense_layer": "tradable_universe",
                         "field": "watchlist",
@@ -542,7 +559,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             PromptInjectionRejectedEvent(
                 ts=datetime.now(timezone.utc),
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "defense_layer": "risk_clamp",
                     "field_count": len(violations),
@@ -654,7 +671,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             AgentFallbackEvent(
                 ts=as_of,
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "turn": "pre_open",
                     "reason": "agent_unavailable_or_invalid_output",
@@ -677,7 +694,7 @@ class PreOpenAgentTurn:
         self.journal.write(
             DailyPlanCommittedEvent(
                 ts=datetime.now(timezone.utc),
-                session_id=str(plan.trading_date),
+                session_id=self._session_id_for(plan),
                 payload={
                     "agent_backend": plan.agent_backend,
                     "is_deterministic_fallback": plan.is_deterministic_fallback,
@@ -762,7 +779,8 @@ class PreOpenAgentTurn:
 
     def _tools(self) -> list:
         """Return the tool set for this turn. Lazy import per A3 — the
-        registry stays off the core import path."""
+        registry stays off the core import path.
+        """
         from openbb_fmp_trading.agent.tool_registry import PRE_OPEN_TOOLS
 
         return list(PRE_OPEN_TOOLS)
