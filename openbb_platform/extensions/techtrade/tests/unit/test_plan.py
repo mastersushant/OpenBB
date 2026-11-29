@@ -253,3 +253,73 @@ def test_materialize_orders_flat_plan_is_empty():
         level_fetcher=_level_fetcher(),
     )
     assert materialize_orders(plans[0]) == []
+
+
+# --- #9 limit entry option -----------------------------------------------------------------
+
+
+def _levels3(ema_fast):
+    def _fetch(symbol: str, *, as_of: date):
+        return _ENTRY, _ATR, ema_fast
+
+    return _fetch
+
+
+def _plan_with_ema(ema_fast, preset="trend_follow", direction="long"):
+    return build_plans(
+        symbols=["AAA"], preset=preset, risk=0.01, as_of=_AS_OF,
+        signal_fetcher=_signal_fetcher(_signal("AAA", direction)),
+        level_fetcher=_levels3(ema_fast),
+    )[0]
+
+
+def test_limit_entry_uses_ema_when_above_entry_minus_atr():
+    """EMA-20 120.00 > entry-ATR 119.50 -> limit 120.00; 416 sh at 2.40 stop distance; 3.75R."""
+    rec = _plan_with_ema(120.0).recommendation
+    assert rec.entry_price == _ENTRY  # market entry unchanged
+    assert rec.entry_limit_price == Decimal("120.00")
+    assert rec.entry_limit_expiry_bars == 3
+    assert rec.limit_position_size == Decimal("416")  # floor(1000 / 2.40)
+    assert rec.limit_position_size > rec.position_size  # tighter stop -> more shares
+    assert rec.limit_risk_reward == 3.75
+
+
+def test_limit_entry_falls_back_to_entry_minus_atr():
+    """EMA-20 far below -> limit = entry - ATR = 119.50; 526 sh at 1.90 distance."""
+    rec = _plan_with_ema(118.0).recommendation
+    assert rec.entry_limit_price == Decimal("119.50")
+    assert rec.limit_position_size == Decimal("526")
+
+
+def test_limit_entry_absent_for_breakout_flat_or_missing_ema():
+    """Breakout preset, flat signal, no EMA, or EMA above the market entry -> no limit."""
+    for plan in (
+        _plan_with_ema(120.0, preset="breakout"),
+        _plan_with_ema(120.0, direction="flat"),
+        _plan_with_ema(None),
+        _plan_with_ema(125.0),
+        _long_plan(),  # legacy 2-tuple level_fetcher
+    ):
+        rec = plan.recommendation
+        assert rec.entry_limit_price is None
+        assert rec.limit_position_size is None
+        assert rec.limit_risk_reward is None
+
+
+def test_limit_entry_old_plan_json_still_loads():
+    """A serialized plan from before #9 (no limit fields) validates with market-only defaults."""
+    data = json.loads(json.dumps(to_jsonable(_long_plan())))
+    for key in (
+        "entry_limit_price", "entry_limit_expiry_bars",
+        "limit_position_size", "limit_risk_reward",
+    ):
+        data["recommendation"].pop(key, None)
+    rec = TradePlan.model_validate(data).recommendation
+    assert rec.entry_limit_price is None and rec.entry_limit_expiry_bars == 3
+
+
+def test_limit_entry_round_trips_through_jsonable():
+    """The populated limit fields survive a JSON round-trip."""
+    plan = _plan_with_ema(120.0)
+    again = TradePlan.model_validate(json.loads(json.dumps(to_jsonable(plan))))
+    assert again.recommendation.entry_limit_price == Decimal("120.00")

@@ -212,6 +212,19 @@ SHEET_SPEC: dict[str, list[ColumnSpec]] = {
         ),
         ColumnSpec("R:R", lambda p: _rec(p).risk_reward, number_format=_RR_FMT),
         ColumnSpec("Shares", lambda p: _rec(p).position_size, number_format=_QTY_FMT),
+        ColumnSpec(
+            "Limit Entry",
+            lambda p: _rec(p).entry_limit_price,
+            number_format=_CURRENCY_FMT,
+        ),
+        ColumnSpec(
+            "Limit Shares",
+            lambda p: _rec(p).limit_position_size,
+            number_format=_QTY_FMT,
+        ),
+        ColumnSpec(
+            "Limit R:R", lambda p: _rec(p).limit_risk_reward, number_format=_RR_FMT
+        ),
         ColumnSpec("Reasoning", lambda p: _truncate(_rec(p).reasoning)),
     ],
     "Levels": [

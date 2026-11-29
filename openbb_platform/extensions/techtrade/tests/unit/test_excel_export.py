@@ -805,3 +805,11 @@ def test_export_logs_warning_when_env_optin_honored(
     combined = "\n".join(r.getMessage() for r in warnings)
     assert "TECHTRADE_EXPORT_ALLOW_ABSOLUTE" in combined
     assert str(absolute) in combined or str(absolute.resolve()) in combined
+
+
+def test_recommendations_sheet_has_limit_entry_columns():
+    """#9: the Recommendations sheet exposes Limit Entry / Limit Shares / Limit R:R."""
+    from openbb_techtrade.reporting.excel_export import SHEET_SPEC
+
+    names = [c.header for c in SHEET_SPEC["Recommendations"]]
+    assert {"Limit Entry", "Limit Shares", "Limit R:R"} <= set(names)
