@@ -17,6 +17,10 @@ against a tradable universe (the report is retrospective, not
 prescriptive).
 """
 
+# Optional SDK / sibling-module imports are deliberately lazy so the agent
+# extra stays gated and core import stays light.
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import logging
@@ -124,6 +128,8 @@ class PostCloseAgentTurn:
     scope: str = "default"
 
     def __post_init__(self) -> None:
+        """Cache the system prompt once per turn instance."""
+        # pylint: disable=attribute-defined-outside-init
         self._system_prompt = _load_prompt(POST_CLOSE_PROMPT_VERSION)
 
     # ------------------------------------------------------------------
@@ -158,6 +164,7 @@ class PostCloseAgentTurn:
         # --- Attempt LLM call ---
         try:
             self.bandwidth.charge_agent_turn_budget(estimated_tokens=12000)
+            # pylint: disable-next=assignment-from-no-return
             tool_call = self.backend.run_turn(
                 system_prompt=self._system_prompt,
                 user_prompt=self._build_user_prompt(session_id, session_date, metrics),

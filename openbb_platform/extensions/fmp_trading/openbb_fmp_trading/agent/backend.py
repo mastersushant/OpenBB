@@ -19,6 +19,10 @@ wrappers (``pre_open.py``, ``post_close.py``) own the retry loop and
 the fallback decisions.
 """
 
+# Optional SDK / sibling-module imports are deliberately lazy so the agent
+# extra stays gated and core import stays light.
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import json
@@ -105,7 +109,7 @@ class AgentBackend(Protocol):
     to the turn wrapper.
     """
 
-    def run_turn(
+    def run_turn(  # pylint: disable=too-many-positional-arguments
         self,
         system_prompt: str,
         user_prompt: str,
@@ -115,7 +119,9 @@ class AgentBackend(Protocol):
         temperature: float = 0.0,
         max_iterations: int = 8,
         max_tokens: int = 4096,
-    ) -> ToolCall: ...
+    ) -> ToolCall:
+        """Run one bounded turn and return the required final tool call."""
+        ...
 
 
 MODEL_ENV_VAR = "OPENBB_FMP_TRADING_AGENT_MODEL"
@@ -171,7 +177,7 @@ class ClaudeAgentBackend:
         # or placed in prompts (6.3 API-key handling invariant).
         self.client = Anthropic(timeout=self.timeout)
 
-    def run_turn(
+    def run_turn(  # pylint: disable=too-many-positional-arguments,unused-argument
         self,
         system_prompt: str,
         user_prompt: str,
@@ -301,7 +307,7 @@ class AlwaysUnavailableBackend:
       fallback paths.
     """
 
-    def run_turn(
+    def run_turn(  # pylint: disable=too-many-positional-arguments
         self,
         system_prompt: str,
         user_prompt: str,
@@ -312,6 +318,7 @@ class AlwaysUnavailableBackend:
         max_iterations: int = 8,
         max_tokens: int = 4096,
     ) -> ToolCall:
+        """Refuse the turn by raising :class:`AgentUnavailable`."""
         raise AgentUnavailable("AlwaysUnavailableBackend refuses every call by design")
 
 

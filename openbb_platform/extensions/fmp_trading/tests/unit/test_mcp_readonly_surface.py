@@ -78,7 +78,7 @@ class TestMCPSurfaceUnionMinusSubmits:
 
         expected = set()
         for t in list(tr.PRE_OPEN_TOOLS) + list(tr.POST_CLOSE_TOOLS):
-            if t.name in ("submit_daily_plan", "submit_end_of_day_md"):
+            if t.name.startswith("submit_"):
                 continue
             expected.add(t.name)
 
@@ -343,6 +343,8 @@ class TestConcreteMCPHandlers:
         [
             "submit_daily_plan",
             "submit_end_of_day_md",
+            "submit_preset_review",
+            "submit_next_day_hints",
             "submit_order",
             "cancel_order",
         ],

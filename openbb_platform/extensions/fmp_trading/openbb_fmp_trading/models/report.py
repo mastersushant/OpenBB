@@ -122,9 +122,7 @@ class SessionMetrics(Data):
         default_factory=dict,
         description="Per-gate (G1..G8) count of RiskManager vetoes today.",
     )
-    fill_count: int = Field(
-        default=0, description="Total fill events in the journal."
-    )
+    fill_count: int = Field(default=0, description="Total fill events in the journal.")
     order_count: int = Field(
         default=0, description="Total order events in the journal."
     )

@@ -33,6 +33,10 @@ Defense stack (design-spec §4.3 + §6.6):
   emits :class:`AgentFallbackEvent` + CLI ``WARN``.
 """
 
+# Optional SDK / sibling-module imports are deliberately lazy so the agent
+# extra stays gated and core import stays light.
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import logging
@@ -156,17 +160,16 @@ def _sanitize_summary(summary: dict) -> dict:
         elif key in ("fill_count", "order_count"):
             if isinstance(value, int):
                 out[key] = value
-        elif key == "veto_counts":
-            if isinstance(value, dict):
-                cleaned = {}
-                for gate, count in value.items():
-                    if (
-                        isinstance(gate, str)
-                        and len(gate) <= _SANE_IDENTIFIER_MAX_LEN
-                        and isinstance(count, int)
-                    ):
-                        cleaned[gate] = count
-                out[key] = cleaned
+        elif key == "veto_counts" and isinstance(value, dict):
+            cleaned = {}
+            for gate, count in value.items():
+                if (
+                    isinstance(gate, str)
+                    and len(gate) <= _SANE_IDENTIFIER_MAX_LEN
+                    and isinstance(count, int)
+                ):
+                    cleaned[gate] = count
+            out[key] = cleaned
     return out
 
 
@@ -205,6 +208,8 @@ class PreOpenAgentTurn:
     scope: str = "default"
 
     def __post_init__(self) -> None:
+        """Cache the system prompt and reset per-run state."""
+        # pylint: disable=attribute-defined-outside-init
         # Cache the prompt once per turn instance rather than per run().
         self._system_prompt = _load_prompt(PRE_OPEN_PROMPT_VERSION)
         self._run_session_id: str | None = None
@@ -218,7 +223,7 @@ class PreOpenAgentTurn:
         """
         if self._run_session_id is None:
             now = datetime.now(timezone.utc)
-            self._run_session_id = (
+            self._run_session_id = (  # pylint: disable=attribute-defined-outside-init
                 f"s{plan.trading_date:%Y%m%d}{now:%H%M%S}-{uuid.uuid4().hex[:6]}"
             )
         return self._run_session_id
@@ -241,7 +246,7 @@ class PreOpenAgentTurn:
             defenses applied) or from the deterministic fallback path.
         """
         as_of = as_of or datetime.now(timezone.utc)
-        self._run_session_id = None  # fresh id per run (#181)
+        self._run_session_id = None  # fresh id per run (#181)  # pylint: disable=attribute-defined-outside-init
 
         tool_call: ToolCall | None = None
         source_error: Exception | None = None
@@ -312,6 +317,7 @@ class PreOpenAgentTurn:
     def _call_backend(self, user_prompt: str) -> ToolCall:
         """One backend turn: bandwidth pre-charge, caps, reconcile (A4, #140)."""
         self.bandwidth.charge_agent_turn_budget(estimated_tokens=8000)
+        # pylint: disable-next=assignment-from-no-return
         tool_call = self.backend.run_turn(
             system_prompt=self._system_prompt,
             user_prompt=user_prompt,
@@ -343,7 +349,9 @@ class PreOpenAgentTurn:
     # LLM output validation + P0 defense stack
     # ------------------------------------------------------------------
 
-    def _validate_and_defend(self, tool_call: ToolCall, as_of: datetime) -> DailyPlan:
+    def _validate_and_defend(
+        self, tool_call: ToolCall, as_of: datetime  # pylint: disable=unused-argument
+    ) -> DailyPlan:
         """Parse + defend the LLM's ``submit_daily_plan`` args.
 
         Runs in this order — earlier defenses catch cheaper failures:
@@ -625,7 +633,9 @@ class PreOpenAgentTurn:
     # T2 pre-flight prune (placeholder shipping — full impl in a follow-up)
     # ------------------------------------------------------------------
 
-    def _preflight_prune(self, plan: DailyPlan, as_of: datetime) -> DailyPlan:
+    def _preflight_prune(
+        self, plan: DailyPlan, as_of: datetime  # pylint: disable=unused-argument
+    ) -> DailyPlan:
         """T2: at 09:25 ET drop halted / gapped / illiquid symbols.
 
         P3.1 shipping: **placeholder** that returns the plan unchanged
