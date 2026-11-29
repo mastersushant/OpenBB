@@ -70,7 +70,8 @@ def _fetch_category(
 def _default_profile_client() -> Callable[..., Any]:
     from openbb import obb  # pylint: disable=import-outside-toplevel
 
-    return lambda symbol, provider=PROVIDER: obb.equity.profile(
+    # obb is a dynamic router tree; mypy sees a BaseApp | Extensions union.
+    return lambda symbol, provider=PROVIDER: obb.equity.profile(  # type: ignore[union-attr]
         symbol=symbol, provider=provider
     )
 
@@ -89,7 +90,7 @@ def build_snapshot(  # pylint: disable=R0913,R0917,R0914
     if discovery_client is None:
         from openbb import obb  # pylint: disable=import-outside-toplevel
 
-        discovery_client = obb.equity.discovery
+        discovery_client = obb.equity.discovery  # type: ignore[union-attr]
 
     movers: list[MoverRow] = []
     for key, method, mover_type in _CATEGORIES:

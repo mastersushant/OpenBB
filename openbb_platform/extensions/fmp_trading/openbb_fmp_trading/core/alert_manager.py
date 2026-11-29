@@ -12,6 +12,7 @@ completed ticks only (P3) and never mutates positions (P7).
 
 from __future__ import annotations
 
+import builtins
 import logging
 import uuid
 from collections.abc import Callable
@@ -62,7 +63,7 @@ class AlertManager:
         self._alerts[alert.id] = alert
         return alert
 
-    def list(self, active_only: bool = True) -> list[Alert]:
+    def list(self, active_only: bool = True) -> builtins.list[Alert]:
         """Return registered alerts (active only by default)."""
         return [a for a in self._alerts.values() if a.is_active or not active_only]
 
@@ -72,13 +73,13 @@ class AlertManager:
         self._warned_deferred.discard(alert_id)
         return self._alerts.pop(alert_id, None) is not None
 
-    def history(self) -> list[AlertEvent]:
+    def history(self) -> builtins.list[AlertEvent]:
         """Every event fired this session, oldest first."""
         return list(self._history)
 
     # ---- Evaluation ------------------------------------------------------
 
-    def evaluate(self, tick: TickData) -> list[AlertEvent]:
+    def evaluate(self, tick: TickData) -> builtins.list[AlertEvent]:
         """Evaluate all active alerts against one tick and deliver fired events."""
         events: list[AlertEvent] = []
         for alert in list(self._alerts.values()):
