@@ -8,7 +8,8 @@ deterministic and delivery stays within the NG7 sinks owned by the manager.
 # from __future__ import annotations  # removed: breaks FastAPI OBBject resolution (#824)
 # pylint: disable=redefined-builtin
 
-from decimal import Decimal
+import math
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from openbb_core.app.model.example import APIEx
@@ -27,6 +28,28 @@ from openbb_fmp_trading.models.session_state import TickData
 router = Router(prefix="/alert")
 
 
+def _clean_symbol(symbol: str) -> str:
+    cleaned = (symbol or "").strip()
+    if not cleaned:
+        raise ValueError("symbol must not be empty")
+    return cleaned
+
+
+def _positive_price(price: str | float | Decimal) -> Decimal:
+    try:
+        value = Decimal(str(price))
+    except InvalidOperation as exc:
+        raise ValueError(f"price is not a number: {price!r}") from exc
+    if not value.is_finite() or value <= 0:
+        raise ValueError(f"price must be a positive number, got {price!r}")
+    return value
+
+
+def _require_positive(name: str, value: float) -> None:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive number, got {value!r}")
+
+
 def build_spec(  # pylint: disable=R0913,R0917
     kind: str,
     symbol: str,
@@ -38,15 +61,20 @@ def build_spec(  # pylint: disable=R0913,R0917
     avg_window: int = 20,
 ) -> AlertSpec:
     """Build an ``AlertSpec`` from flat parameters; ValueError on bad input."""
+    symbol = _clean_symbol(symbol)
     if kind == "price_threshold" and crosses and price is not None:
         return PriceThresholdSpec(
-            symbol=symbol, crosses=crosses, price=Decimal(str(price))
+            symbol=symbol, crosses=crosses, price=_positive_price(price)
         )
     if kind == "percent_change" and threshold_pct is not None and window:
+        _require_positive("threshold_pct", threshold_pct)
         return PercentChangeSpec(
             symbol=symbol, threshold_pct=threshold_pct, window=window
         )
     if kind == "volume_spike" and ratio_vs_avg is not None:
+        _require_positive("ratio_vs_avg", ratio_vs_avg)
+        if avg_window < 1:
+            raise ValueError(f"avg_window must be >= 1, got {avg_window}")
         return VolumeSpikeSpec(
             symbol=symbol, ratio_vs_avg=ratio_vs_avg, avg_window=avg_window
         )

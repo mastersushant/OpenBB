@@ -207,37 +207,10 @@ def _cmd_replay(args: argparse.Namespace) -> int:
 
 
 def _cmd_alert(args: argparse.Namespace) -> int:
-    """openbb-daytrade alert {create,list,delete} over the session AlertManager."""
-    from openbb_fmp_trading.core.alert_manager import get_manager
-    from openbb_fmp_trading.routers.alert_router import build_spec
+    """Delegate to ``cli.alert_cmd`` (persisted alert state)."""
+    from openbb_fmp_trading.cli.alert_cmd import cmd_alert
 
-    manager = get_manager()
-    if args.alert_cmd == "create":
-        try:
-            spec = build_spec(
-                args.kind,
-                args.symbol,
-                args.crosses,
-                args.price,
-                args.threshold_pct,
-                args.window,
-                args.ratio_vs_avg,
-                args.avg_window,
-            )
-        except ValueError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 2
-        print(manager.create(spec).id)
-        return 0
-    if args.alert_cmd == "list":
-        for a in manager.list(active_only=not args.all):
-            print(f"{a.id}  {a.spec.kind}  {a.spec.symbol}  fired={a.fired_count}")
-        return 0
-    if manager.delete(args.id):
-        print(f"deleted {args.id}")
-        return 0
-    print(f"ERROR: unknown alert id {args.id}", file=sys.stderr)
-    return 1
+    return cmd_alert(args)
 
 
 def main(argv: list[str] | None = None) -> int:

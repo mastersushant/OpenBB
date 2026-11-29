@@ -65,6 +65,11 @@ class AlertManager:
             self.agent_notify = agent_notify
             self._warned_unbound = False
 
+    def restore(self, alert: Alert) -> None:
+        """Re-register a previously persisted alert under its existing id."""
+        with self._lock:
+            self._alerts[alert.id] = alert
+
     # ---- CRUD ------------------------------------------------------------
 
     def create(self, spec: AlertSpec) -> Alert:
@@ -279,3 +284,20 @@ def get_manager() -> AlertManager:
 def reset_manager_for_tests() -> None:
     """Drop the process-wide manager so tests start clean."""
     _STATE.clear()
+
+
+def bind_session(
+    journal: Any, agent_notify: Callable[[AlertEvent], None] | None = None
+) -> AlertManager:
+    """Bind the process-wide manager's NG7 sinks to a session journal.
+
+    ``journal`` is the session's ``openbb_core_journal.JournalWriter`` (anything
+    with ``write(event)``). Alert events are written to it as ``alert``
+    ``JournalEvent``s. This MUST be called by ``IntradaySession`` at session
+    start (Phase 2 owner; not wired here) so router/CLI alerts reach the
+    journal. Until bound, the manager warns loudly and tags events
+    ``journal_skipped`` rather than dropping them silently.
+    """
+    manager = get_manager()
+    manager.bind_sinks(journal.write, agent_notify)
+    return manager
