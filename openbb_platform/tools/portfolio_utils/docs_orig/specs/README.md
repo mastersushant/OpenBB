@@ -44,6 +44,7 @@ flowchart LR
 | [populate_market_holidays.md](populate_market_holidays.md) | `populate_market_holidays.py` | DB loader | `market_holidays` |
 | [populate_cusip_map.md](populate_cusip_map.md) | `populate_cusip_map.py` | DB loader | `sec_13f_cusip_map` |
 | [refresh_cusip_figi.md](refresh_cusip_figi.md) | `refresh_cusip_figi.py` | DB loader (maintenance) | `sec_13f_cusip_map` |
+| [enrich_nport_isin_tickers.md](enrich_nport_isin_tickers.md) | `enrich_nport_isin_tickers.py` | DB loader (enrichment) | `sec_nport_holdings` |
 | [ingest_sec_13f.md](ingest_sec_13f.md) | `ingest_sec_13f.py` | DB loader | `sec_13f_holdings`, `sec_13f_cusip_map`, `sec_13f_ingest_runs` |
 | [fetch_position_history.md](fetch_position_history.md) | `fetch_position_history.py` | DB loader (cache) | `equity_historical` (via `fmp_cached`) |
 | [portfolio_stats.md](portfolio_stats.md) | `portfolio_stats.py` | Read | none (prints) |
