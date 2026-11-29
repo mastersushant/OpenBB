@@ -26,8 +26,8 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
 from openbb_fmp.models.financial_ratios import FMPFinancialRatiosQueryParams
+
 from openbb_fmp_cached.models import financial_ratios
 
 
@@ -129,6 +129,11 @@ def test_aextract_data_refresh_true_bypasses_cache():
         "_store_financial_ratios",
         return_value=None,
     ), patch.object(
+        # the eviction runs a DELETE: never let it reach MySQL (#1405)
+        financial_ratios,
+        "_evict_symbols_from_cache",
+        return_value=None,
+    ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher,
         "aextract_data",
         new_callable=AsyncMock,
@@ -199,6 +204,11 @@ def test_aextract_data_refresh_kwarg_stripped_before_upstream_call():
     ), patch.object(
         financial_ratios,
         "_store_financial_ratios",
+        return_value=None,
+    ), patch.object(
+        # the eviction runs a DELETE: never let it reach MySQL (#1405)
+        financial_ratios,
+        "_evict_symbols_from_cache",
         return_value=None,
     ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher,
