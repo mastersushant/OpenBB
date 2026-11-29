@@ -6311,16 +6311,14 @@ def prune_expired_cache(
     }
     if not resolved:
         return report
-    # The database clock is read up front: if it cannot be read, nothing can be
-    # pruned and the caller sees the connection error (CLI exit 2). The UTC
-    # clock (#1309) is read per rule, so its failure is reported per table.
+    # Every clock the selected rules need (session and UTC, #1309) is read up
+    # front: if one cannot be read, nothing can be pruned and the caller sees
+    # the connection error (CLI exit 2) rather than a per-table error (#1313).
     clocks: dict[bool, datetime] = {}
-    if any(not rule.utc_clock for rule, _ in resolved):
-        clocks[False] = _database_now()
+    for utc in sorted({rule.utc_clock for rule, _ in resolved}):
+        clocks[utc] = _database_now(utc=utc)
     for rule, table in resolved:
         try:
-            if rule.utc_clock not in clocks:
-                clocks[rule.utc_clock] = _database_now(utc=rule.utc_clock)
             cutoff = clocks[rule.utc_clock] - timedelta(seconds=rule.ttl_seconds)
             entry = _prune_rule(rule, table, cutoff, dry_run, batch_size)
         except Exception as exc:  # noqa: BLE001 - one table must not stop the rest

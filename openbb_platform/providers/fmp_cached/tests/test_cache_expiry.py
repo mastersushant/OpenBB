@@ -335,7 +335,8 @@ def test_mcp_store_tables_are_not_entity_tables():
     )
 
 
-def test_a_failed_clock_read_is_reported_not_raised(seam, monkeypatch):
+def test_a_failed_clock_read_raises_before_any_delete(seam, monkeypatch):
+    """#1313: a clock that cannot be read is a connection problem, not a table error."""
     real = seam
 
     def no_utc(query, params=()):
@@ -344,9 +345,9 @@ def test_a_failed_clock_read_is_reported_not_raised(seam, monkeypatch):
         return real(query, params)
 
     monkeypatch.setattr(cache_schema, "execute_query", no_utc)
-    report = cache_schema.cleanup_expired_cache()
-    assert "fmp_mcp_ephemeral" in report["errors"]
-    assert seam.count("equity_quote", "symbol = 'STALE'") == 0, "other tables pruned"
+    with pytest.raises(RuntimeError):
+        cache_schema.cleanup_expired_cache()
+    assert seam.count("equity_quote", "symbol = 'STALE'") == 1, "nothing pruned"
 
 
 def test_cutoff_uses_the_database_clock(seam, monkeypatch):
@@ -689,6 +690,18 @@ def test_utc_stamped_rule_uses_the_utc_clock(seam, monkeypatch):
 
     assert seam.count("fmp_mcp_ephemeral", "cache_key = 'k-3h-left'") == 1
     assert seam.count("fmp_mcp_ephemeral", "cache_key = 'k-expired'") == 0
+
+
+def test_utc_clock_failure_surfaces_as_connection_error(monkeypatch):
+    """#1313: with the DB down, a UTC-only prune must raise (CLI exit 2), not
+    be reported as a per-table error (exit 1)."""
+
+    def down(query, params=()):
+        raise ConnectionError("db down")
+
+    monkeypatch.setattr(cache_schema, "execute_query", down)
+    with pytest.raises(ConnectionError):
+        cache_schema.prune_expired_cache(tables=["fmp_mcp_ephemeral"])
 
 
 def test_only_the_mcp_ephemeral_rule_is_utc_stamped():
