@@ -21,9 +21,8 @@ What the guard does while installed:
   :class:`RealDatabaseBlockedError`, so every code path, including ones added
   later, fails before a socket is opened. Tests that mock ``pymysql.connect``
   or the provider's connection helpers are unaffected.
-* ``HOME``/``USERPROFILE`` point at an empty temporary directory so
-  ``user_settings.json`` credentials are never read, and ``DB_*`` point at an
-  unreachable endpoint.
+* The environment and the user's settings are left alone (API keys in
+  ``user_settings.json`` keep working); only the connection is refused.
 
 Opt in with ``FMP_CACHED_TESTS_ALLOW_REAL_DB=1`` (checked on every connection
 attempt) and only against a throwaway database, never the owner's cache.
@@ -32,8 +31,6 @@ attempt) and only against a throwaway database, never the owner's cache.
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 from collections.abc import Callable
 from typing import Any
 
@@ -44,14 +41,6 @@ BLOCKED_MESSAGE = (
     "real MySQL disabled in tests; set "
     f"{ALLOW_REAL_DB_ENV}=1 and use a throwaway database"
 )
-
-_ISOLATED_ENV = {
-    "DB_HOST": "127.0.0.1",
-    "DB_PORT": "1",
-    "DB_USER": "nobody",
-    "DB_PASSWORD": "x",
-    "DB_NAME": "nonexistent",
-}
 
 _original_init = pymysql.connections.Connection.__init__
 
@@ -73,23 +62,9 @@ def _guarded_init(self: Any, *args: Any, **kwargs: Any) -> None:
 
 def install_db_guard() -> Callable[[], None]:
     """Install the guard and return a callable that removes it again."""
-    saved_env = {
-        key: os.environ.get(key) for key in (*_ISOLATED_ENV, "HOME", "USERPROFILE")
-    }
-    fake_home = tempfile.mkdtemp(prefix="fmp_cached_tests_home_")
     pymysql.connections.Connection.__init__ = _guarded_init  # type: ignore[method-assign]
-    if not real_db_allowed():
-        os.environ.update(_ISOLATED_ENV)
-        os.environ["HOME"] = fake_home
-        os.environ["USERPROFILE"] = fake_home
 
     def restore() -> None:
         pymysql.connections.Connection.__init__ = _original_init  # type: ignore[method-assign]
-        for key, value in saved_env.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-        shutil.rmtree(fake_home, ignore_errors=True)
 
     return restore

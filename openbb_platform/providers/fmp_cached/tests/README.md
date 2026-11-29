@@ -143,8 +143,8 @@ redirects anyone looking at the historical path.
 
 - any attempt to open a pymysql connection raises
   `RuntimeError: real MySQL disabled in tests; set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and use a throwaway database`;
-- `HOME`/`USERPROFILE` point at an empty temp dir, so `user_settings.json`
-  credentials are ignored, and `DB_*` point at an unreachable endpoint.
+- the environment and `user_settings.json` are left untouched (API keys keep working);
+  only the connection is refused.
 
 Use mocks or the SQLite seam. A test that genuinely needs MySQL must be marked
 `@pytest.mark.integration` and run only with `FMP_CACHED_TESTS_ALLOW_REAL_DB=1`

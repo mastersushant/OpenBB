@@ -49,15 +49,22 @@ def test_opt_in_reaches_the_real_factory(monkeypatch):
     assert fake_init.call_count == 1
 
 
-def test_config_ignores_real_user_settings_and_is_unreachable(monkeypatch):
+def test_guard_active_at_session_start():
+    with pytest.raises(testing.RealDatabaseBlockedError):
+        pymysql.connect(host="127.0.0.1", user="u", password="p")
+
+
+def test_real_home_config_still_cannot_connect(monkeypatch):
+    """Settings resolve from the real home, yet connecting raises the guard error."""
     monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
-    home = os.path.expanduser("~")
-    assert "fmp_cached_tests_home_" in home
-    assert not os.path.exists(
-        os.path.join(home, ".openbb_platform", "user_settings.json")
-    )
-    cfg = DatabaseConfig().config
-    assert (cfg["host"], cfg["port"]) == ("127.0.0.1", 1)
+    monkeypatch.setenv("DB_USER", "someone")
+    monkeypatch.setenv("DB_PASSWORD", "pw")
+    monkeypatch.setattr(database, "_connection_pool", None)
+    assert "fmp_cached_tests_home_" not in os.path.expanduser("~")
+    assert DatabaseConfig().config["user"]
+    with pytest.raises(testing.RealDatabaseBlockedError):
+        with get_connection_pool().get_connection():
+            pass  # pragma: no cover
 
 
 def _load_record_script():

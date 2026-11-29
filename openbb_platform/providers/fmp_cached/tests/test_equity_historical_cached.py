@@ -705,6 +705,7 @@ class TestTradingDayLogic:
         for holiday in holidays:
             assert isinstance(holiday, date)
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_get_basic_market_holidays_multi_year(self):
         """Test holiday detection across multiple years."""
         holidays = _get_basic_market_holidays(2023, 2025)
