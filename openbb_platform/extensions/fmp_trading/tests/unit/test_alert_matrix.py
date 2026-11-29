@@ -156,9 +156,14 @@ def _firing_manager(journal=None, agent=None):
 
 def _fire(mgr, n=1):
     out = []
-    for i in range(n):
+    for i in range(n):  # edge-triggered: re-arm with a quiet tick between breaches
+        mgr.evaluate(
+            _tick(NOW + timedelta(seconds=2 * i), {"TSLA": _quote("TSLA", "250", 0.0)})
+        )
         out += mgr.evaluate(
-            _tick(NOW + timedelta(seconds=i), {"TSLA": _quote("TSLA", "250", 5.0)})
+            _tick(
+                NOW + timedelta(seconds=2 * i + 1), {"TSLA": _quote("TSLA", "250", 5.0)}
+            )
         )
     return out
 
@@ -224,5 +229,7 @@ class TestNG7Invariants:
         forbidden = ("webhook", "email", "smtp", "sms", "push", "http", "url", "slack")
         names = [n.lower() for n in dir(mgr) if not n.startswith("__")]
         assert not [n for n in names if any(f in n for f in forbidden)]
-        sinks = [p for p in inspect.signature(AlertManager).parameters if p != "session_id"]
+        sinks = [
+            p for p in inspect.signature(AlertManager).parameters if p != "session_id"
+        ]
         assert sinks == ["journal_write", "agent_notify"]

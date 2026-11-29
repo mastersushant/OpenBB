@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import builtins
 import logging
+import threading
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -49,6 +50,20 @@ class AlertManager:
         self._last_side: dict[str, str] = {}
         self._history: list[AlertEvent] = []
         self._warned_deferred: set[str] = set()
+        self._active_cond: dict[str, bool] = {}
+        self._warned_unbound = False
+        self._lock = threading.RLock()
+
+    def bind_sinks(
+        self,
+        journal_write: Callable[[JournalEvent], None],
+        agent_notify: Callable[[AlertEvent], None] | None = None,
+    ) -> None:
+        """Bind the two NG7 sinks (thread-safe); no other delivery exists."""
+        with self._lock:
+            self.journal_write = journal_write
+            self.agent_notify = agent_notify
+            self._warned_unbound = False
 
     # ---- CRUD ------------------------------------------------------------
 
@@ -60,39 +75,53 @@ class AlertManager:
             created_at=datetime.now(timezone.utc),
             session_id=self.session_id,
         )
-        self._alerts[alert.id] = alert
+        with self._lock:
+            self._alerts[alert.id] = alert
         return alert
 
     def list(self, active_only: bool = True) -> builtins.list[Alert]:
         """Return registered alerts (active only by default)."""
-        return [a for a in self._alerts.values() if a.is_active or not active_only]
+        with self._lock:
+            return [a for a in self._alerts.values() if a.is_active or not active_only]
 
     def delete(self, alert_id: str) -> bool:
         """Remove an alert; False when the id is unknown."""
-        self._last_side.pop(alert_id, None)
-        self._warned_deferred.discard(alert_id)
-        return self._alerts.pop(alert_id, None) is not None
+        with self._lock:
+            self._last_side.pop(alert_id, None)
+            self._active_cond.pop(alert_id, None)
+            self._warned_deferred.discard(alert_id)
+            return self._alerts.pop(alert_id, None) is not None
 
     def history(self) -> builtins.list[AlertEvent]:
         """Every event fired this session, oldest first."""
-        return list(self._history)
+        with self._lock:
+            return list(self._history)
 
     # ---- Evaluation ------------------------------------------------------
 
     def evaluate(self, tick: TickData) -> builtins.list[AlertEvent]:
         """Evaluate all active alerts against one tick and deliver fired events."""
         events: list[AlertEvent] = []
-        for alert in list(self._alerts.values()):
-            if not alert.is_active:
-                continue
-            event = self._evaluate_one(alert, tick)
-            if event is None:
-                continue
-            alert.fired_count += 1
-            events.append(event)
-            self._history.append(event)
-            self._deliver(event)
+        with self._lock:
+            for alert in list(self._alerts.values()):
+                # a sink may have deleted this alert mid-evaluate: never
+                # evaluate (or re-create state for) a missing id
+                if alert.id not in self._alerts or not alert.is_active:
+                    continue
+                event = self._evaluate_one(alert, tick)
+                if event is None:
+                    continue
+                alert.fired_count += 1
+                events.append(event)
+                self._history.append(event)
+                self._deliver(event)
         return events
+
+    def _edge(self, alert: Alert, condition_true: bool) -> bool:
+        """Return True only on the false->true transition (first true tick fires)."""
+        prior = self._active_cond.get(alert.id, False)
+        self._active_cond[alert.id] = condition_true
+        return condition_true and not prior
 
     def _evaluate_one(self, alert: Alert, tick: TickData) -> AlertEvent | None:
         spec = alert.spec
@@ -153,7 +182,7 @@ class AlertManager:
             )
             return None
         change_pct = float(quote.change_pct)
-        if abs(change_pct) < spec.threshold_pct:
+        if not self._edge(alert, abs(change_pct) >= spec.threshold_pct):
             return None
         return self._make_event(
             alert,
@@ -174,7 +203,7 @@ class AlertManager:
         if avg <= 0:
             return None
         ratio = current.volume / avg
-        if ratio < spec.ratio_vs_avg:
+        if not self._edge(alert, ratio >= spec.ratio_vs_avg):
             return None
         return self._make_event(
             alert,
@@ -200,7 +229,16 @@ class AlertManager:
 
     def _deliver(self, event: AlertEvent) -> None:
         """Deliver to the two NG7 sinks. A failing sink never blocks the other."""
-        if self.journal_write is not None:
+        if self.journal_write is None:
+            event.context["delivery"] = "journal_skipped"
+            if not self._warned_unbound:
+                self._warned_unbound = True
+                logger.warning(
+                    "alert %s fired but no journal_write sink is bound; "
+                    "journal delivery skipped (call bind_sinks)",
+                    event.alert_id,
+                )
+        else:
             try:
                 self.journal_write(
                     JournalEvent(
