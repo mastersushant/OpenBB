@@ -106,7 +106,6 @@ def test_aextract_data_default_serves_cache_when_available():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.integration  # reaches the real MySQL DB; see #1405
 def test_aextract_data_refresh_true_bypasses_cache():
     """refresh=True must ignore any cached rows and refetch from FMP (bd-ygoh)."""
     query = FMPFinancialRatiosQueryParams(symbol="AAPL")
@@ -128,6 +127,11 @@ def test_aextract_data_refresh_true_bypasses_cache():
     ) as mock_cache_read, patch.object(
         financial_ratios,
         "_store_financial_ratios",
+        return_value=None,
+    ), patch.object(
+        # the eviction runs a DELETE: never let it reach MySQL (#1405)
+        financial_ratios,
+        "_evict_symbols_from_cache",
         return_value=None,
     ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher,
@@ -168,7 +172,6 @@ def test_aextract_data_refresh_true_bypasses_cache():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.integration  # reaches the real MySQL DB; see #1405
 def test_aextract_data_refresh_kwarg_stripped_before_upstream_call():
     """The refresh kwarg is a cache-layer flag; it MUST NOT reach FMP's fetcher (bd-ygoh).
 
@@ -201,6 +204,11 @@ def test_aextract_data_refresh_kwarg_stripped_before_upstream_call():
     ), patch.object(
         financial_ratios,
         "_store_financial_ratios",
+        return_value=None,
+    ), patch.object(
+        # the eviction runs a DELETE: never let it reach MySQL (#1405)
+        financial_ratios,
+        "_evict_symbols_from_cache",
         return_value=None,
     ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher,

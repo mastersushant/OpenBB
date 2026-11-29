@@ -331,3 +331,36 @@ def test_fmp_cached_mcp_conftest_installs_the_guard_at_configure_time(monkeypatc
             pymysql.connect(host="127.0.0.1", user="u", password="p")
     finally:
         pymysql.connections.Connection.__init__ = before
+
+
+def test_integration_skip_applies_only_to_this_suites_items(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    monkeypatch.delenv(testing.ALLOW_REAL_DB_ENV, raising=False)
+    provider_conftest = _load_provider_conftest()
+    here = Path(__file__).resolve().parent
+
+    def make(path, integration=True):
+        added = []
+        return SimpleNamespace(
+            path=path,
+            get_closest_marker=lambda name: object() if integration else None,
+            add_marker=added.append,
+            added=added,
+        )
+
+    inside = make(here / "test_x.py")
+    inside_unit = make(here / "test_y.py", integration=False)
+    outside = make(here.parents[3] / "extensions" / "backtest" / "tests" / "t.py")
+    provider_conftest._skip_unopted_integration(  # noqa: SLF001
+        [inside, inside_unit, outside]
+    )
+    assert len(inside.added) == 1
+    assert inside_unit.added == []
+    assert outside.added == []  # another suite's integration test is left alone
+
+    monkeypatch.setenv(testing.ALLOW_REAL_DB_ENV, "1")
+    again = make(here / "test_z.py")
+    provider_conftest._skip_unopted_integration([again])  # noqa: SLF001
+    assert again.added == []

@@ -16,17 +16,15 @@ def _load_db_guard():
         / "testing.py"
     )
     spec = importlib.util.spec_from_file_location("_fmp_cached_db_guard", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load the test DB guard from {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _no_real_mysql():
-    """Refuse real MySQL connections unless FMP_CACHED_TESTS_ALLOW_REAL_DB=1 (#1405)."""
+def pytest_configure(config):  # noqa: ARG001
+    """Refuse real MySQL connections from collection onward (#1405)."""
     if importlib.util.find_spec("pymysql") is None:
-        yield  # no MySQL client installed: nothing can connect
-        return
-    restore = _load_db_guard().install_db_guard()
-    yield
-    restore()
+        return  # no MySQL client installed: nothing can connect
+    _load_db_guard().install_db_guard()

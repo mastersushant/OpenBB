@@ -19,17 +19,26 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "api: Tests requiring API access")
 
 
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _skip_unopted_integration(items):
+    """Skip this suite's integration tests (not other suites') unless opted in."""
+    if os.environ.get("FMP_CACHED_TESTS_ALLOW_REAL_DB") == "1":
+        return
+    skip_integration = pytest.mark.skip(
+        reason="integration test: set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and "
+        "provide the openbb_fmp_cache_scratch database"
+    )
+    for item in items:
+        path = Path(str(getattr(item, "path", ""))).resolve()
+        if _TESTS_DIR in path.parents and item.get_closest_marker("integration"):
+            item.add_marker(skip_integration)
+
+
 def pytest_collection_modifyitems(config, items):
     """Modify test collection to add markers automatically."""
-    if os.environ.get("FMP_CACHED_TESTS_ALLOW_REAL_DB") != "1":
-        # Integration tests need a real (scratch) MySQL; skip, don't fail (#1405).
-        skip_integration = pytest.mark.skip(
-            reason="integration test: set FMP_CACHED_TESTS_ALLOW_REAL_DB=1 and "
-            "provide the openbb_fmp_cache_scratch database"
-        )
-        for item in items:
-            if "integration" in item.keywords:
-                item.add_marker(skip_integration)
+    _skip_unopted_integration(items)
     for item in items:
         # Add unit marker to tests not marked otherwise
         if not any(
