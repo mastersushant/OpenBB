@@ -62,9 +62,11 @@ def test_real_home_config_still_cannot_connect(monkeypatch):
     monkeypatch.setattr(database, "_connection_pool", None)
     assert "fmp_cached_tests_home_" not in os.path.expanduser("~")
     assert DatabaseConfig().config["user"]
-    with pytest.raises(testing.RealDatabaseBlockedError):
-        with get_connection_pool().get_connection():
-            pass  # pragma: no cover
+    with (
+        pytest.raises(testing.RealDatabaseBlockedError),
+        get_connection_pool().get_connection(),
+    ):
+        pass  # pragma: no cover
 
 
 def _load_record_script():
