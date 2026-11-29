@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-
 from openbb_core_journal import (
     CURRENT_SCHEMA_VERSION,
     JournalEvent,
@@ -117,8 +116,9 @@ class TestReaderErrorHandling:
         # Simulate a mid-line crash: append a partial/garbage line, then a good one.
         with p.open("a", encoding="utf-8") as fh:
             fh.write("{not json}\n")
-            fh.write(json.dumps(_ev("good2").model_dump(mode="json"),
-                                default=str) + "\n")
+            fh.write(
+                json.dumps(_ev("good2").model_dump(mode="json"), default=str) + "\n"
+            )
 
         events = JournalReader(p).read_all()
         assert [e.event_type for e in events] == ["good1", "good2"]
@@ -130,8 +130,7 @@ class TestReaderErrorHandling:
             w.write(_ev("a"))
         with p.open("a", encoding="utf-8") as fh:
             fh.write("\n   \n")
-            fh.write(json.dumps(_ev("b").model_dump(mode="json"),
-                                default=str) + "\n")
+            fh.write(json.dumps(_ev("b").model_dump(mode="json"), default=str) + "\n")
         got = [e.event_type for e in JournalReader(p).read_all()]
         assert got == ["a", "b"]
 
@@ -164,3 +163,32 @@ class TestFilePermissions:
         # is platform-dependent and covered by an integration test in CI.
         assert p.exists()
         assert p.read_text(encoding="utf-8").strip() != ""
+
+
+class TestReaderLogHygiene:
+    def test_warnings_omit_path_and_content(self, tmp_path: Path, caplog):
+        """F-C: WARNING+ logs carry only basename, line number and exception type."""
+        import logging
+
+        secret = "SECRET-LINE-CONTENT"
+        p = tmp_path / "j.ndjson"
+        bad = json.dumps({"schema_version": 1, "event_type": secret, "ts": secret})
+        p.write_text(f"{{not json {secret}\n{bad}\n", encoding="utf-8")
+        with caplog.at_level(logging.DEBUG):
+            JournalReader(p).read_all()
+        loud = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert loud
+        for r in loud:
+            text = r.getMessage()
+            assert secret not in text and str(tmp_path) not in text
+            assert "j.ndjson" in text
+        assert secret not in caplog.text and str(tmp_path) not in caplog.text
+
+    def test_non_object_json_line_is_skipped(self, tmp_path: Path):
+        """F-D: a valid JSON non-object line is skipped like malformed JSON."""
+        p = tmp_path / "j.ndjson"
+        with JournalWriter(p, session_id="s1") as w:
+            w.write(_ev("good1"))
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write('[1, 2]\n42\n"str"\n')
+        assert [e.event_type for e in JournalReader(p).read_all()] == ["good1"]

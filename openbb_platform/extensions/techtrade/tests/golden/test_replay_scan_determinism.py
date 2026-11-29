@@ -50,14 +50,13 @@ def _mixed_signals(symbols=None, segment=None, *, preset="trend_follow", as_of=N
 
 def test_replay_equals_scan_with_flat_plan_and_limit(tmp_path):
     base = tmp_path / "journals"
-    with journal_context("mixed.ndjson", base_dir=base):
-        with inject_seams(
-            candidate_fetcher=_many_candidates,
-            signal_fetcher=_mixed_signals,
-            level_fetcher=_levels,
-            bars=_bars(),
-        ):
-            scanned = plan_router.scan(as_of="2024-01-12", limit=1).results
+    with journal_context("mixed.ndjson", base_dir=base), inject_seams(
+        candidate_fetcher=_many_candidates,
+        signal_fetcher=_mixed_signals,
+        level_fetcher=_levels,
+        bars=_bars(),
+    ):
+        scanned = plan_router.scan(as_of="2024-01-12", limit=1).results
     replayed = replay_plans("mixed.ndjson", base_dir=base)
     assert [p.symbol for p in scanned] == ["AAA"]
     assert replayed == scanned  # no re-sort: flat BBB and cut CCC are not returned
@@ -200,3 +199,58 @@ def test_replay_path_errors_are_generic(tmp_path, monkeypatch):
     assert str(err.value) == "journal not found"
     for exc in (err.value,):
         assert str(tmp_path) not in str(exc)
+
+
+def _ev(event_type, payload):
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "ts": "2024-01-12T00:00:00+00:00",
+            "session_id": "s",
+            "event_type": event_type,
+            "payload": payload,
+        }
+    )
+
+
+def test_replay_journal_without_plan_ids_raises_predates_error(tmp_path):
+    """F-A: a pre-plan-id journal must not replay silently as []."""
+    base = _journal_file(tmp_path, [_ev("plan_sized", {"symbol": "AAA"})])
+    with pytest.raises(ValueError) as err:
+        replay_plans("j.ndjson", base_dir=base)
+    assert str(err.value) == (
+        "journal predates replay support; re-run the scan with journaling"
+    )
+
+
+def test_replay_inconsistent_scan_selection_or_duplicate_plan_id(tmp_path):
+    """F-B: unknown ids in scan_completed and repeated plan_ids are errors."""
+    plan = _scan_plan("Health Care")
+    sig = plan.signal.model_dump(mode="json")
+    pid = "Health Care:AAA"
+    unknown = _journal_file(
+        tmp_path / "a",
+        [
+            _ev("signal_ranked", {"plan_id": pid, "signal": sig}),
+            _ev("scan_completed", {"plan_ids": [pid, "nope:ZZZ"]}),
+        ],
+    )
+    with pytest.raises(ValueError, match="malformed journal event at position"):
+        replay_plans("j.ndjson", base_dir=unknown)
+    dup = _journal_file(
+        tmp_path / "b",
+        [
+            _ev("signal_ranked", {"plan_id": pid, "signal": sig}),
+            _ev("signal_ranked", {"plan_id": pid, "signal": sig}),
+            _ev("scan_completed", {"plan_ids": [pid]}),
+        ],
+    )
+    with pytest.raises(ValueError, match="malformed journal event at position"):
+        replay_plans("j.ndjson", base_dir=dup)
+
+
+def test_replay_non_object_json_line_never_raises_attribute_error(tmp_path):
+    """F-D: a valid JSON line that is not an object is a malformed line, not a crash."""
+    base = _journal_file(tmp_path, ["[1, 2]", "42"])
+    with pytest.raises(ValueError):
+        replay_plans("j.ndjson", base_dir=base)

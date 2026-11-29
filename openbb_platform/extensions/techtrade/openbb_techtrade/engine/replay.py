@@ -80,6 +80,17 @@ def resolve_replay_path(journal_path: str | Path, base_dir: Path | None = None) 
     return resolved
 
 
+class _PredatesReplay(Exception):
+    """Plan event without a ``plan_id`` (journal written before plan ids)."""
+
+
+class _Inconsistent(Exception):
+    """Duplicate plan id or a scan selection naming an unknown plan."""
+
+
+_PREDATES_MSG = "journal predates replay support; re-run the scan with journaling"
+
+
 def _new_state(signal: MoverSignal) -> dict[str, Any]:
     return {"signal": signal, "orders": [], "fills": [], "sized": None, "rec": None}
 
@@ -92,8 +103,10 @@ def _apply(
     """Fold one plan-level event into ``plans`` (keyed by ``plan_id``)."""
     plan_id = payload.get("plan_id")
     if not isinstance(plan_id, str):
-        return
+        raise _PredatesReplay
     if kind == "signal_ranked":
+        if plan_id in plans:
+            raise _Inconsistent
         plans[plan_id] = _new_state(SignalRankedPayload.model_validate(payload).signal)
         return
     state = plans.get(plan_id)
@@ -143,6 +156,12 @@ def replay_events(path: Path) -> list[TradePlan]:
                 selection = ScanCompletedPayload.model_validate(event.payload).plan_ids
             elif event.event_type in _PLAN_EVENT_TYPES:
                 _apply(event.event_type, event.payload, plans)
+    except _PredatesReplay:
+        _log.debug("replay: plan event without plan_id at position %d", position)
+        raise ValueError(_PREDATES_MSG) from None
+    except _Inconsistent:
+        _log.debug("replay: inconsistent journal at position %d", position)
+        raise ValueError(f"malformed journal event at position {position}") from None
     except SchemaVersionError:
         _log.debug("replay: unsupported journal schema version")
         raise ValueError("unsupported journal schema version") from None
@@ -152,8 +171,13 @@ def replay_events(path: Path) -> list[TradePlan]:
     except OSError as exc:
         _log.debug("replay: journal unreadable (%s)", type(exc).__name__)
         raise ValueError("journal could not be read") from None
+    if selection is None and not plans:
+        raise ValueError(_PREDATES_MSG)
+    if selection is not None and any(i not in plans for i in selection):
+        _log.debug("replay: scan selection names an unknown plan")
+        raise ValueError(f"malformed journal event at position {position}")
     ids = list(plans) if selection is None else selection
-    built = (_build(plans[i]) for i in ids if i in plans)
+    built = (_build(plans[i]) for i in ids)
     return [plan for plan in built if plan is not None]
 
 
