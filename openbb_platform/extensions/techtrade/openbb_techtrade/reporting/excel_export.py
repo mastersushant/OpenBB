@@ -406,7 +406,7 @@ def _summary_rows(
     Q-D option (i)).
     """
     as_of = plans[0].as_of if plans else None
-    segments_counts = {}
+    segments_counts: dict[str, int] = {}
     action_counts = {"BUY": 0, "SELL_SHORT": 0, "HOLD/FLAT": 0}
     rr_actionable: list[float] = []
     validation_count = 0
@@ -885,8 +885,7 @@ def _absolute_path_allowlist() -> tuple[Path, ...]:
 
     bases = [_export_base_dir().resolve(), Path(tempfile.gettempdir()).resolve()]
     # De-duplicate while preserving order.
-    seen: set[Path] = set()
-    return tuple(b for b in bases if not (b in seen or seen.add(b)))
+    return tuple(dict.fromkeys(bases))
 
 
 def _resolve_export_path(cfg_path: str | None, as_of: date | None) -> Path:
