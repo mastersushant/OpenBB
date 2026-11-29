@@ -241,6 +241,10 @@ def _zip_with_header_dropped(member, column):
     "member,column",
     [
         ("SUBMISSION.tsv", "SUB_TYPE"),
+        ("SUBMISSION.tsv", "REPORT_DATE"),
+        ("SUBMISSION.tsv", "FILING_DATE"),
+        ("FUND_REPORTED_HOLDING.tsv", "ASSET_CAT"),
+        ("FUND_REPORTED_HOLDING.tsv", "ISSUER_LEI"),
         ("REGISTRANT.tsv", "CIK"),
         ("FUND_REPORTED_INFO.tsv", "SERIES_ID"),
         ("FUND_REPORTED_HOLDING.tsv", "HOLDING_ID"),
@@ -253,6 +257,107 @@ def test_bulk_fails_loudly_on_unexpected_headers(member, column, caplog):
     assert rc != 0
     assert f"missing column(s) {column}" in caplog.text
     assert s.count("h") == 0
+
+
+def _zip_without_member(member):
+    src = zipfile.ZipFile(io.BytesIO(_zip_bytes()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for n in src.namelist():
+            if n != member:
+                zf.writestr(n, src.read(n))
+    return out.getvalue()
+
+
+def _zip_with_blank_report_dates():
+    src = zipfile.ZipFile(io.BytesIO(_zip_bytes()))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for n in src.namelist():
+            data = src.read(n)
+            if n == "SUBMISSION.tsv":
+                lines = data.decode().splitlines()
+                data = (
+                    "\n".join(
+                        [lines[0]] + [ln.rsplit("\t", 1)[0] + "\t" for ln in lines[1:]]
+                    )
+                    + "\n"
+                ).encode()
+            zf.writestr(n, data)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("member", ["REGISTRANT.tsv", "FUND_REPORTED_INFO.tsv"])
+def test_bulk_missing_archive_member_raises_runtime_error_naming_it(member, caplog):
+    s = SqliteStore()
+    rc, _ = _bulk_run(s, zbytes=_zip_without_member(member))
+    assert rc == 1
+    assert f"{member.upper()} missing from the N-PORT ZIP" in caplog.text
+    assert "TypeError" not in caplog.text and "NoneType" not in caplog.text
+
+
+def test_bulk_zero_filings_from_parsed_rows_fails_and_keeps_cursor(caplog):
+    s = SqliteStore()
+    with patch.object(
+        s, "finish_run", side_effect=AssertionError("cleared cursor")
+    ), patch.object(s, "save_cursor", side_effect=AssertionError("advanced cursor")):
+        rc, _ = _bulk_run(s, zbytes=_zip_with_blank_report_dates())
+    assert rc == 1
+    assert "zero filings" in caplog.text
+    assert s.count("f") == 0
+
+
+class _FakePool:
+    def __init__(self, database):
+        self.connection_params = {"database": database, "host": "h", "password": "p"}
+
+
+class _FakeDb:
+    """Stand-in for the fmp_cached database module; ``honours`` models the override."""
+
+    def __init__(self, configured, honours):
+        import contextvars
+
+        self._database_override = contextvars.ContextVar("o", default=None)
+        self._configured, self._honours = configured, honours
+
+    @staticmethod
+    def safe_identifier(name):
+        return name
+
+    def get_connection_pool(self):
+        o = self._database_override.get()
+        return _FakePool(o if (o and self._honours) else self._configured)
+
+
+def test_make_store_database_flag_beats_user_settings_and_logs_name(caplog):
+    caplog.set_level("INFO")
+    db = _FakeDb("live_db", honours=True)
+    with patch.object(mod.nport_index, "_db", return_value=db), patch.object(
+        mod.nport_index, "init_nport_index"
+    ):
+        mod.make_store(
+            mod.build_parser().parse_args(
+                ["--mode", "bulk", "--quarter", "2026Q1", "--database", "scratch_db"]
+            )
+        )
+    assert db.get_connection_pool().connection_params["database"] == "scratch_db"
+    assert "target database: scratch_db" in caplog.text
+    assert "live_db" not in caplog.text and "password" not in caplog.text
+
+
+def test_main_aborts_exit_2_before_writing_when_database_not_honoured(caplog):
+    db = _FakeDb("live_db", honours=False)
+    with patch.object(mod.nport_index, "_db", return_value=db), patch.object(
+        mod.nport_index,
+        "init_nport_index",
+        side_effect=AssertionError("wrote before abort"),
+    ):
+        rc = mod.main(
+            ["--mode", "bulk", "--quarter", "2026Q1", "--database", "scratch_db"]
+        )
+    assert rc == 2
+    assert "--database 'scratch_db'" in caplog.text
 
 
 def _bulk_run(store, argv_extra=(), zbytes=None, quarter="2026Q1"):

@@ -137,9 +137,51 @@ def test_write_failure_counts_errors_and_continues():
     assert stats["errors"] == 1 and stats["written"] == 0
 
 
-def test_main_sets_db_name_and_dry_run_never_writes(monkeypatch):
+class _FakeDb:
+    def __init__(self, configured, honours):
+        import contextvars
+
+        self._database_override = contextvars.ContextVar("o", default=None)
+        self._configured, self._honours = configured, honours
+
+    @staticmethod
+    def safe_identifier(name):
+        return name
+
+    def get_connection_pool(self):
+        o = self._database_override.get()
+        name = o if (o and self._honours) else self._configured
+
+        class _P:
+            connection_params = {"database": name}
+
+        return _P()
+
+
+def test_main_aborts_exit_2_when_database_flag_not_honoured(caplog):
+    db = _FakeDb("live_db", honours=False)
+    with patch.object(mod._base, "_db", return_value=db), patch.object(
+        mod, "select_target_isins", side_effect=AssertionError("ran past abort")
+    ):
+        assert mod.main(["--dry-run", "--database", "scratch_db"]) == 2
+    assert "--database 'scratch_db'" in caplog.text
+
+
+def test_main_database_flag_wins_over_user_settings_and_logs_name(caplog):
+    caplog.set_level("INFO")
+    db = _FakeDb("live_db", honours=True)
+    with patch.object(mod._base, "_db", return_value=db), patch.object(
+        mod, "select_target_isins", return_value=[]
+    ), patch("openbb_sec.utils.openfigi.init_openfigi_cache"):
+        rc = mod.main(["--dry-run", "--database", "scratch_db"])
+    assert rc == 0 and "target database: scratch_db" in caplog.text
+
+
+def test_main_pins_database_and_dry_run_never_writes(monkeypatch):
     monkeypatch.delenv("DB_NAME", raising=False)
-    with patch.object(mod, "select_target_isins", return_value=[AAPL]), patch(
+    with patch.object(
+        mod._base, "_db", return_value=_FakeDb("live_db", honours=True)
+    ), patch.object(mod, "select_target_isins", return_value=[AAPL]), patch(
         "openbb_sec.utils.openfigi.init_openfigi_cache"
     ), patch(
         "openbb_sec.utils.openfigi.map_isins", return_value={AAPL: _job("AAPL")}
@@ -147,7 +189,7 @@ def test_main_sets_db_name_and_dry_run_never_writes(monkeypatch):
         mod, "transactional_execute", side_effect=AssertionError("dry-run wrote")
     ):
         rc = mod.main(["--dry-run", "--database", "scratch_db"])
-        assert rc == 0 and os.environ["DB_NAME"] == "scratch_db"
+        assert rc == 0
 
 
 def test_main_returns_1_when_select_fails():

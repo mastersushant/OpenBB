@@ -35,9 +35,13 @@ import sys
 import time
 
 try:  # flat script (module dir on sys.path), the pattern the other tools use
+    import db_target as _db_target
     import enrich_cusip_figi as _base
 except ImportError:  # run as ``python -m portfolio_utils.enrich_nport_isin_tickers``
-    from portfolio_utils import enrich_cusip_figi as _base
+    from portfolio_utils import (
+        db_target as _db_target,
+        enrich_cusip_figi as _base,
+    )
 
 logger = logging.getLogger("enrich_nport_isin_tickers")
 
@@ -191,10 +195,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     _base._setup_logging(args.verbose)  # noqa: SLF001
-    if args.database:
-        import os  # noqa: PLC0415
-
-        os.environ["DB_NAME"] = args.database  # before the first _db() call
+    try:
+        # --database is authoritative; logs the resolved name before any write.
+        _db_target.pin_database(args.database, _base._db())  # noqa: SLF001
+    except _db_target.DatabaseTargetMismatch as exc:
+        logger.error("%s", exc)
+        return 2
 
     from openbb_sec.utils.openfigi import (  # noqa: PLC0415
         init_openfigi_cache,

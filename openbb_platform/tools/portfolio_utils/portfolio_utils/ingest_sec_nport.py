@@ -51,6 +51,11 @@ import time
 import zipfile
 from datetime import date, datetime, timezone
 
+try:
+    import db_target
+except ImportError:  # pragma: no cover - package import
+    from portfolio_utils import db_target
+
 from openbb_sec.utils import nport_index, nport_parser, sec_http
 from openbb_sec.utils.bulk_url_discovery import (
     BulkDiscoveryEmpty,
@@ -246,8 +251,8 @@ class MysqlStore:
 
 def make_store(args: argparse.Namespace):
     """Create the store (and the tables, unless dry-running)."""
-    if args.database:
-        os.environ["DB_NAME"] = args.database  # before the first _db() call
+    # --database is authoritative (the env var alone loses to user_settings).
+    db_target.pin_database(args.database, nport_index._db())  # noqa: SLF001
     if not args.dry_run:
         nport_index.init_nport_index()
     return MysqlStore()
@@ -359,16 +364,30 @@ def _member(zf: zipfile.ZipFile, name: str) -> str | None:
     return None
 
 
+def _required_member(zf: zipfile.ZipFile, name: str) -> str:
+    member = _member(zf, name)
+    if member is None:
+        raise RuntimeError(f"{name} missing from the N-PORT ZIP")
+    return member
+
+
 # Column names below are NOT verified against a real SEC data set (no authoritative
 # local source); any header mismatch aborts the run instead of silently dropping data.
 REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
-    "SUBMISSION.TSV": ("ACCESSION_NUMBER", "SUB_TYPE"),
+    "SUBMISSION.TSV": (
+        "ACCESSION_NUMBER",
+        "SUB_TYPE",
+        "REPORT_DATE",
+        "FILING_DATE",
+    ),
     "REGISTRANT.TSV": ("ACCESSION_NUMBER", "CIK"),
     "FUND_REPORTED_INFO.TSV": ("ACCESSION_NUMBER", "SERIES_ID"),
     "FUND_REPORTED_HOLDING.TSV": (
         "ACCESSION_NUMBER",
         "HOLDING_ID",
         "ISSUER_NAME",
+        "ASSET_CAT",
+        "ISSUER_LEI",
         "ISSUER_CUSIP",
         "BALANCE",
         "CURRENCY_VALUE",
@@ -403,11 +422,11 @@ def _bulk_filings(zf, etf_only_set: set | None) -> dict[str, dict]:
             sub[r["ACCESSION_NUMBER"]] = r
     cik = {
         r["ACCESSION_NUMBER"]: r.get("CIK")
-        for r in _rows(zf, _member(zf, "REGISTRANT.TSV"))
+        for r in _rows(zf, _required_member(zf, "REGISTRANT.TSV"))
     }
     series = {
         r["ACCESSION_NUMBER"]: r.get("SERIES_ID")
-        for r in _rows(zf, _member(zf, "FUND_REPORTED_INFO.TSV"))
+        for r in _rows(zf, _required_member(zf, "FUND_REPORTED_INFO.TSV"))
     }
     out = {}
     for accn, r in sub.items():
@@ -550,6 +569,11 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
         return 1
     if pend_f and not state["stopped"]:
         flush(pend_f[-1][0])
+    if not filings and not state["stopped"] and not limited:
+        logger.error(
+            "bulk run produced zero filings from %s; cursor not advanced", member
+        )
+        return 1
     if not state["stopped"] and not limited:
         store.finish_run(quarter, "bulk", sha, totals["funds"], totals["holdings"])
     print(f"  funds={totals['funds']} holdings={totals['holdings']}")  # noqa: T201
@@ -600,6 +624,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "bulk":
             return run_bulk(args, store, deadline)
         stats = run_incremental(args, store, deadline)
+    except db_target.DatabaseTargetMismatch as exc:
+        logger.error("%s", exc)
+        return 2
     except sec_http.SecHttpConfigError as exc:
         logger.error("SEC User-Agent not configured: %s", exc)
         return 1
