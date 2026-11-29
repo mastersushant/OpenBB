@@ -1,5 +1,7 @@
 # Feature Branch Hygiene Implementation Plan
 
+> Abandoned 2026-11-28: all Pine instructions in this historical plan are inactive; do not resume, install, merge or delete Pine assets using this plan.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Preserve the repository's permanent integration branches and prove every other local or remote branch is integrated, superseded, intentionally quarantined, or recovered before deleting obsolete refs.

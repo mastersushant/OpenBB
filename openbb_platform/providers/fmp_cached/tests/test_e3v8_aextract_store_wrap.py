@@ -34,10 +34,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-
 
 # ---------------------------------------------------------------------------
 # Site-level source-lint: every aextract_data MUST wrap _store_X in try/except
@@ -90,7 +89,8 @@ def test_aextract_data_wraps_store_call_in_try_except(
     src = inspect.getsource(mod)
 
     # Locate the store call site.
-    store_call = f"{store_fn_name}(fresh_data)"
+    # #1303: statement stores take an optional period label after fresh_data.
+    store_call = f"{store_fn_name}(fresh_data"
     assert store_call in src, f"{module_path}: expected `{store_call}` in source"
 
     # Extract a window around the call to check for try/except.
@@ -149,6 +149,8 @@ def test_aextract_data_returns_data_even_if_store_raises(caplog):
     with patch.object(mod, "init_database"), patch.object(
         mod, "create_balance_sheet_table"
     ), patch.object(mod, "_get_cached_balance_sheet", return_value=[]), patch.object(
+        mod, "ensure_statement_history_key", return_value=True
+    ), patch.object(
         mod.FMPBalanceSheetFetcher,
         "aextract_data",
         new=AsyncMock(return_value=fresh_data),

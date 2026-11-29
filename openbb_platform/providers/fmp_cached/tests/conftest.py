@@ -1,10 +1,13 @@
 """Pytest configuration for FMP Cached provider tests."""
 
 import asyncio
-import os
 import importlib.util
+import os
+import re
+import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -242,3 +245,135 @@ def setup_test_database():
     #     execute_query("DROP DATABASE IF EXISTS openbb_fmp_cache_test")
     # except:
     #     pass
+
+
+# ---------------------------------------------------------------------------
+# SQLite double that speaks the provider's MySQL dialect (#1302, #1303).
+# ---------------------------------------------------------------------------
+
+
+class MySqlishSeam:
+    """SQLite stand-in for ``execute_query`` / ``execute_many``."""
+
+    def __init__(self) -> None:
+        # check_same_thread=False: some tests drive the seam from threads.
+        self.conn = sqlite3.connect(":memory:", check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("DATABASE", 0, lambda: "main")
+        self.conn.create_function("JSON_UNQUOTE", 1, lambda v: v)
+        # The database clock. None = SQLite's own UTC clock; a test may
+        # set it to prove a reader uses the DB clock, not Python's.
+        self.clock: str | None = None
+        self.conn.create_function(
+            "DB_NOW",
+            0,
+            lambda: self.clock
+            or self.conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
+        )
+        self.statements: list[str] = []
+
+    @staticmethod
+    def _translate(query: str) -> str:
+        q = query.strip().rstrip(";")
+        q = re.sub(r"\)\s*ENGINE=.*\Z", ")", q, flags=re.S)
+        q = re.sub(r"^INSERT IGNORE", "INSERT OR IGNORE", q)
+        m = re.match(
+            r"ALTER TABLE (\w+) ADD UNIQUE KEY (\w+) \(([^)]*)\)\Z", q, flags=re.S
+        )
+        if m:
+            return f"CREATE UNIQUE INDEX {m[2]} ON {m[1]} ({m[3]})"
+        if "ON DUPLICATE KEY UPDATE" in q:
+            head, tail = q.split("ON DUPLICATE KEY UPDATE", 1)
+            tail = re.sub(r"VALUES\((\w+)\)", r"excluded.\1", tail)
+            q = f"{head} ON CONFLICT DO UPDATE SET {tail}"
+        # MySQL interval arithmetic on the database clock (#1406).
+        q = q.replace(
+            "CURRENT_TIMESTAMP - INTERVAL %s SECOND",
+            "datetime(DB_NOW(), '-' || %s || ' seconds')",
+        )
+        return q.replace("%s", "?")
+
+    def _index_rows(self, table: str) -> list[dict[str, Any]]:
+        rows = []
+        for idx in self.conn.execute(f"PRAGMA index_list({table})").fetchall():
+            for col in self.conn.execute(f"PRAGMA index_info({idx['name']})"):
+                rows.append(
+                    {
+                        "index_name": idx["name"],
+                        "column_name": col["name"],
+                        "non_unique": 0 if idx["unique"] else 1,
+                    }
+                )
+        return rows
+
+    def __call__(self, query: str, params: tuple = ()):
+        self.statements.append(query)
+        if "information_schema.STATISTICS" in query:
+            return self._index_rows(params[0])
+        cursor = self.conn.execute(self._translate(query), tuple(params))
+        if query.strip().upper().startswith("SELECT"):
+            return [dict(r) for r in cursor.fetchall()]
+        self.conn.commit()
+        return cursor.rowcount
+
+    def many(self, query: str, params_list: list) -> int:
+        self.statements.append(query)
+        cursor = self.conn.executemany(self._translate(query), params_list)
+        self.conn.commit()
+        return cursor.rowcount
+
+    def rows(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+
+    def mark_fetched(
+        self,
+        table: str,
+        symbol: str,
+        periods: tuple[str, ...],
+        requested: int,
+        returned: int,
+        fetched_at: str | None = None,
+    ) -> None:
+        """Record a past fetch in ``fmp_statement_fetch_state`` (#1406)."""
+        from openbb_fmp_cached.utils import durable_cache
+
+        self.conn.executescript(self._translate(durable_cache._FETCH_STATE_DDL))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO fmp_statement_fetch_state "
+            "(table_name, symbol, segment, requested, returned, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+            (table, symbol, ",".join(periods), requested, returned, fetched_at),
+        )
+        self.conn.commit()
+
+    def age_fetches(self, fetched_at: str) -> None:
+        """Move every recorded fetch (and row stamp) back to ``fetched_at``."""
+        self.conn.execute(
+            "UPDATE fmp_statement_fetch_state SET fetched_at = ?", (fetched_at,)
+        )
+        self.conn.commit()
+
+    def transaction(self, steps: list[tuple[str, list[tuple]]]) -> None:
+        """Stand-in for ``database.run_in_transaction``: all steps or none."""
+        try:
+            for sql, params_list in steps:
+                self.statements.append(sql)
+                if params_list:
+                    self.conn.executemany(self._translate(sql), params_list)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+
+@pytest.fixture
+def mysqlish_seam():
+    """A fresh in-memory SQLite double for ``execute_query`` / ``execute_many``.
+
+    Accepts the MySQL dialect the provider emits (``ON DUPLICATE KEY UPDATE
+    c = VALUES(c)``, ``INSERT IGNORE``, ``ALTER TABLE .. ADD UNIQUE KEY``,
+    ``information_schema.STATISTICS``, ``JSON_UNQUOTE``). No MySQL is used.
+    """
+    seam = MySqlishSeam()
+    yield seam
+    seam.conn.close()

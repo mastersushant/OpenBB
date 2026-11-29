@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "6e75274ab9caa26d48023bf85a8661e7ed58df073a8b639e71a4579e018e3140"
+    "sha256": "15a941603adf584e7194354a8ab3f98972a1d6ed99c3897c2b45589c09e5f6ba"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -111,6 +111,34 @@
       "disposition": "direct",
       "access_class": "filesystem_write",
       "admitted_profiles": ["portfolio-ops"]
+    },
+    {
+      "id": "fmp-trading-alert-writes",
+      "priority": 95,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "paths": [
+        "/api/v1/fmp_trading/alert/create",
+        "/api/v1/fmp_trading/alert/delete",
+        "/api/v1/fmp_trading/alert/evaluate"
+      ],
+      "disposition": "direct",
+      "access_class": "filesystem_write",
+      "admitted_profiles": ["portfolio-ops"],
+      "reason": "Intraday alert create, delete and evaluate write the local alert store; they stay portfolio-ops only."
+    },
+    {
+      "id": "fmp-trading-reads",
+      "priority": 95,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "paths": [
+        "/api/v1/fmp_trading/alert/history",
+        "/api/v1/fmp_trading/alert/list_alerts",
+        "/api/v1/fmp_trading/market_snapshot"
+      ],
+      "disposition": "direct",
+      "access_class": "provider_read",
+      "admitted_profiles": ["portfolio-read", "portfolio-ops"],
+      "reason": "Read-only intraday alert listing, alert history and market snapshot; alert create, delete and evaluate mutate state and stay portfolio-ops only."
     },
     {
       "id": "operator-cache-jobs",
@@ -742,6 +770,19 @@
         "review_triggers": ["wire handler added", "declaration changed", "transport changed"],
         "implementation_state": "implemented_product"
       },
+      "fmp-trading-alerts-snapshot": {
+        "owner_issues": ["#141 Intraday alert manager", "#143 Intraday alert and market snapshot routes"],
+        "rationale": "Intraday alert list/history/create/delete/evaluate and market snapshot routes have concrete routers, core modules and unit tests. Reads are admitted to portfolio-read and portfolio-ops; alert writes stay portfolio-ops only.",
+        "source_evidence": [
+          "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/routers/alert_router.py",
+          "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/routers/snapshot_router.py",
+          "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/core/alert_manager.py",
+          "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/core/market_snapshot.py",
+          "openbb_platform/extensions/fmp_trading/tests/architecture/test_alert_delivery_ng7.py"
+        ],
+        "review_triggers": ["alert route added", "alert write semantics changed", "snapshot route changed", "admitted profile changed"],
+        "implementation_state": "implemented_product"
+      },
       "url-fetch-hardening": {
         "owner_issues": ["#2242 Harden caller-controlled document URL fetchers", "#2290 Admit SSRF-hardened document URL fetchers to MCP profiles"],
         "rationale": "Caller-controlled document URL fetches pass openbb_core.provider.utils.url_safety (exact host allowlists, https, default port, no credentials, public addresses, per-hop redirect checks). They are admitted as provider reads to platform-standard, portfolio-read and portfolio-ops (#2290).",
@@ -768,6 +809,8 @@
       "operator-filesystem-writes": "jobs-and-cache-operations",
       "operator-job-control": "jobs-and-cache-operations",
       "operator-cache-jobs": "jobs-and-cache-operations",
+      "fmp-trading-reads": "fmp-trading-alerts-snapshot",
+      "fmp-trading-alert-writes": "fmp-trading-alerts-snapshot",
       "public-manifests": "intelligence-widgets",
       "coverage-metadata": "fmp-routing-waves",
       "public-health-and-about": "intelligence-widgets",

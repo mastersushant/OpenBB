@@ -18,6 +18,7 @@ from openbb_mcp_server.service.capability_inventory import ProviderModelMetadata
 from openbb_mcp_server.service.exposure_policy import ExposurePolicy
 from pydantic import ValidationError
 
+_FMP_TRADING_SCOPE = "portfolio-venv-core-in-process"
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "capability_audit"
 
 
@@ -147,6 +148,39 @@ def test_operator_only_entries_cannot_leak_into_portfolio_read(policy):
     assert not policy.evaluate_exposure(export, "portfolio-read")
     assert policy.evaluate_exposure(trigger, "portfolio-ops")
     assert not policy.evaluate_exposure(trigger, "portfolio-read")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/fmp_trading/alert/list_alerts",
+        "/api/v1/fmp_trading/alert/history",
+        "/api/v1/fmp_trading/market_snapshot",
+    ],
+)
+def test_fmp_trading_reads_are_admitted_to_portfolio_read(policy, path):
+    """Intraday alert reads and the market snapshot are read-profile safe."""
+    decision = policy.classify_operation(_FMP_TRADING_SCOPE, "GET", path)
+    assert decision.rule_id == "fmp-trading-reads"
+    assert decision.access_class == "provider_read"
+    assert "portfolio-read" in decision.admitted_profiles
+    assert "portfolio-ops" in decision.admitted_profiles
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/fmp_trading/alert/create",
+        "/api/v1/fmp_trading/alert/delete",
+        "/api/v1/fmp_trading/alert/evaluate",
+    ],
+)
+def test_fmp_trading_alert_writes_are_ops_only(policy, path):
+    """Alert mutations never leak into portfolio-read or standard profiles."""
+    decision = policy.classify_operation(_FMP_TRADING_SCOPE, "POST", path)
+    assert decision.rule_id == "fmp-trading-alert-writes"
+    assert decision.access_class == "filesystem_write"
+    assert decision.admitted_profiles == ("portfolio-ops",)
 
 
 def test_private_reads_require_portfolio_profile(policy):

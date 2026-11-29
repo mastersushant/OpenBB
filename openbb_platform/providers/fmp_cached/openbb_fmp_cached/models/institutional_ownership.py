@@ -28,7 +28,7 @@ Database Schema:
 
 import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from openbb_fmp.models.institutional_ownership import (
@@ -43,10 +43,16 @@ from openbb_fmp_cached.utils.database import (
     init_database,
     replace_rows,
 )
+from openbb_fmp_cached.utils.durable_cache import (
+    STALE_OK_SECONDS,
+    serve_stored_rows,
+    symbols_missing_from,
+)
 
 logger = logging.getLogger(__name__)
 
-# Cache TTL -- institutional ownership is quarterly data, 7 days is conservative
+# Refresh-after interval (#1302): institutional ownership is quarterly data,
+# so 7 days is conservative. Older rows are refetched, never deleted.
 INSTITUTIONAL_OWNERSHIP_TTL_DAYS = 7
 
 
@@ -186,6 +192,17 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             )
             results.extend(sec_results)
 
+        # --- #1302: every source failed; the last good copy wins ---
+        results.extend(
+            serve_stored_rows(
+                "institutional_ownership",
+                symbols_missing_from(symbols_to_fetch, sec_results or []),
+                lambda s: _get_cached_institutional(
+                    s, eff_year, eff_quarter, allow_stale=True
+                ),
+                "all sources returned nothing",
+            )
+        )
         return results
 
     @staticmethod
@@ -358,6 +375,8 @@ def _get_cached_institutional(
     symbol: str,
     year: int | None,
     quarter: int | None,
+    *,
+    allow_stale: bool = False,
 ) -> list[dict]:
     """Read fresh institutional ownership data from MySQL cache (bd-uolr).
 
@@ -377,17 +396,24 @@ def _get_cached_institutional(
     if year is None or quarter is None:
         return []
 
-    freshness_cutoff = datetime.now() - timedelta(days=INSTITUTIONAL_OWNERSHIP_TTL_DAYS)
+    # ``allow_stale`` (#1302): rows past the refresh interval, served when
+    # every source failed.
+    # Measured on the database clock, the clock that stamps cached_at.
+    max_age_seconds = (
+        STALE_OK_SECONDS
+        if allow_stale
+        else int(timedelta(days=INSTITUTIONAL_OWNERSHIP_TTL_DAYS).total_seconds())
+    )
     query = """
     SELECT data_json
     FROM institutional_ownership
     WHERE symbol = %s
       AND is_valid = TRUE
-      AND cached_at >= %s
+      AND cached_at >= CURRENT_TIMESTAMP - INTERVAL %s SECOND
     ORDER BY date DESC
     """
     try:
-        rows = execute_query(query, (symbol.upper(), freshness_cutoff))
+        rows = execute_query(query, (symbol.upper(), max_age_seconds))
     except Exception as exc:
         logger.warning("Cache read failed for %s: %s", symbol, exc)
         return []

@@ -1047,8 +1047,8 @@ across 2 sessions on 2026-07-21/22.
 
 The 3 remaining items are **out of scope** for this drain program:
 
-- **#102** — Pine Script extension epic (separate program, not
-  `[fmp]` or `[portfolio]` scope).
+- **#102** — Pine Script extension epic (abandoned 2026-11-28; historical
+  separate program, not `[fmp]` or `[portfolio]` scope; do not resume).
 - **#999** — provider-gap for options chain + ATM IV term
   structure. Body says *"No current openbb provider (fmp_cached
   / fmp) carries options data"*. Fixing this requires adding a

@@ -7,6 +7,12 @@ Phase 2 adds `run`, `plan`, `snapshot`; Phase 4 adds `alert`. Each
 subcommand shares the same argparse structure.
 """
 
+# CLI entry point: stdout/stderr output is its interface, and optional-extra
+# modules (agent, reporting) are imported lazily inside subcommands so the base
+# install and `--help` do not require them.
+# ruff: noqa: T201
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import argparse
@@ -25,14 +31,28 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     )
     print("openbb-daytrade doctor")
     print("=" * 40)
-    print(f"  FMP credentials       : {'OK' if report.fmp_credentials_ok else 'MISSING'}")
-    print(f"  fmp_cached MySQL      : {'OK' if report.mysql_cache_ok else 'unreachable'}")
-    print(f"  exchange_calendars    : {'OK' if report.exchange_calendars_ok else 'MISSING'}")
-    print(f"  openbb-techtrade      : {report.techtrade_version} "
-          f"({'OK' if report.techtrade_ok else 'MISSING'})")
-    print(f"  [agent] extra         : {'installed' if report.agent_extra_installed else 'absent'}")
-    print(f"  [xlsxwriter] extra    : {'installed' if report.xlsxwriter_extra_installed else 'absent'}")
-    print(f"  [validation] extra    : {'installed' if report.validation_extra_installed else 'absent'}")
+    print(
+        f"  FMP credentials       : {'OK' if report.fmp_credentials_ok else 'MISSING'}"
+    )
+    print(
+        f"  fmp_cached MySQL      : {'OK' if report.mysql_cache_ok else 'unreachable'}"
+    )
+    print(
+        f"  exchange_calendars    : {'OK' if report.exchange_calendars_ok else 'MISSING'}"
+    )
+    print(
+        f"  openbb-techtrade      : {report.techtrade_version} "
+        f"({'OK' if report.techtrade_ok else 'MISSING'})"
+    )
+    print(
+        f"  [agent] extra         : {'installed' if report.agent_extra_installed else 'absent'}"
+    )
+    print(
+        f"  [xlsxwriter] extra    : {'installed' if report.xlsxwriter_extra_installed else 'absent'}"
+    )
+    print(
+        f"  [validation] extra    : {'installed' if report.validation_extra_installed else 'absent'}"
+    )
     print(f"  Bandwidth remaining   : {report.bandwidth_remaining_pct:.1f}%")
     for w in report.warnings:
         print(f"  WARN: {w}")
@@ -110,8 +130,10 @@ def _cmd_report(args: argparse.Namespace) -> int:
         )
         return 3
     except FileNotFoundError as exc:
-        print(f"ERROR: journal not found for session {args.session!r}: {exc}",
-              file=sys.stderr)
+        print(
+            f"ERROR: journal not found for session {args.session!r}: {exc}",
+            file=sys.stderr,
+        )
         return 4
 
     print("openbb-daytrade report")
@@ -180,8 +202,15 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     if result.diverged_at_tick is not None:
         print(f"  Diverged at tick : {result.diverged_at_tick}")
         return 6
-    print(f"  Diverged at tick : (no divergence)")
+    print("  Diverged at tick : (no divergence)")
     return 0
+
+
+def _cmd_alert(args: argparse.Namespace) -> int:
+    """Delegate to ``cli.alert_cmd`` (persisted alert state)."""
+    from openbb_fmp_trading.cli.alert_cmd import cmd_alert
+
+    return cmd_alert(args)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -205,8 +234,9 @@ def main(argv: list[str] | None = None) -> int:
         "report",
         help="Render session artifacts as MD + XLSX + JSON (P5.1 / PRD §4.6)",
     )
-    report_p.add_argument("--session", required=True,
-                          help="Session id (e.g. s20260713143025)")
+    report_p.add_argument(
+        "--session", required=True, help="Session id (e.g. s20260713143025)"
+    )
     report_p.add_argument(
         "--format",
         default="all",
@@ -240,12 +270,23 @@ def main(argv: list[str] | None = None) -> int:
         "replay",
         help="Deterministic journal reconstruction (P5.3 / PRD §4.1)",
     )
-    replay_p.add_argument("--session", required=True,
-                          help="Session id (path resolved via traversal-safe helper)")
-    replay_p.add_argument("--from-tick", type=int, default=0,
-                          help="0-based tick index to start from (default: 0)")
-    replay_p.add_argument("--to-tick", type=int, default=None,
-                          help="0-based tick index to stop before (default: all)")
+    replay_p.add_argument(
+        "--session",
+        required=True,
+        help="Session id (path resolved via traversal-safe helper)",
+    )
+    replay_p.add_argument(
+        "--from-tick",
+        type=int,
+        default=0,
+        help="0-based tick index to start from (default: 0)",
+    )
+    replay_p.add_argument(
+        "--to-tick",
+        type=int,
+        default=None,
+        help="0-based tick index to stop before (default: all)",
+    )
     replay_p.add_argument(
         "--no-raise",
         action="store_true",
@@ -256,11 +297,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     replay_p.set_defaults(func=_cmd_replay)
 
+    alert_p = sub.add_parser("alert", help="Manage intraday alerts (P4.3)")
+    alert_sub = alert_p.add_subparsers(dest="alert_cmd", required=True)
+    ac = alert_sub.add_parser("create", help="Create an alert")
+    ac.add_argument(
+        "--kind",
+        required=True,
+        choices=["price_threshold", "percent_change", "volume_spike"],
+    )
+    ac.add_argument("--symbol", required=True)
+    ac.add_argument("--crosses", choices=["up", "down"])
+    ac.add_argument("--price")
+    ac.add_argument("--threshold-pct", type=float)
+    ac.add_argument("--window", choices=["session", "1h", "5m"])
+    ac.add_argument("--ratio-vs-avg", type=float)
+    ac.add_argument("--avg-window", type=int, default=20)
+    al = alert_sub.add_parser("list", help="List alerts")
+    al.add_argument("--all", action="store_true", help="Include inactive alerts")
+    ad = alert_sub.add_parser("delete", help="Delete an alert")
+    ad.add_argument("--id", required=True)
+    alert_p.set_defaults(func=_cmd_alert)
+
     args = parser.parse_args(argv)
     return args.func(args)
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
-

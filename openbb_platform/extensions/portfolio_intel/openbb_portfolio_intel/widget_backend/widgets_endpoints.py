@@ -4174,6 +4174,22 @@ async def _build_server_approved_t5_batch(
     )
 
 
+#: Execute-endpoint refusal in ``PI_DEMO_MODE=only`` (#1410).
+_EXECUTE_DEMO_ONLY = (
+    "demo_only_forbidden: PI_DEMO_MODE=only never opens the operator paper "
+    "engine or broker audit store, so this paper action is not available"
+)
+
+
+def _refuse_execute_in_demo_only() -> None:
+    """Raise 403 (``X-PI-Data-State: forbidden``) for execute actions in demo-only.
+
+    Must run before any engine, broker adapter or audit store is created.
+    """
+    if pv.demo_mode() == "only":
+        raise HTTPException(status_code=403, detail=_EXECUTE_DEMO_ONLY)
+
+
 @app.post("/tt/execute/approve-plan")
 async def tt_execute_approve_plan(
     request: Request,
@@ -4182,6 +4198,7 @@ async def tt_execute_approve_plan(
 ) -> dict:
     """Run the server-owned T4 validation handoff and register its exact batch."""
     _require_auth(request)
+    _refuse_execute_in_demo_only()
     from uuid import UUID  # noqa: PLC0415
 
     from openbb_techtrade.execution.broker_adapter import (  # noqa: PLC0415
@@ -4320,6 +4337,7 @@ def tt_execute_write_batch(  # pylint: disable=too-many-return-statements
     real integration with T4's plan output is a follow-up.
     """
     _require_auth(request)
+    _refuse_execute_in_demo_only()
 
     if not _t5_execute_allowed():
         raise HTTPException(
@@ -4552,6 +4570,7 @@ def tt_execute_cancel(
 ) -> dict:
     """Cancel one audited paper/live order through the configured adapter."""
     _require_auth(request)
+    _refuse_execute_in_demo_only()
     try:
         from pathlib import Path  # noqa: PLC0415
         from uuid import UUID  # noqa: PLC0415
