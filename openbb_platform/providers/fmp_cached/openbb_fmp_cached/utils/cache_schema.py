@@ -6176,8 +6176,11 @@ def _resolve_rule_table(rule: CacheExpiryRule) -> str:
 
 def describe_db_error(exc: BaseException) -> str:
     """Return ``"<ExceptionType> <code>"`` without the driver's message text."""
-    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
-    return type(exc).__name__ + (f" {code}" if code is not None else "")
+    from openbb_fmp_cached.utils.database import (  # pylint: disable=import-outside-toplevel
+        describe_db_error as _describe,
+    )
+
+    return _describe(exc)
 
 
 def _is_missing_table(exc: BaseException) -> bool:
