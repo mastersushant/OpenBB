@@ -87,9 +87,13 @@ def enforce_token_caps(tool_call: ToolCall, caps: TokenCaps) -> ToolCall:
     deterministic fallback path. Unreported (``None``) usage passes.
     """
     if (tool_call.input_tokens or 0) > caps.max_input:
-        raise AgentUnavailable(f"input tokens {tool_call.input_tokens} exceed cap {caps.max_input}")
+        raise AgentUnavailable(
+            f"input tokens {tool_call.input_tokens} exceed cap {caps.max_input}"
+        )
     if (tool_call.output_tokens or 0) > caps.max_output:
-        raise AgentUnavailable(f"output tokens {tool_call.output_tokens} exceed cap {caps.max_output}")
+        raise AgentUnavailable(
+            f"output tokens {tool_call.output_tokens} exceed cap {caps.max_output}"
+        )
     return tool_call
 
 
@@ -169,10 +173,16 @@ def _validate_base_url(url: str) -> str:
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise AgentUnavailable("agent base URL must be an http(s) URL")
-    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
         raise AgentUnavailable("agent base URL must not contain credentials (userinfo)")
     if parsed.scheme == "http" and parsed.hostname.lower() not in _LOOPBACK_HOSTS:
-        raise AgentUnavailable("agent base URL must use https unless the host is loopback")
+        raise AgentUnavailable(
+            "agent base URL must use https unless the host is loopback"
+        )
     return parsed.hostname
 
 
@@ -219,12 +229,17 @@ class ClaudeAgentBackend:
                 self.request_max_tokens = DEFAULT_REQUEST_MAX_TOKENS
         if self.client is not None:
             return
-        if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+        if not (
+            os.environ.get("ANTHROPIC_API_KEY")
+            or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+        ):
             raise AgentUnavailable("ANTHROPIC_API_KEY is not set")
         try:
             from anthropic import Anthropic
         except ImportError as exc:
-            raise AgentUnavailable("install openbb-fmp-trading[agent] to use ClaudeAgentBackend") from exc
+            raise AgentUnavailable(
+                "install openbb-fmp-trading[agent] to use ClaudeAgentBackend"
+            ) from exc
         # Credentials come from the environment - never logged, journaled
         # or placed in prompts (6.3 API-key handling invariant).
         kwargs: dict[str, Any] = {"timeout": self.timeout}
@@ -255,7 +270,10 @@ class ClaudeAgentBackend:
             }
             for t in tools
         ]
-        system = f"{system_prompt}\n\nYou must finish by calling the " f"`{required_final_tool}` tool exactly once."
+        system = (
+            f"{system_prompt}\n\nYou must finish by calling the "
+            f"`{required_final_tool}` tool exactly once."
+        )
         messages: list[dict[str, Any]] = [{"role": "user", "content": user_prompt}]
         # Never request less than the caller's cap; the cap itself is enforced
         # on summed usage (enforce_token_caps), not by truncating the reply.
@@ -284,7 +302,9 @@ class ClaudeAgentBackend:
                 model_id = resp.model
             except Exception as exc:  # noqa: BLE001 - any SDK/network failure
                 # Type name only: messages/headers could echo credentials.
-                raise AgentUnavailable(f"Anthropic call failed: {type(exc).__name__}") from exc
+                raise AgentUnavailable(
+                    f"Anthropic call failed: {type(exc).__name__}"
+                ) from exc
             if stop in ("refusal", "max_tokens"):
                 raise AgentUnavailable(f"model stopped with {stop}")
             uses = [b for b in blocks if getattr(b, "type", None) == "tool_use"]
@@ -320,7 +340,9 @@ class ClaudeAgentBackend:
                         "content": f"Call the `{required_final_tool}` tool now.",
                     }
                 )
-        raise AgentUnavailable(f"{required_final_tool} not called within {max_iterations} iterations")
+        raise AgentUnavailable(
+            f"{required_final_tool} not called within {max_iterations} iterations"
+        )
 
     @staticmethod
     def _tool_result(by_name: dict[str, Any], use: Any) -> dict[str, Any]:
@@ -336,7 +358,9 @@ class ClaudeAgentBackend:
                 out = tool.dispatch(**dict(use.input))
                 result["content"] = _wrap_untrusted(use.name, out)
             except Exception as exc:  # noqa: BLE001 - surfaced to the model
-                result.update(content=f"tool error: {type(exc).__name__}", is_error=True)
+                result.update(
+                    content=f"tool error: {type(exc).__name__}", is_error=True
+                )
         return result
 
 
