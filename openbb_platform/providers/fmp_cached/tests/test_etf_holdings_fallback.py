@@ -10,7 +10,7 @@ the fallback chain, JSON-blob cache via existing etf_holdings table.
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from openbb_fmp.models.etf_holdings import FMPEtfHoldingsFetcher  # noqa: F401
@@ -837,8 +837,22 @@ async def test_profile_lookup_db_error_still_walks_tiers(caplog):
 # _try_nport reads the local nport_index first (#68)
 # ---------------------------------------------------------------------------
 
-_IDX = "openbb_sec.utils.nport_index.holdings_for_fund"
+_IDX_MOD = "openbb_sec.utils.nport_index"
 _SEC = "openbb_sec.models.nport_disclosure.SecNportDisclosureFetcher"
+
+
+@pytest.fixture
+def nport_idx(monkeypatch):
+    """Stub ``openbb_sec.utils.nport_index`` so tests do not depend on which
+    ``openbb_sec`` copy is installed (a stale site-packages copy lacks it).
+    """
+    import sys
+    import types
+
+    stub = types.ModuleType(_IDX_MOD)
+    stub.holdings_for_fund = MagicMock(return_value=[])
+    monkeypatch.setitem(sys.modules, _IDX_MOD, stub)
+    return stub.holdings_for_fund
 
 
 def _index_row(ticker="AAPL", pct=7.5):
@@ -854,9 +868,10 @@ def _index_row(ticker="AAPL", pct=7.5):
 
 
 @pytest.mark.asyncio
-async def test_try_nport_index_hit_skips_sec():
+async def test_try_nport_index_hit_skips_sec(nport_idx):
     """Index rows are returned (percent weight) and SEC is never called."""
-    with patch(_IDX, return_value=[_index_row()]), patch(
+    nport_idx.return_value = [_index_row()]
+    with patch(
         f"{_SEC}.aextract_data", new=AsyncMock(side_effect=AssertionError("SEC"))
     ):
         rows = await _try_nport("qqq")
@@ -865,10 +880,11 @@ async def test_try_nport_index_hit_skips_sec():
     assert rows[0]["weight"] == pytest.approx(7.5)
     assert rows[0]["balance"] == 10.0
     assert rows[0]["data_source"] == "sec_nport"
+    nport_idx.assert_called_once_with("qqq")
 
 
 @pytest.mark.asyncio
-async def test_try_nport_index_empty_falls_back_to_sec():
+async def test_try_nport_index_empty_falls_back_to_sec(nport_idx):
     """No index rows -> the existing SEC fetcher path is used."""
     import types
 
@@ -876,7 +892,8 @@ async def test_try_nport_index_empty_falls_back_to_sec():
         model_dump=lambda: {"symbol": "msft", "weight": 0.05, "name": "MSFT"}
     )
     sec = AsyncMock(return_value=[])
-    with patch(_IDX, return_value=[]), patch(f"{_SEC}.aextract_data", new=sec), patch(
+    nport_idx.return_value = []
+    with patch(f"{_SEC}.aextract_data", new=sec), patch(
         f"{_SEC}.transform_data", return_value=[rec]
     ):
         rows = await _try_nport("qqq")
@@ -886,12 +903,29 @@ async def test_try_nport_index_empty_falls_back_to_sec():
 
 
 @pytest.mark.asyncio
-async def test_try_nport_index_error_falls_back_without_raising():
+async def test_try_nport_index_error_falls_back_without_raising(nport_idx):
     """A DB error in the index -> SEC path, no exception."""
+    nport_idx.side_effect = RuntimeError("db down")
     sec = AsyncMock(return_value=[])
-    with patch(_IDX, side_effect=RuntimeError("db down")), patch(
-        f"{_SEC}.aextract_data", new=sec
-    ), patch(f"{_SEC}.transform_data", return_value=[]):
+    with patch(f"{_SEC}.aextract_data", new=sec), patch(
+        f"{_SEC}.transform_data", return_value=[]
+    ):
+        rows = await _try_nport("qqq")
+    sec.assert_awaited_once()
+    assert rows == []
+
+
+@pytest.mark.asyncio
+async def test_try_nport_index_module_missing_falls_back_to_sec(monkeypatch):
+    """A missing nport_index module (stale openbb_sec) -> SEC fetcher path."""
+    import sys
+
+    # None in sys.modules makes the import raise ImportError.
+    monkeypatch.setitem(sys.modules, _IDX_MOD, None)
+    sec = AsyncMock(return_value=[])
+    with patch(f"{_SEC}.aextract_data", new=sec), patch(
+        f"{_SEC}.transform_data", return_value=[]
+    ):
         rows = await _try_nport("qqq")
     sec.assert_awaited_once()
     assert rows == []
