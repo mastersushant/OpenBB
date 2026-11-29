@@ -250,6 +250,7 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
         return {"fmp_api_key": credentials["fmp_cached_api_key"]}
 
     try:
+        # pylint: disable-next=import-outside-toplevel
         from openbb_core.app.service.user_service import UserService
 
         user_settings = UserService().default_user_settings
