@@ -113,7 +113,7 @@ class AgentBackend(Protocol):
     to the turn wrapper.
     """
 
-    def run_turn(  # pylint: disable=too-many-positional-arguments
+    def run_turn(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         system_prompt: str,
         user_prompt: str,
@@ -125,7 +125,6 @@ class AgentBackend(Protocol):
         max_tokens: int = 4096,
     ) -> ToolCall:
         """Run one bounded turn and return the required final tool call."""
-        ...
 
 
 MODEL_ENV_VAR = "OPENBB_FMP_TRADING_AGENT_MODEL"
@@ -247,7 +246,7 @@ class ClaudeAgentBackend:
             kwargs["base_url"] = self.base_url
         self.client = Anthropic(**kwargs)
 
-    def run_turn(  # pylint: disable=too-many-positional-arguments,unused-argument
+    def run_turn(  # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
         self,
         system_prompt: str,
         user_prompt: str,
@@ -385,7 +384,7 @@ class AlwaysUnavailableBackend:
       fallback paths.
     """
 
-    def run_turn(  # pylint: disable=too-many-positional-arguments
+    def run_turn(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
         system_prompt: str,
         user_prompt: str,
