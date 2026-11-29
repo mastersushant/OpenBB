@@ -598,69 +598,37 @@ class TestMissingRangeDetection:
         in test_query_forwarding.py — catches the regression in the
         code, not just via a synthetic behavioral path.
         """
+        import ast
         import inspect
-        import re
+        import textwrap
 
         from openbb_fmp_cached.models import equity_historical
 
-        source_lines = inspect.getsource(
-            equity_historical._detect_missing_ranges
-        ).splitlines()
-
-        # Strip comments and docstring content — only look at executable
-        # lines. The buggy line was ``if start_date <= d <= end_date and
-        # _is_trading_day(d, set())`` inside the density-numerator
-        # comprehension; the fixed line uses ``... _is_trading_day(d,
-        # holidays)``. My own review comment on the fix mentions the
-        # buggy shape textually, so a naive ``substring in source``
-        # check false-positives on that comment.
-        code_lines = []
-        in_docstring = False
-        for line in source_lines:
-            stripped = line.strip()
-            # Skip line comments
-            if stripped.startswith("#"):
-                continue
-            # Toggle triple-quoted docstring blocks
-            if '"""' in stripped:
-                if in_docstring:
-                    in_docstring = False
-                    # Handle single-line docstrings too
-                    if stripped.count('"""') == 2:
-                        pass
-                    continue
-                else:
-                    in_docstring = True
-                    if stripped.count('"""') == 2:
-                        in_docstring = False
-                    continue
-            if in_docstring:
-                continue
-            code_lines.append(line)
-
-        code = "\n".join(code_lines)
-
-        # Now look for the buggy pattern in EXECUTABLE code only.
-        buggy_pattern = re.compile(r"_is_trading_day\s*\(\s*d\s*,\s*set\s*\(\s*\)\s*\)")
-        assert not buggy_pattern.search(code), (
-            "density numerator uses `_is_trading_day(d, set())` in "
-            "executable code — this is the pre-review-fix asymmetric-"
-            "holidays bug (PR #348 hunter P2). Cached bars on holidays "
-            "would inflate the numerator while the denominator excludes "
-            "those days, silently pushing density above the 0.9 threshold. "
-            "Use the same `holidays` variable both numerator and "
-            "denominator share via _get_basic_market_holidays."
+        tree = ast.parse(
+            textwrap.dedent(inspect.getsource(equity_historical._detect_missing_ranges))
         )
-
-        # Positive assertion: the source MUST reference `holidays` in the
-        # density numerator's `_is_trading_day` call.
-        good_pattern = re.compile(r"_is_trading_day\s*\(\s*d\s*,\s*holidays\s*\)")
-        assert good_pattern.search(code), (
-            "density numerator does not filter with `_is_trading_day(d, "
-            "holidays)` — the symmetric-filter fix (PR #348 review) requires "
-            "the numerator to use the same holiday set as _count_trading"
-            "_days_in_range's denominator."
-        )
+        numerator_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_is_trading_day"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "d"
+        ]
+        assert (
+            numerator_calls
+        ), "density numerator no longer calls _is_trading_day(d, ...)"
+        for call in numerator_calls:
+            holidays_arg = call.args[1] if len(call.args) > 1 else None
+            assert (
+                isinstance(holidays_arg, ast.Name) and holidays_arg.id == "holidays"
+            ), (
+                "density numerator must pass the shared `holidays` variable "
+                "(not set() or a literal) so numerator and denominator filter "
+                "with the same holiday set (PR #348 review)."
+            )
 
 
 class TestTradingDayLogic:
