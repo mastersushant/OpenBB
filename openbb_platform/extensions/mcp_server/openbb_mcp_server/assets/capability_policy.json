@@ -730,9 +730,7 @@
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/routers/snapshot_router.py",
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/core/alert_manager.py",
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/core/market_snapshot.py",
-          "openbb_platform/extensions/fmp_trading/tests/unit/test_alert_router.py",
-          "openbb_platform/extensions/fmp_trading/tests/unit/test_alert_manager.py",
-          "openbb_platform/extensions/fmp_trading/tests/unit/test_market_snapshot.py"
+          "openbb_platform/extensions/fmp_trading/tests/architecture/test_alert_delivery_ng7.py"
         ],
         "review_triggers": ["alert route added", "alert write semantics changed", "snapshot route changed", "admitted profile changed"],
         "implementation_state": "implemented_product"
