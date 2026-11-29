@@ -257,3 +257,66 @@ def test_cli_validation_nonzero_exit(state_dir, capsys):
         == 2
     )
     assert not (state_dir / "alerts.json").exists()
+
+
+@pytest.mark.parametrize("payload", ["5", "[1,2]", '{"a": 1}', "[{}]"])
+def test_cli_structurally_invalid_state_is_exit_2_file_untouched(
+    state_dir, capsys, payload
+):
+    f = state_dir / "alerts.json"
+    f.write_text(payload)
+    assert main(["alert", "list"]) == 2
+    assert "alerts.json" in capsys.readouterr().err
+    assert f.read_text() == payload
+
+
+def test_cli_lock_held_fails_cleanly_and_file_untouched(state_dir, capsys, monkeypatch):
+    from openbb_fmp_trading.cli import alert_cmd
+
+    monkeypatch.setattr(alert_cmd, "LOCK_TIMEOUT_S", 0.2)
+    (state_dir / "alerts.lock").write_text("")
+    assert _cli_create() == 1
+    assert "locked" in capsys.readouterr().err
+    assert not (state_dir / "alerts.json").exists()
+    assert (state_dir / "alerts.lock").exists()  # not ours: never removed
+
+
+def test_cli_stale_lock_is_broken(state_dir):
+    import os
+    import time
+
+    lock = state_dir / "alerts.lock"
+    lock.write_text("")
+    old = time.time() - 120
+    os.utime(lock, (old, old))
+    assert _cli_create() == 0
+    assert not lock.exists()
+
+
+def test_cli_waits_for_lock_release(state_dir):
+    import threading
+
+    lock = state_dir / "alerts.lock"
+    lock.write_text("")
+    threading.Timer(0.3, lock.unlink).start()
+    assert _cli_create() == 0
+    assert not lock.exists()
+
+
+def test_cli_save_oserror_is_exit_1_and_lock_released(state_dir, capsys, monkeypatch):
+    from openbb_fmp_trading.cli import alert_cmd
+
+    def boom(*a, **k):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(alert_cmd.os, "replace", boom)
+    assert _cli_create() == 1
+    assert "denied" in capsys.readouterr().err
+    assert [p.name for p in state_dir.iterdir()] == []  # no lock, no temp file
+
+
+def test_cli_sequential_invocations_accumulate(state_dir):
+    for _ in range(3):
+        reset_manager_for_tests()  # each CLI run is a fresh process
+        assert _cli_create() == 0
+    assert len(json.loads((state_dir / "alerts.json").read_text())) == 3

@@ -35,8 +35,9 @@ def test_delete_during_evaluate_leaves_no_stale_state():
     mgr.evaluate(_t(0, "0.5"))  # prime sides below
     mgr.agent_notify = lambda ev: mgr.delete(b.id)  # deletes b mid-evaluate
     events = mgr.evaluate(_t(1, "100"))  # a fires, sink deletes b
-    assert [e.alert_id for e in events] == [a.id]
+    assert a.id in [e.alert_id for e in events]
     assert b.id not in mgr._last_side
+    assert b.id not in mgr._active_cond
     assert b.id not in {x.id for x in mgr.list()}
 
 
@@ -122,3 +123,44 @@ def test_bind_sinks_delivers_and_no_skip_marker():
     _cross(mgr)
     assert len(got) == 1 and len(notified) == 1
     assert "delivery" not in mgr.history()[0].context
+
+
+def test_sink_runs_outside_lock_other_thread_can_take_it():
+    mgr = AlertManager(journal_write=lambda e: None)
+    mgr.create(PriceThresholdSpec(symbol="AAPL", crosses="up", price=Decimal(1)))
+    mgr.evaluate(_t(0, "0.5"))
+    in_sink = threading.Event()
+    other_done = threading.Event()
+    got: list[bool] = []
+
+    def sink(ev):
+        in_sink.set()
+        # another thread needs the manager lock while this sink is running
+        t = threading.Thread(target=lambda: (mgr.list(), other_done.set()))
+        t.daemon = True
+        t.start()
+        got.append(other_done.wait(timeout=2))  # sink errors are swallowed
+
+    mgr.agent_notify = sink
+    done = []
+    worker = threading.Thread(target=lambda: done.append(mgr.evaluate(_t(1, "100"))))
+    worker.daemon = True
+    worker.start()
+    worker.join(timeout=5)
+    assert in_sink.is_set()
+    assert got == [True], "manager lock held during sink"
+    assert done and len(done[0]) == 1
+
+
+def test_sink_can_create_and_delete_without_deadlock():
+    mgr = AlertManager(journal_write=lambda e: None)
+    a = mgr.create(PriceThresholdSpec(symbol="AAPL", crosses="up", price=Decimal(1)))
+    mgr.evaluate(_t(0, "0.5"))
+    mgr.agent_notify = lambda ev: (
+        mgr.delete(a.id),
+        mgr.create(PriceThresholdSpec(symbol="AAPL", crosses="up", price=Decimal(9))),
+    )
+    mgr.evaluate(_t(1, "100"))
+    assert a.id not in mgr._last_side
+    assert a.id not in {x.id for x in mgr.list()}
+    assert len(mgr.list()) == 1

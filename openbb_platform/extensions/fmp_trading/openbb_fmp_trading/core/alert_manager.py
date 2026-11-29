@@ -6,6 +6,13 @@ the ``AlertEvent`` (only when bound). There is NO webhook, email, push or SMS
 in v1; external delivery is v2. Enforced by
 ``tests/architecture/test_alert_delivery_ng7.py``.
 
+Edge semantics: percent_change and volume_spike alerts fire on the first
+observation where the condition is true and re-arm on a tick where it is
+false; price_threshold alerts need a prior observation on the other side of
+the line (the first tick only records the side). A tick with no quote for the
+symbol leaves the alert's state unchanged. Sinks are invoked after the manager
+lock is released, so a sink may call back into the manager (create/delete).
+
 The evaluator is deterministic and never touches an LLM (P1). It runs on
 completed ticks only (P3) and never mutates positions (P7).
 """
@@ -119,7 +126,11 @@ class AlertManager:
                 alert.fired_count += 1
                 events.append(event)
                 self._history.append(event)
-                self._deliver(event)
+            journal_write = self.journal_write
+            agent_notify = self.agent_notify
+        # sinks run outside the lock so they can block or re-enter the manager
+        for event in events:
+            self._deliver(event, journal_write, agent_notify)
         return events
 
     def _edge(self, alert: Alert, condition_true: bool) -> bool:
@@ -232,12 +243,19 @@ class AlertManager:
 
     # ---- NG7 delivery ----------------------------------------------------
 
-    def _deliver(self, event: AlertEvent) -> None:
+    def _deliver(
+        self,
+        event: AlertEvent,
+        journal_write: Callable[[JournalEvent], None] | None,
+        agent_notify: Callable[[AlertEvent], None] | None,
+    ) -> None:
         """Deliver to the two NG7 sinks. A failing sink never blocks the other."""
-        if self.journal_write is None:
+        if journal_write is None:
             event.context["delivery"] = "journal_skipped"
-            if not self._warned_unbound:
+            with self._lock:
+                warn = not self._warned_unbound
                 self._warned_unbound = True
+            if warn:
                 logger.warning(
                     "alert %s fired but no journal_write sink is bound; "
                     "journal delivery skipped (call bind_sinks)",
@@ -245,7 +263,7 @@ class AlertManager:
                 )
         else:
             try:
-                self.journal_write(
+                journal_write(
                     JournalEvent(
                         ts=event.ts,
                         session_id=self.session_id,
@@ -262,9 +280,9 @@ class AlertManager:
                 logger.exception(
                     "journal_write sink failed for alert %s", event.alert_id
                 )
-        if self.agent_notify is not None:
+        if agent_notify is not None:
             try:
-                self.agent_notify(event)
+                agent_notify(event)
             except Exception:  # pylint: disable=broad-exception-caught
                 logger.exception(
                     "agent_notify sink failed for alert %s", event.alert_id
