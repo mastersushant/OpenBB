@@ -247,6 +247,34 @@ class MySqlishSeam:
     def rows(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
 
+    def mark_fetched(
+        self,
+        table: str,
+        symbol: str,
+        periods: tuple[str, ...],
+        requested: int,
+        returned: int,
+        fetched_at: str | None = None,
+    ) -> None:
+        """Record a past fetch in ``fmp_statement_fetch_state`` (#1406)."""
+        from openbb_fmp_cached.utils import durable_cache
+
+        self.conn.executescript(self._translate(durable_cache._FETCH_STATE_DDL))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO fmp_statement_fetch_state "
+            "(table_name, symbol, segment, requested, returned, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))",
+            (table, symbol, ",".join(periods), requested, returned, fetched_at),
+        )
+        self.conn.commit()
+
+    def age_fetches(self, fetched_at: str) -> None:
+        """Move every recorded fetch (and row stamp) back to ``fetched_at``."""
+        self.conn.execute(
+            "UPDATE fmp_statement_fetch_state SET fetched_at = ?", (fetched_at,)
+        )
+        self.conn.commit()
+
     def transaction(self, steps: list[tuple[str, list[tuple]]]) -> None:
         """Stand-in for ``database.run_in_transaction``: all steps or none."""
         try:

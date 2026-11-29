@@ -25,6 +25,7 @@ from openbb_fmp_cached.utils.durable_cache import (
     ensure_statement_history_key,
     read_statement_cache,
     record_fetch_counts,
+    serve_stored_or_raise,
     serve_stored_rows,
     statement_periods,
     stored_period,
@@ -98,17 +99,15 @@ class FMPCachedIncomeStatementFetcher(FMPIncomeStatementFetcher):
                     **kwargs,
                 )
             except Exception as exc:
-                # #1302: the last good copy wins when FMP fails.
-                stored = serve_stored_rows(
-                    _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
+                # #1302: the last good copy wins when FMP fails, but only
+                # when every symbol has one; otherwise the error stands.
+                results.extend(
+                    serve_stored_or_raise(_TABLE, symbols_to_fetch, read_stored, exc)
                 )
-                if not stored and not results:
-                    raise
-                results.extend(stored)
                 fresh_data, symbols_to_fetch = [], []
             if fresh_data and history_ready:
-                # bd-e3v8 (D4): cache write failure MUST NOT discard the
-                # freshly-fetched data — the user paid the FMP API cost.
+                # A cache write failure must not discard the fresh data:
+                # the FMP call has been paid for.
                 try:
                     _store_income_statement(fresh_data, period=_ttm_label(query))
                 except Exception as exc:

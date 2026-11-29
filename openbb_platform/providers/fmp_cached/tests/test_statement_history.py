@@ -264,7 +264,11 @@ def test_reader_needs_limit_rows_for_the_period(seam):
             ("2025-03-29", "Q2", _ago(hours=1)),
         ],
     )
+    quarter_set = ("Q1", "Q2", "Q3", "Q4")
+    seam.mark_fetched("balance_sheet", "AAPL", ("FY",), 2, 2)
+    seam.mark_fetched("balance_sheet", "AAPL", quarter_set, 2, 2)
     read = durable_cache.read_statement_cache
+    # Only one FY row stored although the last fetch returned two.
     assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
     quarters = read(
         "balance_sheet", "AAPL", [(("Q1", "Q2", "Q3", "Q4"), 2)], timedelta(days=1)
@@ -386,6 +390,7 @@ def test_cache_with_fewer_than_limit_rows_refetches(seam, fetcher):
 def test_refresh_keeps_older_periods(seam, fetcher):
     _bs("annual", 3)
     seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=2),))
+    seam.age_fetches(_ago(days=2))
     seam.conn.commit()
     fetcher.annual = fetcher.annual[:1]  # FMP now returns only the latest year
 
@@ -397,6 +402,7 @@ def test_refresh_keeps_older_periods(seam, fetcher):
 def test_fmp_failure_serves_stored_rows_with_warning(seam, fetcher, caplog):
     _bs("annual", 3)
     seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=2),))
+    seam.age_fetches(_ago(days=2))
     seam.conn.commit()
     fetcher.fail = True
 
@@ -668,25 +674,36 @@ def _bs_multi(symbols: str) -> list[dict]:
     )
 
 
-def test_multi_symbol_failure_serves_covered_and_names_uncovered(seam, multi, caplog):
-    """Item 7: AAPL stored, MSFT not; FMP fails -> AAPL served, MSFT named."""
+def test_multi_symbol_failure_with_an_uncovered_symbol_raises(seam, multi, caplog):
+    """Round 2 item 4: AAPL stored, MSFT not; FMP fails -> the error stands."""
     _bs_multi("AAPL")
     seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=3),))
+    seam.age_fetches(_ago(days=3))
     seam.conn.commit()
     multi.fail = True
-    with caplog.at_level(logging.WARNING):
-        rows = _bs_multi("AAPL,MSFT")
-    assert [r["symbol"] for r in rows] == ["AAPL"]
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError):
+        _bs_multi("AAPL,MSFT")
     assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
 
 
-def test_multi_symbol_failure_with_a_cache_hit_does_not_raise(seam, multi, caplog):
-    _bs_multi("AAPL")  # fresh AAPL
+def test_multi_symbol_failure_with_a_cache_hit_still_raises(seam, multi):
+    """A fresh AAPL hit does not cover MSFT, which has nothing stored."""
+    _bs_multi("AAPL")
+    multi.fail = True
+    with pytest.raises(RuntimeError):
+        _bs_multi("AAPL,MSFT")
+
+
+def test_multi_symbol_failure_with_every_symbol_covered_serves(seam, multi, caplog):
+    _bs_multi("AAPL,MSFT")
+    seam.age_fetches(_ago(days=3))
     multi.fail = True
     with caplog.at_level(logging.WARNING):
         rows = _bs_multi("AAPL,MSFT")
-    assert [r["symbol"] for r in rows] == ["AAPL"]
-    assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
+    assert sorted(r["symbol"] for r in rows) == ["AAPL", "MSFT"]
+    assert any(
+        "serving the last stored rows for AAPL, MSFT" in m for m in caplog.messages
+    )
 
 
 def test_multi_symbol_failure_with_nothing_covered_raises(seam, multi):
@@ -779,3 +796,166 @@ def test_default_limit_cache_hit_matches_a_miss(seam, monkeypatch, model, defaul
     hit = run()
     assert calls == [None], "second call must be a cache hit"
     assert len(hit) == len(miss) == 1 + default
+
+
+# ---------------------------------------------------------------------------
+# Review round 2 (#1406)
+# ---------------------------------------------------------------------------
+
+
+class TtmFMP(FakeFMP):
+    """Adds the statement TTM endpoint: one TTM row per quarter end."""
+
+    async def __call__(self, query, credentials, **kwargs):
+        if str(query.period) != "ttm":
+            return await super().__call__(query, credentials, **kwargs)
+        self.calls.append("ttm")
+        ends = ("2025-09-27", "2025-06-28", "2025-03-29", "2024-12-28", "2024-09-28")
+        return [
+            _variant(self.annual[0], "Q4", day, float(i))
+            for i, day in enumerate(ends[: query.limit or 5])
+        ]
+
+
+def test_statement_ttm_rows_are_a_dated_history(seam, monkeypatch, recorded_fy):
+    """Round 2 item 1: balance-sheet TTM keeps every dated TTM row."""
+    fake = TtmFMP(recorded_fy)
+    monkeypatch.setattr(balance_sheet, "init_database", lambda: None)
+    monkeypatch.setattr(
+        balance_sheet,
+        "create_balance_sheet_table",
+        lambda: seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet")),
+    )
+    monkeypatch.setattr(
+        balance_sheet.FMPBalanceSheetFetcher, "aextract_data", staticmethod(fake)
+    )
+
+    first = _bs("ttm", 5)
+    second = _bs("ttm", 5)
+
+    stored = seam.rows("SELECT date FROM balance_sheet WHERE period = 'TTM'")
+    assert len(stored) == 5
+    assert fake.calls == ["ttm"], "second TTM call must be a cache hit"
+    assert len(first) == len(second) == 5
+
+
+def test_corrected_period_date_replaces_the_old_row(seam, fetcher):
+    """Round 2 item 2: a row FMP no longer returns inside its window goes."""
+    _bs("annual", 3)
+    seam.age_fetches(_ago(days=2))
+    fetcher.annual[1] = dict(fetcher.annual[1], date="2024-09-28")
+
+    rows = _bs("annual", 3)
+
+    stored = seam.rows("SELECT date FROM balance_sheet ORDER BY date DESC")
+    assert [r["date"] for r in stored] == ["2025-09-27", "2024-09-28", "2023-09-27"]
+    assert [r["date"] for r in rows] == ["2025-09-27", "2024-09-28", "2023-09-27"]
+
+
+def test_history_outside_the_returned_window_is_kept(seam, fetcher):
+    _bs("annual", 3)
+    seam.age_fetches(_ago(days=2))
+    _bs("annual", 1)  # FMP returns only the newest year: the window is 2025
+
+    stored = seam.rows("SELECT date FROM balance_sheet ORDER BY date DESC")
+    assert [r["date"] for r in stored] == ["2025-09-27", "2024-09-27", "2023-09-27"]
+
+
+def _ratios_env(seam, monkeypatch, rows):
+    from openbb_fmp_cached.models import financial_ratios
+
+    calls = []
+
+    async def upstream(query, credentials, **kwargs):
+        calls.append(query.limit)
+        return [dict(r) for r in rows]
+
+    monkeypatch.setattr(financial_ratios, "init_database", lambda: None)
+    monkeypatch.setattr(
+        financial_ratios,
+        "create_financial_ratios_table",
+        lambda: seam.conn.executescript(RATIOS_DDL),
+    )
+    monkeypatch.setattr(
+        financial_ratios, "ensure_financial_ratios_unique_index", lambda: None
+    )
+    monkeypatch.setattr(
+        financial_ratios.FMPFinancialRatiosFetcher,
+        "aextract_data",
+        staticmethod(upstream),
+    )
+    return financial_ratios, calls
+
+
+def _ratios(module, refresh=False):
+    from openbb_fmp.models.financial_ratios import FMPFinancialRatiosQueryParams
+
+    query = FMPFinancialRatiosQueryParams(symbol="AAPL", ttm="exclude", limit=1)
+    return asyncio.run(
+        module.FMPCachedFinancialRatiosFetcher.aextract_data(
+            query, {"fmp_api_key": "fake"}, refresh=refresh
+        )
+    )
+
+
+def test_refresh_drops_a_superseded_currency_row(seam, monkeypatch):
+    """Round 2 item 2 under refresh=True: currency USD -> EUR replaces the row."""
+    row = {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"}
+    rows = [dict(row, reportedCurrency="USD")]
+    module, _ = _ratios_env(seam, monkeypatch, rows)
+    _ratios(module)
+    rows[0] = dict(row, reportedCurrency="EUR")
+
+    _ratios(module, refresh=True)
+
+    assert seam.rows("SELECT currency FROM financial_ratios") == [{"currency": "EUR"}]
+
+
+def test_ratios_without_currency_are_stored_and_served(seam, monkeypatch):
+    """Round 2 item 5: a missing reportedCurrency is stored as ''."""
+    rows = [{"symbol": "AAPL", "date": "2025-09-27", "period": "FY", "pe": 30.0}]
+    module, calls = _ratios_env(seam, monkeypatch, rows)
+
+    first = _ratios(module)
+    second = _ratios(module)
+
+    assert seam.rows("SELECT currency FROM financial_ratios") == [{"currency": ""}]
+    assert calls == [1], "second call must be served from the cache"
+    assert [r["pe"] for r in second] == [r["pe"] for r in first] == [30.0]
+
+
+def test_partial_refresh_does_not_make_older_rows_fresh(seam, fetcher):
+    """Round 2 item 6: limit=1 refreshes one row; limit=3 must refetch."""
+    _bs("annual", 3)
+    seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=2),))
+    seam.age_fetches(_ago(days=2))
+    seam.conn.commit()
+
+    _bs("annual", 1)
+    _bs("annual", 3)
+
+    assert fetcher.calls == ["annual", "annual", "annual"]
+
+
+def test_migration_flags_are_per_database(seam, monkeypatch):
+    """Round 2 item 3: a database_override must not reuse another DB's flag."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    current = ["db_a"]
+    monkeypatch.setattr(durable_cache, "_current_database", lambda: current[0])
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    checks_a = sum("schema_version" in q for q in seam.statements)
+
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    assert sum("schema_version" in q for q in seam.statements) == checks_a
+
+    current[0] = "db_b"
+    assert durable_cache.ensure_statement_history_key("balance_sheet")
+    assert sum("schema_version" in q for q in seam.statements) > checks_a
+
+
+def test_short_history_proven_by_a_smaller_request_is_served(seam, fetcher):
+    """Asked for 3, FMP had 2: a later request for 5 is answered by cache."""
+    fetcher.annual = fetcher.annual[:2]
+    _bs("annual", 3)
+    assert len(_bs("annual", 5)) == 2
+    assert fetcher.calls == ["annual"]

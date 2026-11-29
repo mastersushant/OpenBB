@@ -407,19 +407,20 @@ def test_profile_write_failure_still_returns_fresh_data(
     assert any("Profile cache write failed" in m for m in caplog.messages)
 
 
-def test_profile_multi_symbol_failure_names_uncovered(profile_env, caplog):
-    """Item 7: AAPL stored, MSFT not; FMP fails -> AAPL served, MSFT named."""
+def test_profile_multi_symbol_failure_with_an_uncovered_symbol_raises(
+    profile_env, caplog
+):
+    """Round 2 item 4: AAPL stored, MSFT not; FMP fails -> the error stands."""
     db, up, rec = profile_env
     _seed_profile(db, rec, age_days=30)
     up.fail = True
     query = FMPEquityProfileQueryParams(symbol="AAPL,MSFT")
-    with caplog.at_level(logging.WARNING):
-        rows = _run(
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError):
+        _run(
             equity_profile.FMPCachedEquityProfileFetcher.aextract_data(
                 query, {"fmp_api_key": "fake"}
             )
         )
-    assert [r["companyName"] for r in rows] == ["Stored Inc"]
     assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
 
 

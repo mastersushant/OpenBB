@@ -154,6 +154,12 @@ def _seed(db, table, rows):
         [(r["symbol"], r["date"], p, json.dumps(r), recent) for p, r in rows],
     )
     db.conn.commit()
+    # A cache hit needs a recent fetch that covered the request (#1406).
+    counts: dict[tuple[str, str], int] = {}
+    for p, r in rows:
+        counts[(r["symbol"], p)] = counts.get((r["symbol"], p), 0) + 1
+    for (symbol, p), n in counts.items():
+        db.mark_fetched(table, symbol, (p,), n, n)
 
 
 def _patched(module, table):

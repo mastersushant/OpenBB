@@ -33,6 +33,7 @@ from typing import Any
 from .database import (
     execute_many,
     execute_query,
+    get_connection_pool,
     migration_ran,
     record_migration,
     safe_identifier,
@@ -56,13 +57,21 @@ STATEMENT_HISTORY_TABLES: frozenset[str] = frozenset(STATEMENT_HISTORY_KEYS)
 FETCH_STATE_TABLE = "fmp_statement_fetch_state"
 DEFAULT_STATEMENT_LIMIT = 5
 TTM_PERIOD = "TTM"
+# Tables whose TTM row is one rolling snapshot dated today (the fetcher
+# stamps it). The statement tables store a dated TTM history instead.
+ROLLING_TTM_TABLES: frozenset[str] = frozenset({"key_metrics", "financial_ratios"})
+# Key columns that must be non-empty; any other key column (currency)
+# only has to be non-NULL.
+_REQUIRED_KEY_COLUMNS: tuple[str, ...] = ("symbol", "period", "date")
 MIGRATION_RETRY_SECONDS = 600
 _QUARTERS: tuple[str, ...] = ("Q1", "Q2", "Q3", "Q4")
 _DEDUPE_DELETE_BATCH = 500
 _MYSQL_DUPLICATE_KEY_NAME = 1061
 
-_KEY_READY: set[str] = set()
-_KEY_FAILED_AT: dict[str, float] = {}
+# Keyed by (database, table): a database_override must not reuse another
+# database's result.
+_KEY_READY: set[tuple[str, str]] = set()
+_KEY_FAILED_AT: dict[tuple[str, str], float] = {}
 _KEY_LOCK = threading.Lock()
 
 # A segment is (stored period values, number of rows the caller needs).
@@ -126,6 +135,31 @@ def metric_segments(
     if ttm == "exclude":
         return [periodic]
     return [ttm_only, periodic]
+
+
+def record_currency(item: dict[str, Any]) -> str:
+    """Currency to store for a ratios record; ``""`` when FMP gives none."""
+    return str(item.get("reportedCurrency") or "")
+
+
+def _keyable(row: dict[str, Any], key_columns: Sequence[str]) -> bool:
+    """Return True when every key column has a value (currency may be "")."""
+    return all(
+        (
+            row.get(c) not in (None, "")
+            if c in _REQUIRED_KEY_COLUMNS
+            else row.get(c) is not None
+        )
+        for c in key_columns
+    )
+
+
+def _current_database() -> str:
+    """Name of the database the next query will use (honours overrides)."""
+    try:
+        return str(get_connection_pool().connection_params.get("database") or "")
+    except Exception:  # noqa: BLE001 - no configuration: one shared scope
+        return ""
 
 
 def stored_period(item: dict[str, Any], override: str | None = None) -> str | None:
@@ -244,10 +278,11 @@ def ensure_statement_history_key(table: str) -> bool:
     """
     safe_identifier(table)
     version = statement_migration_version(table)
+    scope = (_current_database(), table)
     with _KEY_LOCK:
-        if table in _KEY_READY:
+        if scope in _KEY_READY:
             return True
-        failed_at = _KEY_FAILED_AT.get(table)
+        failed_at = _KEY_FAILED_AT.get(scope)
         if failed_at is not None and time.monotonic() - failed_at < (
             MIGRATION_RETRY_SECONDS
         ):
@@ -259,7 +294,7 @@ def ensure_statement_history_key(table: str) -> bool:
             else:
                 removed = _migrate_history_key(table)
         except Exception as exc:  # noqa: BLE001
-            _KEY_FAILED_AT[table] = time.monotonic()
+            _KEY_FAILED_AT[scope] = time.monotonic()
             logger.error(
                 "%s: history-key migration failed (%s); cache writes are "
                 "skipped, retry in %ds (#1303)",
@@ -270,8 +305,8 @@ def ensure_statement_history_key(table: str) -> bool:
             return False
         if removed is not None:
             record_migration(version, notes=f"removed {removed} duplicate rows")
-        _KEY_FAILED_AT.pop(table, None)
-        _KEY_READY.add(table)
+        _KEY_FAILED_AT.pop(scope, None)
+        _KEY_READY.add(scope)
         return True
 
 
@@ -293,8 +328,9 @@ def upsert_statement_rows(
     """Insert or update statement rows on the table's history key.
 
     A new period is added, a stored period is overwritten (restatement) and
-    every other stored period is left alone. The TTM row is a rolling
-    snapshot: after the upsert only the newest TTM row per symbol is kept.
+    every other stored period is left alone. In ``ROLLING_TTM_TABLES`` the
+    TTM row is a rolling snapshot: only the newest TTM row per symbol is
+    kept. The statement tables keep their dated TTM rows.
     Rows missing a key column cannot be keyed and are skipped with a WARNING.
     """
     _, key_columns = _key(table)
@@ -303,7 +339,7 @@ def upsert_statement_rows(
     missing = [c for c in key_columns if c not in columns]
     if missing:
         raise ValueError(f"upsert_statement_rows needs key columns {missing}")
-    keyed = [r for r in rows if all(r.get(c) for c in key_columns)]
+    keyed = [r for r in rows if _keyable(r, key_columns)]
     if len(keyed) < len(rows):
         logger.warning(
             "%s: skipped %d of %d rows without %s",
@@ -327,7 +363,7 @@ def upsert_statement_rows(
         execute_many(query, [tuple(r[c] for c in columns) for r in keyed]) or 0
     )
     newest_ttm: dict[str, str] = {}
-    for row in keyed:
+    for row in keyed if table in ROLLING_TTM_TABLES else []:
         if row["period"] == TTM_PERIOD:
             sym, day = row["symbol"], str(row["date"])
             newest_ttm[sym] = max(day, newest_ttm.get(sym, day))
@@ -344,6 +380,66 @@ def _segment_label(periods: tuple[str, ...]) -> str:
     return ",".join(periods)
 
 
+def _record_key(table: str, item: dict[str, Any], period: str | None) -> tuple:
+    """Return the stored key of one FMP record, in key column order."""
+    _, columns = _key(table)
+    values = {
+        "symbol": str(item.get("symbol") or "").strip(),
+        "date": str(item.get("date") or "")[:10],
+        "period": stored_period(item, period),
+        "currency": record_currency(item),
+    }
+    return tuple(values[c] for c in columns)
+
+
+def _stored_key(table: str, row: dict[str, Any]) -> tuple:
+    _, columns = _key(table)
+    values = {
+        "symbol": str(row.get("symbol") or ""),
+        "date": str(row.get("date") or "")[:10],
+        "period": row.get("period"),
+        "currency": "" if row.get("currency") is None else str(row["currency"]),
+    }
+    return tuple(values[c] for c in columns)
+
+
+def _drop_superseded(
+    table: str,
+    periods: tuple[str, ...],
+    fresh: list[dict[str, Any]],
+    period: str | None,
+) -> int:
+    """Delete stored rows FMP no longer returns inside the window it returned.
+
+    Only rows whose date lies between the oldest and newest date of the fresh
+    response are candidates, so history older than that window is kept.
+    """
+    if not fresh:
+        return 0
+    _, columns = _key(table)
+    keep = {_record_key(table, r, period) for r in fresh}
+    dates = sorted(str(r.get("date") or "")[:10] for r in fresh)
+    symbol = str(fresh[0].get("symbol") or "").strip()
+    marks = ", ".join(["%s"] * len(periods))
+    rows = execute_query(
+        f"SELECT id, {', '.join(columns)} FROM {table} "  # noqa: S608
+        f"WHERE symbol = %s AND period IN ({marks}) AND date >= %s AND date <= %s",
+        (symbol, *periods, dates[0], dates[-1]),
+    )
+    doomed = [int(r["id"]) for r in rows or [] if _stored_key(table, r) not in keep]
+    if not doomed:
+        return 0
+    marks = ", ".join(["%s"] * len(doomed))
+    execute_query(
+        f"DELETE FROM {table} WHERE id IN ({marks})",  # noqa: S608
+        tuple(doomed),
+    )
+    logger.info(
+        "%s: removed %d superseded rows for %s (#1406)", table, len(doomed), symbol
+    )
+    return len(doomed)
+
+
 def record_fetch_counts(
     table: str,
     symbols: Iterable[str],
@@ -351,36 +447,41 @@ def record_fetch_counts(
     records: list[dict[str, Any]],
     period: str | None = None,
 ) -> None:
-    """Remember how many rows FMP returned per symbol and period set.
+    """Reconcile a successful fetch with what is stored (#1406).
 
-    Lets :func:`read_statement_cache` answer a company that has fewer periods
-    than ``limit`` from the cache. Best effort: a failure is logged, not
-    raised.
+    Per symbol and period set: removes rows FMP no longer returns inside the
+    returned date window (a corrected date or currency would otherwise be
+    served beside its replacement), then records how many rows FMP returned
+    for how many requested, which :func:`read_statement_cache` uses to decide
+    freshness and completeness. Best effort: a failure is logged, not raised.
     """
     safe_identifier(table)
     params = []
-    for symbol in symbols:
-        mine = [
-            r
-            for r in records
-            if str(r.get("symbol") or "").strip().upper() == symbol.strip().upper()
-        ]
-        for periods, limit in segments:
-            count = sum(1 for r in mine if stored_period(r, period) in periods)
-            params.append((table, symbol, _segment_label(periods), int(limit), count))
-    if not params:
-        return
+    segments = list(segments)
     try:
-        execute_many(
-            f"INSERT INTO {FETCH_STATE_TABLE} "  # noqa: S608
-            "(table_name, symbol, segment, requested, returned) "
-            "VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
-            "requested = VALUES(requested), returned = VALUES(returned), "
-            "fetched_at = CURRENT_TIMESTAMP",
-            params,
-        )
+        for symbol in symbols:
+            mine = [
+                r
+                for r in records
+                if str(r.get("symbol") or "").strip().upper() == symbol.strip().upper()
+            ]
+            for periods, limit in segments:
+                fresh = [r for r in mine if stored_period(r, period) in periods]
+                _drop_superseded(table, periods, fresh, period)
+                params.append(
+                    (table, symbol, _segment_label(periods), int(limit), len(fresh))
+                )
+        if params:
+            execute_many(
+                f"INSERT INTO {FETCH_STATE_TABLE} "  # noqa: S608
+                "(table_name, symbol, segment, requested, returned) "
+                "VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE "
+                "requested = VALUES(requested), returned = VALUES(returned), "
+                "fetched_at = CURRENT_TIMESTAMP",
+                params,
+            )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("%s: fetch-state write failed: %s", table, _db_error(exc))
+        logger.warning("%s: fetch reconcile failed: %s", table, _db_error(exc))
 
 
 def _as_datetime(value: Any) -> datetime | None:
@@ -424,21 +525,27 @@ def _segment_complete(
     stored: int,
     cutoff: datetime,
 ) -> bool:
-    """Return True when ``stored`` rows answer ``limit`` (enough, or all FMP has)."""
-    if stored >= limit:
-        return True
+    """Return True when the last fetch of this segment answers ``limit``.
+
+    The last successful fetch must be within the refresh interval and must
+    have covered the request: either it asked for at least ``limit`` rows, or
+    it got fewer rows than it asked for (that is all FMP has). The cache must
+    hold the rows that fetch returned, up to ``limit``.
+    """
     state = _fetch_state(table, symbol, periods)
     if not state:
         return False
-    requested, returned = int(state["requested"]), int(state["returned"])
     fetched_at = _as_datetime(state.get("fetched_at"))
-    # FMP returned fewer rows than it was asked for, so that is all it has.
-    return (
-        0 < returned < requested
-        and stored >= returned
-        and fetched_at is not None
-        and fetched_at >= cutoff
-    )
+    if fetched_at is None or fetched_at < cutoff:
+        return False
+    requested, returned = int(state["requested"]), int(state["returned"])
+    if requested >= limit:
+        need = min(limit, returned)
+    elif returned < requested:
+        need = returned
+    else:
+        return False
+    return 0 < need <= stored
 
 
 def read_statement_cache(
@@ -452,10 +559,10 @@ def read_statement_cache(
     """Read stored statement rows for one symbol (#1303).
 
     Each segment is answered from the newest ``limit`` rows stored for its
-    periods. Without ``allow_stale`` the cache answers only when every
-    segment is complete (at least ``limit`` rows, or every row FMP had at
-    the last fetch) and its newest copy was written within ``refresh_after``;
-    otherwise it returns ``[]`` and the caller asks FMP. With
+    periods. Without ``allow_stale`` the cache answers only when, for every
+    segment, the last successful fetch ran within ``refresh_after`` and
+    covered this request (see :func:`_segment_complete`); otherwise it
+    returns ``[]`` and the caller asks FMP. With
     ``allow_stale`` it returns whatever is stored (the last good copy, used
     when FMP fails).
     """
@@ -471,14 +578,10 @@ def read_statement_cache(
             (symbol, *periods, int(limit)),
         )
         payloads = [p for p in (_decode(r.get("data_json")) for r in rows or []) if p]
-        if not allow_stale:
-            stamps = [s for s in (_as_datetime(r.get("cached_at")) for r in rows) if s]
-            if not stamps or max(stamps) < cutoff:
-                return []
-            if not _segment_complete(
-                table, symbol, periods, limit=limit, stored=len(payloads), cutoff=cutoff
-            ):
-                return []
+        if not allow_stale and not _segment_complete(
+            table, symbol, periods, limit=limit, stored=len(payloads), cutoff=cutoff
+        ):
+            return []
         out.extend(payloads)
     return out
 
@@ -534,6 +637,53 @@ def serve_stored_rows(
             reason,
             ", ".join(uncovered),
         )
+    return served
+
+
+def serve_stored_or_raise(
+    label: str,
+    symbols: Iterable[str],
+    read_stored: Callable[[str], list[dict[str, Any]]],
+    exc: BaseException,
+) -> list[dict[str, Any]]:
+    """After an FMP error: stored rows for every symbol, or re-raise ``exc``.
+
+    The stale fallback applies only when every requested symbol has stored
+    rows; otherwise the original error propagates (the contract before
+    #1302), after a WARNING naming the symbols without rows.
+    """
+    symbols = list(symbols)
+    served: list[dict[str, Any]] = []
+    uncovered: list[str] = []
+    for symbol in symbols:
+        try:
+            rows = read_stored(symbol)
+        except Exception as read_exc:  # noqa: BLE001
+            logger.warning(
+                "%s: stored-row read for %s failed: %s",
+                label,
+                symbol,
+                type(read_exc).__name__,
+            )
+            rows = []
+        if rows:
+            served.extend(rows)
+        else:
+            uncovered.append(symbol)
+    if uncovered:
+        logger.warning(
+            "%s: FMP refresh failed (%s); no fresh or stored rows for %s",
+            label,
+            type(exc).__name__,
+            ", ".join(uncovered),
+        )
+        raise exc
+    logger.warning(
+        "%s: FMP refresh failed (%s); serving the last stored rows for %s",
+        label,
+        type(exc).__name__,
+        ", ".join(symbols),
+    )
     return served
 
 

@@ -24,6 +24,7 @@ from openbb_fmp_cached.utils.durable_cache import (
     metric_segments,
     read_statement_cache,
     record_fetch_counts,
+    serve_stored_or_raise,
     serve_stored_rows,
     stored_period,
     symbols_missing_from,
@@ -92,13 +93,11 @@ class FMPCachedKeyMetricsFetcher(FMPKeyMetricsFetcher):
                     fetch_query, resolved_credentials, **kwargs
                 )
             except Exception as exc:
-                # #1302: the last good copy wins when FMP fails.
-                stored = serve_stored_rows(
-                    _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
+                # #1302: the last good copy wins when FMP fails, but only
+                # when every symbol has one; otherwise the error stands.
+                results.extend(
+                    serve_stored_or_raise(_TABLE, symbols_to_fetch, read_stored, exc)
                 )
-                if not stored and not results:
-                    raise
-                results.extend(stored)
                 fresh_data, symbols_to_fetch = [], []
             if fresh_data and history_ready:
                 # bd-e3v8: cache write failure MUST NOT discard fresh data.

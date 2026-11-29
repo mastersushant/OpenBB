@@ -45,7 +45,9 @@ from openbb_fmp_cached.utils.durable_cache import (
     ensure_statement_history_key,
     metric_segments,
     read_statement_cache,
+    record_currency,
     record_fetch_counts,
+    serve_stored_or_raise,
     serve_stored_rows,
     stored_period,
     symbols_missing_from,
@@ -141,8 +143,8 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
         symbols_to_fetch: list[str] = []
 
         if refresh:
-            # bd-ygoh: bypass the cache-read step; every requested symbol
-            # goes to upstream. Rows are not evicted (#1302).
+            # Bypass the cache read; every requested symbol goes to
+            # upstream. Rows are not evicted (#1302).
             logger.info(
                 "financial_ratios refresh=True: bypassing cache for %d symbol(s)",
                 len(symbols),
@@ -174,13 +176,11 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
                 if refresh:
                     # The caller bypassed the cache: no stored rows (#1406).
                     raise
-                # #1302: the last good copy wins when FMP fails.
-                stored = serve_stored_rows(
-                    _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
+                # #1302: the last good copy wins when FMP fails, but only
+                # when every symbol has one; otherwise the error stands.
+                results.extend(
+                    serve_stored_or_raise(_TABLE, symbols_to_fetch, read_stored, exc)
                 )
-                if not stored and not results:
-                    raise
-                results.extend(stored)
                 fresh_data, symbols_to_fetch = [], []
             if fresh_data and history_ready:
                 # bd-e3v8: cache write failure MUST NOT discard fresh data.
@@ -307,7 +307,8 @@ def _store_financial_ratios(ratios: list[dict[str, Any]]) -> None:
                 "symbol": sym,
                 "date": item.get("date"),
                 "period": stored_period(item),
-                "currency": item.get("reportedCurrency"),
+                # #1406: '' when FMP sends no currency, so the row is kept.
+                "currency": record_currency(item),
                 "pe_ratio": (
                     item.get("priceToEarningsRatio")
                     or item.get("priceToEarningsRatioTTM")

@@ -17,7 +17,10 @@ from openbb_fmp_cached.utils.database import (
     init_database,
     run_in_transaction,
 )
-from openbb_fmp_cached.utils.durable_cache import serve_stored_rows
+from openbb_fmp_cached.utils.durable_cache import (
+    serve_stored_or_raise,
+    serve_stored_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,12 +66,9 @@ class FMPCachedEquityPeersFetcher(FMPEquityPeersFetcher):
             )
         except Exception as exc:
             # #1302: the last good copy wins when FMP fails.
-            stored = serve_stored_rows(
-                "equity_peers", [query.symbol], read_stored, type(exc).__name__
+            return serve_stored_or_raise(
+                "equity_peers", [query.symbol], read_stored, exc
             )
-            if not stored:
-                raise
-            return stored
         if fresh_data:
             # #1406: a cache write failure must not discard fresh data.
             try:

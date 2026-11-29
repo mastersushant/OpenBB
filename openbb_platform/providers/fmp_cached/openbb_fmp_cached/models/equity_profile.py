@@ -14,6 +14,7 @@ from openbb_fmp.models.equity_profile import (
 from openbb_fmp_cached.utils.cache_schema import create_equity_profile_table
 from openbb_fmp_cached.utils.database import execute_query, init_database
 from openbb_fmp_cached.utils.durable_cache import (
+    serve_stored_or_raise,
     serve_stored_rows,
     symbols_missing_from,
 )
@@ -77,16 +78,13 @@ class FMPCachedEquityProfileFetcher(FMPEquityProfileFetcher):
                     fetch_query, resolved_credentials, **kwargs
                 )
             except Exception as exc:
-                # #1302: the last good copy wins when FMP fails.
-                stored_rows = serve_stored_rows(
-                    "equity_profile",
-                    symbols_to_fetch,
-                    read_stored,
-                    type(exc).__name__,
+                # #1302: the last good copy wins when FMP fails, but only
+                # when every symbol has one; otherwise the error stands.
+                results.extend(
+                    serve_stored_or_raise(
+                        "equity_profile", symbols_to_fetch, read_stored, exc
+                    )
                 )
-                if not stored_rows and not results:
-                    raise
-                results.extend(stored_rows)
                 fresh_data, symbols_to_fetch = [], []
             if fresh_data:
                 # #1406: a cache write failure must not discard fresh data.
