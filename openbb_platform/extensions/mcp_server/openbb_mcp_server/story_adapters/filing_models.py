@@ -98,8 +98,8 @@ class FilingFact(_Strict):
 
     concept: str
     unit: str
-    start: str | None = None
-    end: str
+    start: IsoDate | None = None
+    end: IsoDate
     value: float
     fy: int | None = None
     form: str

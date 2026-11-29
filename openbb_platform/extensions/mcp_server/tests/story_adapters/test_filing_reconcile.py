@@ -493,3 +493,35 @@ def test_missing_source_memo_abstains_with_source_unavailable(monkeypatch, calls
     assert _codes(report, "cash") == {"source_unavailable"}
     assert memo["abstained"] and memo["abstain_reason"] == "source_unavailable"
     assert memo["differences"] == []
+
+
+@pytest.mark.parametrize("field", ["end", "start"])
+@pytest.mark.parametrize("bad", ["not-a-date", "2025-13-45", "20251231"])
+def test_client_filing_fact_dates_must_be_iso(monkeypatch, calls, field, bad):
+    """L1: a non-ISO fact date is a 422, never a 500."""
+    client = _client(monkeypatch, calls)
+    filing = client.post(
+        f"{BASE}/evidence", json={"symbol": "SYN", "as_of": AS_OF}
+    ).json()
+    fact = next(f for facts in filing["annual"].values() for f in facts)
+    fact[field] = bad
+    resp = client.post(
+        f"{BASE}/reconciliation",
+        json={"symbol": "SYN", "as_of": AS_OF, "filing": filing},
+    )
+    assert resp.status_code == 422
+
+
+def test_extreme_estimate_date_is_unknown_not_500(monkeypatch, calls):
+    """L1: a year-1 estimate date makes the check unknown (HTTP 200)."""
+    vendor = {**FIXTURE["vendor"], "estimate_dates": ["0001-01-01"]}
+    client = _client(monkeypatch, calls, vendor=vendor)
+    filing = client.post(
+        f"{BASE}/evidence", json={"symbol": "SYN", "as_of": AS_OF}
+    ).json()
+    resp = client.post(
+        f"{BASE}/reconciliation",
+        json={"symbol": "SYN", "as_of": AS_OF, "filing": filing},
+    )
+    assert resp.status_code == 200
+    assert _status(resp.json())["estimate_coverage"] == "unknown"

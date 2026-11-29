@@ -303,17 +303,22 @@ def estimate_fiscal_years(
     ]
     if not ends:
         return None
-    anchor = date.fromisoformat(max(ends)[:10])
-    offset = filing.latest_fy - anchor.year
-    years: set[int] = set()
-    for raw in dates:
-        try:
-            when = date.fromisoformat(str(raw)[:10])
-        except ValueError:
-            continue
-        candidates = (_fy_end(y, anchor) for y in range(when.year - 1, when.year + 2))
-        end = min(e for e in candidates if when <= e + _FY_SLACK)
-        years.add(end.year + offset)
+    try:
+        anchor = date.fromisoformat(max(ends)[:10])
+        offset = filing.latest_fy - anchor.year
+        years: set[int] = set()
+        for raw in dates:
+            try:
+                when = date.fromisoformat(str(raw)[:10])
+            except ValueError:
+                continue
+            candidates = (
+                _fy_end(y, anchor) for y in range(when.year - 1, when.year + 2)
+            )
+            end = min(e for e in candidates if when <= e + _FY_SLACK)
+            years.add(end.year + offset)
+    except (ValueError, OverflowError):
+        return None  # extreme or malformed dates: the check reads unknown
     return sorted(years)
 
 

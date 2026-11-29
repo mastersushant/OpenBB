@@ -47,6 +47,18 @@ catalog/admission). Synthetic and recorded public filing shapes only. No live DB
   - Split: models and vocabularies moved to `story_adapters/filing_models.py` (imported one way only).
   - Input schemas of `story_filing_evidence`, `story_vendor_reconciliation`, `story_reconcile_memo` changed
     (tools new in this branch): pins refreshed in `contract_schema_pins.json` and the workflow manifest.
+- Review round 2 (2026-11-28):
+  - L1: `FilingFact.start`/`end` use `IsoDate`, so a non-ISO client-supplied fact date is a 422; and
+    `estimate_fiscal_years` returns `None` (check `unknown`) on any `ValueError`/`OverflowError` from date
+    arithmetic (e.g. an estimate date of `0001-01-01`). The `story_vendor_reconciliation` input-schema pin is
+    refreshed in `contract_schema_pins.json` and the workflow manifest.
+  - L2 (accepted limitation): two share classes with identical cover counts at the same date collapse to one
+    fact. Rare; documented, not handled.
+  - I1: vendor shares, float and estimates are current values, not filtered by `as_of`; only annual periods
+    are. A back-dated `as_of` therefore compares historical cover shares with today's vendor shares (intended);
+    the owner should prefer a current `as_of`.
+  - I2: SEC requests use the upstream `openbb_sec` placeholder User-Agent. If the owner LIVE run gets 403 or
+    throttling, a configurable User-Agent is a follow-up (never put a real name or email in code).
 
 ## 1. Mapping (T01)
 

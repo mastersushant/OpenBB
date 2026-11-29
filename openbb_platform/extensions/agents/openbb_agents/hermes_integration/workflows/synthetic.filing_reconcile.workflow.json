@@ -62,7 +62,7 @@
     "platform:story_vendor_reconciliation": {
       "server": "platform",
       "tool": "story_vendor_reconciliation",
-      "schema_sha256": "fef4831d85e7da9730e3e62f651cd5da1a5293aad2dc2b3e36d119a8d126e00c",
+      "schema_sha256": "170d1d332403a5f511742500f861fbdbf1ffd2e6ea563ad198e1e12986ed5e92",
       "access": "analysis"
     }
   },
