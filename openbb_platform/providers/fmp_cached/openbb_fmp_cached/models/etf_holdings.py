@@ -169,6 +169,32 @@ def _store_etf_holdings(
         logger.warning("etf_holdings cache write for %s failed: %s", etf_symbol, exc)
 
 
+def _is_known_single_equity(symbol: str) -> bool:
+    """Return True only when the cached profile says the symbol is no ETF/fund (#184).
+
+    Read-only lookup of ``equity_profile.data_json``. Whether a symbol is a
+    single equity is persistent reference data, so freshness is not
+    filtered. Any failure or a missing/ambiguous flag answers False so the
+    full tier walk still runs.
+    """
+    try:
+        rows = execute_query(
+            "SELECT data_json FROM equity_profile "
+            "WHERE symbol = %s AND is_valid = TRUE "
+            "ORDER BY cached_at DESC LIMIT 1",
+            (symbol,),
+        )
+        payload = (rows or [{}])[0].get("data_json")
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        if not isinstance(payload, dict):
+            return False
+        return payload.get("isEtf") is False and not payload.get("isFund")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("etf_holdings equity pre-check for %s failed: %s", symbol, exc)
+        return False
+
+
 async def _try_fmp(
     query: FMPEtfHoldingsQueryParams,
     symbol: str,
@@ -336,6 +362,12 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
         if cached:
             logger.info("etf_holdings cache HIT for %s (%d rows)", symbol, len(cached))
             return cached
+
+        # #184: a known single equity is not an ETF; empty holdings are the
+        # expected answer, so skip the tier walk and its WARNING.
+        if _is_known_single_equity(symbol):
+            logger.debug("etf_holdings %s is a single equity, not an ETF", symbol)
+            return []
 
         # Tier 1: FMP
         fmp_rows = await _try_fmp(query, symbol, credentials, **kwargs)
