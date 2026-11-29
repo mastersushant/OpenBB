@@ -38,6 +38,7 @@ from openbb_fmp_cached.utils.durable_cache import (
     STALE_OK_SECONDS,
     fmp_rejection,
     serve_stored_rows,
+    warn_fmp_rejection,
 )
 
 logger = logging.getLogger(__name__)
@@ -442,23 +443,17 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
         if issuer_rows:
             tag = issuer_rows[0].get("data_source", "issuer_ssga")
             _store_etf_holdings(symbol, issuer_rows, data_source=tag)
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return issuer_rows
 
         # Tier 3: SEC N-PORT (local nport_index, then live SEC fetch)
         nport_rows = await _try_nport(symbol)
         if nport_rows:
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return nport_rows
-
-        # #1416: FMP rejected the key or plan and no other tier answered.
-        # Stored rows are not an answering source; surface the rejection.
-        if rejections:
-            logger.warning(
-                "etf_holdings %s: FMP rejected the API key or plan and no "
-                "other tier answered",
-                symbol,
-            )
-            raise rejections[0]
 
         # #1302: every tier failed; the last good copy wins.
         stored = serve_stored_rows(
@@ -469,7 +464,20 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             warn_uncovered=False,
         )
         if stored:
+            # #1416: stored rows are results; the rejection is a warning.
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return stored
+
+        # #1416: FMP rejected the key or plan and nothing at all can be
+        # returned; surface the rejection instead of empty holdings.
+        if rejections:
+            logger.warning(
+                "etf_holdings %s: FMP rejected the API key or plan and no "
+                "other tier answered",
+                symbol,
+            )
+            raise rejections[0]
 
         # bd-3ka: single aggregate WARNING when ALL tiers exhausted.
         # This is the ONLY log line ops should see at WARNING level from

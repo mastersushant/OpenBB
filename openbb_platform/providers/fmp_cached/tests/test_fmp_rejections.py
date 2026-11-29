@@ -2,9 +2,10 @@
 
 ``etf_holdings`` and ``institutional_ownership`` walk several tiers. A 401 /
 402 / 403 or plan-upgrade answer from FMP raises only when no other source
-answered any requested symbol; partial results are always kept, and a
-rejection the other tiers rescue stays quiet. The raised error never carries
-the upstream body, URL or API key.
+answered any requested symbol or stored a row. Whenever any rows can be
+returned (stored copy, another tier, cache hit) they are returned and the
+rejection becomes an ``OpenBBWarning`` that reaches ``OBBject.warnings``. The
+error and the warning never carry the upstream body, URL or API key.
 
 Hermetic: the cache, the store and every non-FMP tier are patched.
 """
@@ -13,9 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import warnings
 from typing import Any
 
 import pytest
+from openbb_core.app.model.abstract.warning import OpenBBWarning
 from openbb_core.provider.utils.errors import UnauthorizedError
 from openbb_fmp.models.etf_holdings import (
     FMPEtfHoldingsFetcher,
@@ -36,6 +39,22 @@ REJECTION_BODY = (
 
 def _run(coro):
     return asyncio.run(coro)
+
+
+def _with_warnings(fn, *args):
+    """Run ``fn`` and return ``(result, [OpenBBWarning messages])``."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = fn(*args)
+    return result, [str(w.message) for w in caught if w.category is OpenBBWarning]
+
+
+def _assert_sanitized_warning(msgs):
+    assert len(msgs) == 1
+    assert "402" in msgs[0] or "403" in msgs[0]
+    assert SECRET not in msgs[0]
+    assert "apikey" not in msgs[0].lower()
+    assert "http" not in msgs[0].lower()
 
 
 def _reject(body: str = REJECTION_BODY):
@@ -91,8 +110,8 @@ def test_etf_rejection_with_no_other_answer_raises(etf_env):
     assert "http" not in text.lower()
 
 
-def test_etf_rejection_is_not_masked_by_stored_rows(etf_env, monkeypatch):
-    """A stale copy is not an answering source; the broken key must surface."""
+def test_etf_rejection_with_stored_rows_serves_them_and_warns(etf_env, monkeypatch):
+    """#1416: stored rows are results; the rejection is a warning."""
     monkeypatch.setattr(
         etf_holdings,
         "_get_cached_etf_holdings",
@@ -100,20 +119,23 @@ def test_etf_rejection_is_not_masked_by_stored_rows(etf_env, monkeypatch):
             [{"symbol": "AAPL", "weight": 100.0}] if allow_stale else []
         ),
     )
-    with pytest.raises(UnauthorizedError):
-        _etf()
+    rows, msgs = _with_warnings(_etf)
+    assert [r["symbol"] for r in rows] == ["AAPL"]
+    _assert_sanitized_warning(msgs)
+    assert "SPY" in msgs[0]
 
 
 @pytest.mark.parametrize("tier", ["_try_issuer", "_try_nport"])
-def test_etf_rejection_rescued_by_later_tier_returns_rows(
+def test_etf_rejection_rescued_by_later_tier_returns_rows_and_warns(
     etf_env, monkeypatch, caplog, tier
 ):
     monkeypatch.setattr(
         etf_holdings, tier, _returning([{"symbol": "AAPL", "weight": 100.0}])
     )
     with caplog.at_level(logging.WARNING):
-        rows = _etf()
+        rows, msgs = _with_warnings(_etf)
     assert [r["symbol"] for r in rows] == ["AAPL"]
+    _assert_sanitized_warning(msgs)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
@@ -122,7 +144,8 @@ def test_etf_non_auth_failure_still_returns_empty(etf_env, monkeypatch):
         raise UnauthorizedError("Unauthorized FMP request -> 500 -> upstream down")
 
     monkeypatch.setattr(FMPEtfHoldingsFetcher, "aextract_data", _boom)
-    assert _etf() == []
+    rows, msgs = _with_warnings(_etf)
+    assert rows == [] and not msgs
 
 
 # ---------------------------------------------------------------------------
@@ -169,8 +192,9 @@ def test_inst_rejection_keeps_partial_results_from_other_tiers(inst_env, monkeyp
         "_try_yfinance",
         _returning([{"symbol": "AAPL", "investors": 9}]),
     )
-    rows = _inst("AAPL,MSFT")
+    rows, msgs = _with_warnings(_inst, "AAPL,MSFT")
     assert [r["symbol"] for r in rows] == ["AAPL"]
+    _assert_sanitized_warning(msgs)
 
 
 def test_inst_rejection_keeps_cache_hits(inst_env, monkeypatch):
@@ -179,26 +203,30 @@ def test_inst_rejection_keeps_cache_hits(inst_env, monkeypatch):
         "_get_cached_institutional",
         lambda s, *a, **k: [{"symbol": "AAPL", "investors": 9}] if s == "AAPL" else [],
     )
-    rows = _inst("AAPL,MSFT")
+    rows, msgs = _with_warnings(_inst, "AAPL,MSFT")
     assert [r["symbol"] for r in rows] == ["AAPL"]
+    _assert_sanitized_warning(msgs)
 
 
-def test_inst_rejection_not_masked_by_stale_rows(inst_env, monkeypatch):
+def test_inst_rejection_with_stored_rows_serves_them_and_warns(inst_env, monkeypatch):
     def stored(s, *a, allow_stale=False, **k):
         return [{"symbol": s, "investors": 1}] if allow_stale else []
 
     monkeypatch.setattr(institutional_ownership, "_get_cached_institutional", stored)
-    with pytest.raises(UnauthorizedError):
-        _inst("AAPL")
+    rows, msgs = _with_warnings(_inst, "AAPL")
+    assert [r["symbol"] for r in rows] == ["AAPL"]
+    _assert_sanitized_warning(msgs)
 
 
-def test_inst_rescued_rejection_returns_rows(inst_env, monkeypatch):
+def test_inst_rescued_rejection_returns_rows_and_warns(inst_env, monkeypatch):
     monkeypatch.setattr(
         institutional_ownership,
         "_try_sec_13f",
         _returning([{"symbol": "AAPL", "investors": 9}]),
     )
-    assert [r["symbol"] for r in _inst("AAPL")] == ["AAPL"]
+    rows, msgs = _with_warnings(_inst, "AAPL")
+    assert [r["symbol"] for r in rows] == ["AAPL"]
+    _assert_sanitized_warning(msgs)
 
 
 def test_inst_non_auth_failure_still_returns_empty(inst_env, monkeypatch):
@@ -206,4 +234,5 @@ def test_inst_non_auth_failure_still_returns_empty(inst_env, monkeypatch):
         raise UnauthorizedError("Unauthorized FMP request -> 500 -> upstream down")
 
     monkeypatch.setattr(FMPInstitutionalOwnershipFetcher, "aextract_data", _boom)
-    assert _inst("AAPL") == []
+    rows, msgs = _with_warnings(_inst, "AAPL")
+    assert rows == [] and not msgs

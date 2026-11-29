@@ -27,10 +27,12 @@ import logging
 import re
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterable, Sequence
 from datetime import timedelta
 from typing import Any
 
+from openbb_core.app.model.abstract.warning import OpenBBWarning
 from openbb_core.provider.utils.errors import UnauthorizedError
 
 from .database import (
@@ -206,6 +208,19 @@ def fmp_rejection(
         f"FMP rejected the API key or plan for {label} ({status}); "
         f"requested: {names or 'n/a'}. Check the key and subscription tier.",
         provider_name="FMP",
+    )
+
+
+def warn_fmp_rejection(rejection: BaseException) -> None:
+    """Emit a non-fatal ``OpenBBWarning`` for a rejection that left results.
+
+    The command runner records it in ``OBBject.warnings``. The text is the
+    sanitized message from ``fmp_rejection`` (status, endpoint, symbols).
+    """
+    warnings.warn(
+        f"{rejection} Returning results from stored or fallback sources.",
+        OpenBBWarning,
+        stacklevel=2,
     )
 
 

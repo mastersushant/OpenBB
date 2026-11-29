@@ -48,6 +48,7 @@ from openbb_fmp_cached.utils.durable_cache import (
     fmp_rejection,
     serve_stored_rows,
     symbols_missing_from,
+    warn_fmp_rejection,
 )
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,8 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             ]
 
         if not symbols_to_fetch:
+            if rejections:
+                warn_fmp_rejection(rejections[0])
             return results
 
         # --- Step 4: Try SEC EDGAR 13F ---
@@ -197,12 +200,6 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
                 sec_results, data_source="sec_13f", year=eff_year, quarter=eff_quarter
             )
             results.extend(sec_results)
-
-        # --- #1416: FMP rejected the key or plan and nothing answered ---
-        # Partial results (cache hits, other tiers) are always returned; a
-        # stored copy is not an answering source, so it does not mask this.
-        if rejections and not results:
-            raise rejections[0]
 
         # --- #1302: every source failed; the last good copy wins ---
         results.extend(
@@ -215,6 +212,13 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
                 "all sources returned nothing",
             )
         )
+        # --- #1416: FMP rejected the key or plan ---
+        # Any returned row (cache hit, other source, stored copy) is a result
+        # and the rejection becomes a warning; with no rows it is an error.
+        if rejections:
+            if not results:
+                raise rejections[0]
+            warn_fmp_rejection(rejections[0])
         return results
 
     @staticmethod
