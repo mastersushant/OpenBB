@@ -10,6 +10,9 @@ only; alternative policies are loaded through the real loader.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -23,8 +26,22 @@ from openbb_backtest.routers import (  # noqa: E402
     validate_router as vr,
 )
 
-from .test_backend_selection import _config, _Feed  # noqa: E402
-from .test_cutover_policy import _policy  # noqa: E402
+def _load_sibling(name: str):
+    """Load a sibling test module by path (no ``tests`` package; see #74)."""
+    path = Path(__file__).with_name(f"{name}.py")
+    key = f"_backtest_unit_{name}"
+    mod = sys.modules.get(key)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[key] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+_config = _load_sibling("test_backend_selection")._config
+_Feed = _load_sibling("test_backend_selection")._Feed
+_policy = _load_sibling("test_cutover_policy")._policy
 
 
 @pytest.fixture
