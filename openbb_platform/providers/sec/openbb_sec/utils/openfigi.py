@@ -51,6 +51,7 @@ class OpenFIGIMatch(TypedDict, total=False):
     securityType2: str
     compositeFIGI: str
     marketSector: str
+    currency: str
 
 
 class OpenFIGIError(Exception):
@@ -116,7 +117,9 @@ def select_match(job_result: dict) -> OpenFIGIMatch | None:
         return survivors[0]  # type: ignore[return-value]
 
     # Rung (b): figi == compositeFIGI
-    composite = [m for m in survivors if m.get("figi") and m["figi"] == m.get("compositeFIGI")]
+    composite = [
+        m for m in survivors if m.get("figi") and m["figi"] == m.get("compositeFIGI")
+    ]
     if len(composite) == 1:
         return composite[0]  # type: ignore[return-value]
     pool = composite or survivors
@@ -126,7 +129,13 @@ def select_match(job_result: dict) -> OpenFIGIMatch | None:
     if len(commons) == 1:
         return commons[0]  # type: ignore[return-value]
 
-    # Rung (d): genuinely ambiguous
+    # Rung (d): currency tiebreak (#67) -- one ID (esp. ISIN) can fan out to
+    # several US-composite listings; keep the single USD one if exactly one.
+    usd = [m for m in pool if m.get("currency") == "USD"]
+    if len(usd) == 1:
+        return usd[0]  # type: ignore[return-value]
+
+    # Rung (e): genuinely ambiguous
     return None
 
 
@@ -219,7 +228,9 @@ def init_openfigi_cache() -> None:
     logger.info("openfigi_map_cache table ready")
 
 
-def cache_get(id_value: str, *, id_type: str = "ID_CUSIP", exch_code: str = "") -> dict | None:
+def cache_get(
+    id_value: str, *, id_type: str = "ID_CUSIP", exch_code: str = ""
+) -> dict | None:
     """Return the cached raw job result if fresh+valid, else ``None``."""
     try:
         rows = _db().execute_query(
@@ -293,7 +304,9 @@ def _chunked(seq, size):
         yield seq[i : i + size]
 
 
-def _post_batch(jobs: list[dict], api_key: str | None, max_retries: int = 5) -> list[dict]:
+def _post_batch(
+    jobs: list[dict], api_key: str | None, max_retries: int = 5
+) -> list[dict]:
     """POST one batch of jobs to /v3/mapping; honor Retry-After on 429."""
     headers = {
         "Content-Type": "application/json",
@@ -315,7 +328,9 @@ def _post_batch(jobs: list[dict], api_key: str | None, max_retries: int = 5) -> 
             wait = float(retry_after) if retry_after else backoff
             logger.info(
                 "OpenFIGI 429; sleeping %.1fs (attempt %d/%d)",
-                wait, attempt + 1, max_retries,
+                wait,
+                attempt + 1,
+                max_retries,
             )
             time.sleep(wait)
             backoff = min(backoff * 2, 60.0)
@@ -327,20 +342,33 @@ def _post_batch(jobs: list[dict], api_key: str | None, max_retries: int = 5) -> 
     )
 
 
-def map_cusips(
-    cusips: list[str],
+SUPPORTED_ID_TYPES = frozenset({"ID_CUSIP", "ID_ISIN", "ID_SEDOL"})
+
+
+def map_identifiers(
+    id_values: list[str],
     *,
+    id_type: str = "ID_CUSIP",
     api_key: str | None = None,
     policy: RateLimitPolicy | None = None,
     refresh: bool = False,
 ) -> dict[str, dict]:
-    """Map a list of CUSIPs to their raw OpenFIGI /v3/mapping job results.
+    """Map identifiers of one ``id_type`` to raw OpenFIGI /v3/mapping job results.
+
+    ``id_type`` is one of ``SUPPORTED_ID_TYPES`` (``ID_CUSIP`` default,
+    ``ID_ISIN``, ``ID_SEDOL``); anything else raises ``OpenFIGIError``.
 
     Read-through cache (R9): cache hits short-circuit the API; misses are
     batched per ``policy.batch_size`` and upserted into
-    ``openfigi_map_cache``. Returns ``{cusip: raw_job_result}`` (cache hits
-    + freshly-fetched, merged). Logs hit/miss/store counts at end.
+    ``openfigi_map_cache`` under ``(id_type, id_value)``. Returns
+    ``{id_value: raw_job_result}`` (cache hits + freshly-fetched, merged).
+    Feed each result to ``select_match``. Logs hit/miss/store counts at end.
     """
+    if id_type not in SUPPORTED_ID_TYPES:
+        raise OpenFIGIError(
+            f"unsupported OpenFIGI id_type {id_type!r}; "
+            f"expected one of {sorted(SUPPORTED_ID_TYPES)}"
+        )
     policy = policy or (
         RateLimitPolicy.keyed() if api_key else RateLimitPolicy.keyless()
     )
@@ -350,30 +378,72 @@ def map_cusips(
     misses: list[str] = []
     results: dict[str, dict] = {}
     if not refresh:
-        for cusip in cusips:
-            hit = cache_get(cusip)
+        for id_value in id_values:
+            hit = cache_get(id_value, id_type=id_type)
             if hit is not None:
-                results[cusip] = hit
+                results[id_value] = hit
                 hits += 1
             else:
-                misses.append(cusip)
+                misses.append(id_value)
     else:
-        misses = list(cusips)
+        misses = list(id_values)
 
     stores = 0
     for batch in _chunked(misses, policy.batch_size):
-        jobs = [{"idType": "ID_CUSIP", "idValue": c} for c in batch]
+        jobs = [{"idType": id_type, "idValue": v} for v in batch]
         responses = _post_batch(jobs, api_key=api_key)
-        for cusip, job_result in zip(batch, responses, strict=True):
-            cache_put(cusip, job_result)
+        for id_value, job_result in zip(batch, responses, strict=True):
+            cache_put(id_value, job_result, id_type=id_type)
             stores += 1
-            results[cusip] = job_result
+            results[id_value] = job_result
         # Crude per-minute rate respect: one sleep between batches.
         # RateLimitPolicy is the lever (single place to update on cap changes).
         time.sleep(60.0 / max(1, policy.requests_per_minute))
 
     logger.info(
-        "openfigi map_cusips: cache hits=%d misses=%d stores=%d",
-        hits, len(misses), stores,
+        "openfigi map_identifiers(%s): cache hits=%d misses=%d stores=%d",
+        id_type,
+        hits,
+        len(misses),
+        stores,
     )
     return results
+
+
+def map_cusips(
+    cusips: list[str],
+    *,
+    api_key: str | None = None,
+    policy: RateLimitPolicy | None = None,
+    refresh: bool = False,
+) -> dict[str, dict]:
+    """Map CUSIPs to raw OpenFIGI job results (alias of ``map_identifiers``)."""
+    return map_identifiers(
+        cusips, id_type="ID_CUSIP", api_key=api_key, policy=policy, refresh=refresh
+    )
+
+
+def map_isins(
+    isins: list[str],
+    *,
+    api_key: str | None = None,
+    policy: RateLimitPolicy | None = None,
+    refresh: bool = False,
+) -> dict[str, dict]:
+    """Map ISINs to raw OpenFIGI job results (``ID_ISIN``; #67)."""
+    return map_identifiers(
+        isins, id_type="ID_ISIN", api_key=api_key, policy=policy, refresh=refresh
+    )
+
+
+def map_sedols(
+    sedols: list[str],
+    *,
+    api_key: str | None = None,
+    policy: RateLimitPolicy | None = None,
+    refresh: bool = False,
+) -> dict[str, dict]:
+    """Map SEDOLs to raw OpenFIGI job results (``ID_SEDOL``; #67)."""
+    return map_identifiers(
+        sedols, id_type="ID_SEDOL", api_key=api_key, policy=policy, refresh=refresh
+    )
