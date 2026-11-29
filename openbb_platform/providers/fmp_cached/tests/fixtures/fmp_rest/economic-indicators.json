@@ -1,0 +1,39 @@
+{
+ "path": "/economic-indicators",
+ "params": {
+  "name": "GDP",
+  "from": "2025-01-01",
+  "to": "2026-01-01"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 5,
+ "truncated": false,
+ "body": [
+  {
+   "name": "GDP",
+   "date": "2026-01-01",
+   "value": 31906.274
+  },
+  {
+   "name": "GDP",
+   "date": "2025-10-01",
+   "value": 31462.523
+  },
+  {
+   "name": "GDP",
+   "date": "2025-07-01",
+   "value": 31180.493
+  },
+  {
+   "name": "GDP",
+   "date": "2025-04-01",
+   "value": 30630.174
+  },
+  {
+   "name": "GDP",
+   "date": "2025-01-01",
+   "value": 30171.979
+  }
+ ]
+}

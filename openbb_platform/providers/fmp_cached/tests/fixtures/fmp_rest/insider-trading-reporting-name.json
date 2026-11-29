@@ -1,0 +1,112 @@
+{
+ "path": "/insider-trading/reporting-name",
+ "params": {
+  "name": "Cook"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 136,
+ "truncated": true,
+ "body": [
+  {
+   "reportingCik": "0001706288",
+   "reportingName": "Cook Adam T"
+  },
+  {
+   "reportingCik": "0001320559",
+   "reportingName": "Cook Anne Marie"
+  },
+  {
+   "reportingCik": "0001531469",
+   "reportingName": "Cook Benton Lowell"
+  },
+  {
+   "reportingCik": "0001817052",
+   "reportingName": "Cook Bonnie"
+  },
+  {
+   "reportingCik": "0001920885",
+   "reportingName": "Cook Brian C."
+  },
+  {
+   "reportingCik": "0001760507",
+   "reportingName": "Cook Brian Gerald"
+  },
+  {
+   "reportingCik": "0002147783",
+   "reportingName": "Cook Brian Michael"
+  },
+  {
+   "reportingCik": "0001793106",
+   "reportingName": "Cook Brian Scott"
+  },
+  {
+   "reportingCik": "0002001944",
+   "reportingName": "Cook Cerontie LeVar"
+  },
+  {
+   "reportingCik": "0001760561",
+   "reportingName": "Cook Cheryl"
+  },
+  {
+   "reportingCik": "0001403088",
+   "reportingName": "Cook Christina J"
+  },
+  {
+   "reportingCik": "0001491007",
+   "reportingName": "Cook Christopher D"
+  },
+  {
+   "reportingCik": "0001698992",
+   "reportingName": "Cook Christopher JW"
+  },
+  {
+   "reportingCik": "0001809809",
+   "reportingName": "Cook Christopher M"
+  },
+  {
+   "reportingCik": "0001623924",
+   "reportingName": "Cook Christopher R."
+  },
+  {
+   "reportingCik": "0001927266",
+   "reportingName": "Cook Christopher S"
+  },
+  {
+   "reportingCik": "0001620246",
+   "reportingName": "Cook Christopher Thomas"
+  },
+  {
+   "reportingCik": "0002049872",
+   "reportingName": "Cook Cody"
+  },
+  {
+   "reportingCik": "0001423910",
+   "reportingName": "Cook Connie"
+  },
+  {
+   "reportingCik": "0001047633",
+   "reportingName": "Cook D. Andrew"
+  },
+  {
+   "reportingCik": "0001950589",
+   "reportingName": "Cook David Bruce"
+  },
+  {
+   "reportingCik": "0001334785",
+   "reportingName": "Cook Donald G"
+  },
+  {
+   "reportingCik": "0001614365",
+   "reportingName": "Cooke Bradford"
+  },
+  {
+   "reportingCik": "0001542452",
+   "reportingName": "Cooke Dennis C"
+  },
+  {
+   "reportingCik": "0001593568",
+   "reportingName": "Cook Edward J."
+  }
+ ]
+}

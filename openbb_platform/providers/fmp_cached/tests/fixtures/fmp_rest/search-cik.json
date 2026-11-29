@@ -1,0 +1,21 @@
+{
+ "path": "/search-cik",
+ "params": {
+  "cik": "320193",
+  "limit": 1
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 1,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "companyName": "Apple Inc.",
+   "cik": "0000320193",
+   "exchangeFullName": "NASDAQ Global Select",
+   "exchange": "NASDAQ",
+   "currency": "USD"
+  }
+ ]
+}

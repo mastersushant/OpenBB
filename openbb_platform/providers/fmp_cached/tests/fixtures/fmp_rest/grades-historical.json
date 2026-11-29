@@ -1,0 +1,58 @@
+{
+ "path": "/grades-historical",
+ "params": {
+  "symbol": "AAPL",
+  "limit": 5
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 5,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "date": "2026-11-01",
+   "analystRatingsStrongBuy": 6,
+   "analystRatingsBuy": 20,
+   "analystRatingsHold": 14,
+   "analystRatingsSell": 3,
+   "analystRatingsStrongSell": 3
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-10-01",
+   "analystRatingsStrongBuy": 6,
+   "analystRatingsBuy": 19,
+   "analystRatingsHold": 14,
+   "analystRatingsSell": 3,
+   "analystRatingsStrongSell": 3
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-09-01",
+   "analystRatingsStrongBuy": 6,
+   "analystRatingsBuy": 19,
+   "analystRatingsHold": 14,
+   "analystRatingsSell": 3,
+   "analystRatingsStrongSell": 3
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-08-01",
+   "analystRatingsStrongBuy": 6,
+   "analystRatingsBuy": 22,
+   "analystRatingsHold": 14,
+   "analystRatingsSell": 3,
+   "analystRatingsStrongSell": 2
+  },
+  {
+   "symbol": "AAPL",
+   "date": "2026-07-01",
+   "analystRatingsStrongBuy": 6,
+   "analystRatingsBuy": 23,
+   "analystRatingsHold": 17,
+   "analystRatingsSell": 2,
+   "analystRatingsStrongSell": 2
+  }
+ ]
+}

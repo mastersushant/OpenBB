@@ -1,0 +1,36 @@
+{
+ "path": "/search-cusip",
+ "params": {
+  "cusip": "594918104"
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 4,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "MSF.DE",
+   "companyName": "Microsoft Corporation",
+   "cusip": "594918104",
+   "marketCap": 3337329786000
+  },
+  {
+   "symbol": "4338.HK",
+   "companyName": "Microsoft Corporation",
+   "cusip": "594918104",
+   "marketCap": 24697278299200
+  },
+  {
+   "symbol": "MSF.F",
+   "companyName": "Microsoft Corporation",
+   "cusip": "594918104",
+   "marketCap": 3354410023000
+  },
+  {
+   "symbol": "MSFT",
+   "companyName": "Microsoft Corporation",
+   "cusip": "594918104",
+   "marketCap": 3659997741500
+  }
+ ]
+}

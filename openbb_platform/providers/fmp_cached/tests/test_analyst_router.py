@@ -20,6 +20,12 @@ MODELS = {
     "GradesConsensus": "grades_consensus",
 }
 
+# ``limit`` is honored by FMP on the two history endpoints (recorded, #1306)
+_ARGUMENTS = {
+    "RatingsHistorical": ["symbol", "limit"],
+    "GradesHistorical": ["symbol", "limit"],
+}
+
 
 def _manifest() -> list[dict]:
     path = Path(__file__).parents[1] / "openbb_fmp_cached/assets/model_routes.json"
@@ -32,7 +38,7 @@ def test_seven_analyst_models_have_stable_routes():
     paths = {route.path for route in router.api_router.routes}
     for model, command in MODELS.items():
         assert evidence[model]["command"] == command
-        assert evidence[model]["arguments"] == ["symbol"]
+        assert evidence[model]["arguments"] == _ARGUMENTS.get(model, ["symbol"])
         assert f"/{command}" in paths
 
 

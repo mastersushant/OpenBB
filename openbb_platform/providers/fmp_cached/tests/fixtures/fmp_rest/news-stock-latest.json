@@ -1,0 +1,43 @@
+{
+ "path": "/news/stock-latest",
+ "params": {
+  "page": 0,
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "EMXC",
+   "publishedDate": "2026-11-28 03:28:43",
+   "publisher": "Seeking Alpha",
+   "title": "EMXC: Emerging Markets Ex China Equity ETF, For China Bears, Outstanding Track Record",
+   "image": "https://images.financialmodelingprep.com/news/emxc-emerging-markets-ex-china-equity-etf-for-china-20261128.jpg",
+   "site": "seekingalpha.com",
+   "text": "Most international equity ETFs invest quite heavily in China, a country with a unique set of risks and issues. EMXC explicitly excludes mainland Chinese equities from its portfolio, and it seems like an interesting choice for international equity investors concerned about China. It has outperformed peers these past few years due to Chinese equity underperformance.",
+   "url": "https://seekingalpha.com/article/4972720-emxc-emerging-markets-ex-china-equity-etf-for-china-bears-outstanding-track-record"
+  },
+  {
+   "symbol": "NOC",
+   "publishedDate": "2026-11-28 03:16:01",
+   "publisher": "Seeking Alpha",
+   "title": "Northrop Grumman: The Factory Bill Ends In 2028; The Stock Hasn't Noticed",
+   "image": "https://images.financialmodelingprep.com/news/northrop-grumman-the-factory-bill-ends-in-2028-the-20261128.jpg",
+   "site": "seekingalpha.com",
+   "text": "Initiate Northrop Grumman is a buy with a $635 target, implying 14% upside; raised earnings guidance and record backlog contrast with the stock's decline. Flat 2027 earnings reflect pension and tax headwinds, while segment profit growth supports our $29.34 EPS estimate. Elevated capex and B-21 reserve outflows constrain annual free cash flow by approximately $1.1 billion, but both drags have expected endpoints.",
+   "url": "https://seekingalpha.com/article/4972716-northrop-grumman-the-factory-bill-ends-in-2028-the-stock-hasnt-noticed"
+  },
+  {
+   "symbol": "KRKNF",
+   "publishedDate": "2026-11-28 03:14:00",
+   "publisher": "Seeking Alpha",
+   "title": "Kraken Robotics: I Don't Buy The Doom And Gloom",
+   "image": "https://images.financialmodelingprep.com/news/kraken-robotics-i-dont-buy-the-doom-and-gloom-20261128.jpg",
+   "site": "seekingalpha.com",
+   "text": "I reiterate a buy on Kraken Robotics, as the valuation collapse appears excessive, with the growth story intact despite a 60%-plus share decline. The stock trades at 3.946 times forward sales, down from over 20, offering attractive risk/reward despite dilution and small-cap risks. Q3 gross margin of 60% and backlog above C$330 million signal robust demand; defense and offshore energy offer further growth opportunities.",
+   "url": "https://seekingalpha.com/article/4972715-kraken-robotics-i-dont-buy-the-doom-and-gloom"
+  }
+ ]
+}

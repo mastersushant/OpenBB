@@ -1,0 +1,35 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - '*/*'
+      host:
+      - financialmodelingprep.com
+    method: GET
+    uri: https://financialmodelingprep.com/stable/insider-trading-transaction-type?apikey=MOCK_API_KEY
+  response:
+    body:
+      string: !!binary |
+        WwogIHsKICAgICJ0cmFuc2FjdGlvblR5cGUiOiAiQS1Bd2FyZCIKICB9LAogIHsKICAgICJ0cmFu
+        c2FjdGlvblR5cGUiOiAiQy1Db252ZXJzaW9uIgogIH0sCiAgewogICAgInRyYW5zYWN0aW9uVHlw
+        ZSI6ICJELVJldHVybiIKICB9LAogIHsKICAgICJ0cmFuc2FjdGlvblR5cGUiOiAiRS1FeHBpcmVT
+        aG9ydCIKICB9LAogIHsKICAgICJ0cmFuc2FjdGlvblR5cGUiOiAiRi1JbktpbmQiCiAgfSwKICB7
+        CiAgICAidHJhbnNhY3Rpb25UeXBlIjogIkctR2lmdCIKICB9LAogIHsKICAgICJ0cmFuc2FjdGlv
+        blR5cGUiOiAiSC1FeHBpcmVMb25nIgogIH0sCiAgewogICAgInRyYW5zYWN0aW9uVHlwZSI6ICJJ
+        LURpc2NyZXRpb25hcnkiCiAgfSwKICB7CiAgICAidHJhbnNhY3Rpb25UeXBlIjogIkotT3RoZXIi
+        CiAgfSwKICB7CiAgICAidHJhbnNhY3Rpb25UeXBlIjogIkwtU21hbGwiCiAgfSwKICB7CiAgICAi
+        dHJhbnNhY3Rpb25UeXBlIjogIk0tRXhlbXB0IgogIH0sCiAgewogICAgInRyYW5zYWN0aW9uVHlw
+        ZSI6ICJPLU91dE9mVGhlTW9uZXkiCiAgfSwKICB7CiAgICAidHJhbnNhY3Rpb25UeXBlIjogIlAt
+        UHVyY2hhc2UiCiAgfSwKICB7CiAgICAidHJhbnNhY3Rpb25UeXBlIjogIlMtU2FsZSIKICB9LAog
+        IHsKICAgICJ0cmFuc2FjdGlvblR5cGUiOiAiVS1UZW5kZXIiCiAgfSwKICB7CiAgICAidHJhbnNh
+        Y3Rpb25UeXBlIjogIlctV2lsbCIKICB9LAogIHsKICAgICJ0cmFuc2FjdGlvblR5cGUiOiAiWC1J
+        blRoZU1vbmV5IgogIH0sCiAgewogICAgInRyYW5zYWN0aW9uVHlwZSI6ICJaLVRydXN0IgogIH0K
+        XQ==
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

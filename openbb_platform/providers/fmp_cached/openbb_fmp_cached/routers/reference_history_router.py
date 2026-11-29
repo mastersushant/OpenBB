@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP historical reference directories.")
 
 
@@ -32,9 +34,10 @@ async def _dispatch(
 def _reject_unknown(
     allowed: set[str],
     cached_allowed: set[str] | None = None,
+    model: str = "",
 ) -> Callable:
     async def dependency(request: Request) -> None:
-        provider = request.query_params.get("provider")
+        provider = effective_provider(request, model)
         provider_allowed = (
             cached_allowed
             if provider == "fmp_cached" and cached_allowed is not None
@@ -66,6 +69,7 @@ def _command(
                     _reject_unknown(
                         arguments or set(),
                         cached_arguments,
+                        model,
                     )
                 )
             ],

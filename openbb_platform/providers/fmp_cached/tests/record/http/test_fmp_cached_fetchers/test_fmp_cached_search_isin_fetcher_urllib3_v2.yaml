@@ -4,53 +4,26 @@ interactions:
     headers:
       accept:
       - '*/*'
-      accept-encoding:
-      - gzip, deflate
-      connection:
-      - keep-alive
       host:
       - financialmodelingprep.com
     method: GET
-    uri: https://financialmodelingprep.com/stable/search-isin?apikey=MOCK_API_KEY&query=US0378331005
+    uri: https://financialmodelingprep.com/stable/search-isin?isin=US5949181045&apikey=MOCK_API_KEY
   response:
     body:
       string: !!binary |
-        H4sIAAAAAAAAA4vmUlCoBmIFBaXiytyk/BwlKwUlR8cAHyUdiGheYm4qWKygICdVwTMvWQ8mk1mc
-        mQeSCQ02MDa3MDY2NDAwhcnlJhZlp5Y4JxYAFZhYGBqbGZsYmJqamBgApWt1cNmp5xtBPWstjM3N
-        jcwNjUGqLAjY6+JKPXvxWBXgTFWbTIyMjMyMzE0NQACvrW5UtdTEwMLY1MLUDGIpVywAvGlpZkQC
-        AAA=
+        WwogIHsKICAgICJzeW1ib2wiOiAiTVNGVCIsCiAgICAibmFtZSI6ICJNaWNyb3NvZnQgQ29ycG9y
+        YXRpb24iLAogICAgImlzaW4iOiAiVVM1OTQ5MTgxMDQ1IiwKICAgICJtYXJrZXRDYXAiOiAzNjU5
+        OTk3NzQxNTAwCiAgfSwKICB7CiAgICAic3ltYm9sIjogIk1TRi5ERSIsCiAgICAibmFtZSI6ICJN
+        aWNyb3NvZnQgQ29ycG9yYXRpb24iLAogICAgImlzaW4iOiAiVVM1OTQ5MTgxMDQ1IiwKICAgICJt
+        YXJrZXRDYXAiOiAzMzM3MzI5Nzg2MDAwCiAgfSwKICB7CiAgICAic3ltYm9sIjogIjQzMzguSEsi
+        LAogICAgIm5hbWUiOiAiTWljcm9zb2Z0IENvcnBvcmF0aW9uIiwKICAgICJpc2luIjogIlVTNTk0
+        OTE4MTA0NSIsCiAgICAibWFya2V0Q2FwIjogMjQ2OTcyNzgyOTkyMDAKICB9LAogIHsKICAgICJz
+        eW1ib2wiOiAiTVNGLkYiLAogICAgIm5hbWUiOiAiTWljcm9zb2Z0IENvcnBvcmF0aW9uIiwKICAg
+        ICJpc2luIjogIlVTNTk0OTE4MTA0NSIsCiAgICAibWFya2V0Q2FwIjogMzM1NDQxMDAyMzAwMAog
+        IH0KXQ==
     headers:
-      access-control-allow-credentials:
-      - 'true'
-      access-control-allow-headers:
-      - X-Requested-With, content-type, apikey, auth-token, Authorization, stripe-signature,
-        APPS, publicauthkey, privateauthkey, Mcp-Session-Id
-      access-control-allow-methods:
-      - GET, POST, DELETE, OPTIONS
-      access-control-allow-origin:
-      - '*'
-      access-control-expose-headers:
-      - Mcp-Session-Id
-      access-control-max-age:
-      - '3600'
-      connection:
-      - keep-alive
-      content-encoding:
-      - gzip
       content-type:
       - application/json; charset=utf-8
-      date:
-      - Wed, 22 Jul 2026 06:00:08 GMT
-      etag:
-      - W/"244-HPwlTYICR3qzjWR+w8qes/5I6NU"
-      server:
-      - nginx
-      transfer-encoding:
-      - chunked
-      vary:
-      - Accept-Encoding
-      x-frame-options:
-      - SAMEORIGIN
     status:
       code: 200
       message: OK

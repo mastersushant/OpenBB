@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP intraday and market-session data.")
 
 
@@ -36,9 +38,19 @@ async def _dispatch(
     )
 
 
-def _reject_unknown(arguments: set[str]) -> Callable:
+def _reject_unknown(
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+    model: str = "",
+) -> Callable:
     async def dependency(request: Request) -> None:
-        unknown = set(request.query_params) - arguments - {"provider"}
+        provider = effective_provider(request, model)
+        allowed = (
+            cached_arguments
+            if provider == "fmp_cached" and cached_arguments is not None
+            else arguments
+        )
+        unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
                 status_code=422,
@@ -48,13 +60,18 @@ def _reject_unknown(arguments: set[str]) -> Callable:
     return dependency
 
 
-def _command(model: str, description: str, arguments: set[str]):
+def _command(
+    model: str,
+    description: str,
+    arguments: set[str],
+    cached_arguments: set[str] | None = None,
+):
     def decorator(func):
         func.__doc__ = description
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters={"provider": "fmp_cached"})],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),
@@ -150,6 +167,7 @@ async def executive_compensation_benchmark(
     "HolidaysByExchange",
     "Get exchange holidays and timezone-aware sessions.",
     {"exchange"},
+    {"exchange", "from", "to"},
 )
 async def holidays_by_exchange(
     cc: CommandContext,

@@ -1,0 +1,46 @@
+{
+ "path": "/employee-count",
+ "params": {
+  "symbol": "AAPL",
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "AAPL",
+   "cik": "0000320193",
+   "acceptanceTime": "2026-11-03 08:05:15",
+   "periodOfReport": "2026-09-26",
+   "companyName": "Apple Inc.",
+   "formType": "10-K",
+   "filingDate": "2026-11-03",
+   "employeeCount": 167000,
+   "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/0000320193-26-000026-index.htm"
+  },
+  {
+   "symbol": "AAPL",
+   "cik": "0000320193",
+   "acceptanceTime": "2025-10-31 06:01:26",
+   "periodOfReport": "2025-09-27",
+   "companyName": "Apple Inc.",
+   "formType": "10-K",
+   "filingDate": "2025-10-31",
+   "employeeCount": 166000,
+   "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/0000320193-25-000079-index.htm"
+  },
+  {
+   "symbol": "AAPL",
+   "cik": "0000320193",
+   "acceptanceTime": "2024-11-01 06:01:36",
+   "periodOfReport": "2024-09-28",
+   "companyName": "Apple Inc.",
+   "formType": "10-K",
+   "filingDate": "2024-11-01",
+   "employeeCount": 164000,
+   "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/0000320193-24-000123-index.htm"
+  }
+ ]
+}

@@ -1,0 +1,73 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - '*/*'
+      host:
+      - financialmodelingprep.com
+    method: GET
+    uri: https://financialmodelingprep.com/stable/insider-trading/latest?page=0&limit=5&apikey=MOCK_API_KEY
+  response:
+    body:
+      string: !!binary |
+        WwogIHsKICAgICJzeW1ib2wiOiAiSkVGIiwKICAgICJmaWxpbmdEYXRlIjogIjIwMjYtMTEtMjci
+        LAogICAgInRyYW5zYWN0aW9uRGF0ZSI6ICIyMDI2LTExLTI1IiwKICAgICJyZXBvcnRpbmdDaWsi
+        OiAiMDAwMTIxMTY3NyIsCiAgICAiY29tcGFueUNpayI6ICIwMDAwMDk2MjIzIiwKICAgICJ0cmFu
+        c2FjdGlvblR5cGUiOiAiQS1Bd2FyZCIsCiAgICAic2VjdXJpdGllc093bmVkIjogMTI5NTQ2NTAs
+        CiAgICAicmVwb3J0aW5nTmFtZSI6ICJIQU5ETEVSIFJJQ0hBUkQgQiIsCiAgICAidHlwZU9mT3du
+        ZXIiOiAiZGlyZWN0b3IsIG9mZmljZXI6IENFTyIsCiAgICAiYWNxdWlzaXRpb25PckRpc3Bvc2l0
+        aW9uIjogIkEiLAogICAgImRpcmVjdE9ySW5kaXJlY3QiOiAiRCIsCiAgICAiZm9ybVR5cGUiOiAi
+        NCIsCiAgICAic2VjdXJpdGllc1RyYW5zYWN0ZWQiOiAxMDA0NzYsCiAgICAicHJpY2UiOiA0MC4y
+        MSwKICAgICJzZWN1cml0eU5hbWUiOiAiQ29tbW9uIFN0b2NrIiwKICAgICJ1cmwiOiAiaHR0cHM6
+        Ly93d3cuc2VjLmdvdi9BcmNoaXZlcy9lZGdhci9kYXRhLzk2MjIzLzAwMDEyMTQ2NTkyNjAxNDgz
+        Ni8wMDAxMjE0NjU5LTI2LTAxNDgzNi1pbmRleC5odG0iCiAgfSwKICB7CiAgICAic3ltYm9sIjog
+        IkpFRiIsCiAgICAiZmlsaW5nRGF0ZSI6ICIyMDI2LTExLTI3IiwKICAgICJ0cmFuc2FjdGlvbkRh
+        dGUiOiAiMjAyNi0xMS0yNSIsCiAgICAicmVwb3J0aW5nQ2lrIjogIjAwMDEyNzUwMDIiLAogICAg
+        ImNvbXBhbnlDaWsiOiAiMDAwMDA5NjIyMyIsCiAgICAidHJhbnNhY3Rpb25UeXBlIjogIkEtQXdh
+        cmQiLAogICAgInNlY3VyaXRpZXNPd25lZCI6IDIwNzU4NjMsCiAgICAicmVwb3J0aW5nTmFtZSI6
+        ICJGUklFRE1BTiBCUklBTiBQIiwKICAgICJ0eXBlT2ZPd25lciI6ICJkaXJlY3Rvciwgb2ZmaWNl
+        cjogUHJlc2lkZW50IiwKICAgICJhY3F1aXNpdGlvbk9yRGlzcG9zaXRpb24iOiAiQSIsCiAgICAi
+        ZGlyZWN0T3JJbmRpcmVjdCI6ICJEIiwKICAgICJmb3JtVHlwZSI6ICI0IiwKICAgICJzZWN1cml0
+        aWVzVHJhbnNhY3RlZCI6IDM4NjAwLAogICAgInByaWNlIjogNDAuMjEsCiAgICAic2VjdXJpdHlO
+        YW1lIjogIkNvbW1vbiBTdG9jayIsCiAgICAidXJsIjogImh0dHBzOi8vd3d3LnNlYy5nb3YvQXJj
+        aGl2ZXMvZWRnYXIvZGF0YS85NjIyMy8wMDAxMjE0NjU5MjYwMTQ4MzUvMDAwMTIxNDY1OS0yNi0w
+        MTQ4MzUtaW5kZXguaHRtIgogIH0sCiAgewogICAgInN5bWJvbCI6ICJKRUYiLAogICAgImZpbGlu
+        Z0RhdGUiOiAiMjAyNi0xMS0yNyIsCiAgICAidHJhbnNhY3Rpb25EYXRlIjogIjIwMjYtMTEtMjUi
+        LAogICAgInJlcG9ydGluZ0NpayI6ICIwMDAxOTUwODc1IiwKICAgICJjb21wYW55Q2lrIjogIjAw
+        MDAwOTYyMjMiLAogICAgInRyYW5zYWN0aW9uVHlwZSI6ICJBLUF3YXJkIiwKICAgICJzZWN1cml0
+        aWVzT3duZWQiOiAxMDA3NDgsCiAgICAicmVwb3J0aW5nTmFtZSI6ICJMYXJzb24gTWF0dGhldyBT
+        Y290dCIsCiAgICAidHlwZU9mT3duZXIiOiAib2ZmaWNlcjogRVZQLCBDRk8iLAogICAgImFjcXVp
+        c2l0aW9uT3JEaXNwb3NpdGlvbiI6ICJBIiwKICAgICJkaXJlY3RPckluZGlyZWN0IjogIkQiLAog
+        ICAgImZvcm1UeXBlIjogIjQiLAogICAgInNlY3VyaXRpZXNUcmFuc2FjdGVkIjogOTkyLAogICAg
+        InByaWNlIjogNDAuMjEsCiAgICAic2VjdXJpdHlOYW1lIjogIkNvbW1vbiBTdG9jayIsCiAgICAi
+        dXJsIjogImh0dHBzOi8vd3d3LnNlYy5nb3YvQXJjaGl2ZXMvZWRnYXIvZGF0YS85NjIyMy8wMDAx
+        MjE0NjU5MjYwMTQ4MzQvMDAwMTIxNDY1OS0yNi0wMTQ4MzQtaW5kZXguaHRtIgogIH0sCiAgewog
+        ICAgInN5bWJvbCI6ICJKRUYiLAogICAgImZpbGluZ0RhdGUiOiAiMjAyNi0xMS0yNyIsCiAgICAi
+        dHJhbnNhY3Rpb25EYXRlIjogIjIwMjYtMTEtMjUiLAogICAgInJlcG9ydGluZ0NpayI6ICIwMDAx
+        NTA2NDI3IiwKICAgICJjb21wYW55Q2lrIjogIjAwMDAwOTYyMjMiLAogICAgInRyYW5zYWN0aW9u
+        VHlwZSI6ICJBLUF3YXJkIiwKICAgICJzZWN1cml0aWVzT3duZWQiOiAxNjk0MDEsCiAgICAicmVw
+        b3J0aW5nTmFtZSI6ICJTaGFycCBNaWNoYWVsIEouIiwKICAgICJ0eXBlT2ZPd25lciI6ICJvZmZp
+        Y2VyOiBFVlAgYW5kIEdlbmVyYWwgQ291bnNlbCIsCiAgICAiYWNxdWlzaXRpb25PckRpc3Bvc2l0
+        aW9uIjogIkEiLAogICAgImRpcmVjdE9ySW5kaXJlY3QiOiAiRCIsCiAgICAiZm9ybVR5cGUiOiAi
+        NCIsCiAgICAic2VjdXJpdGllc1RyYW5zYWN0ZWQiOiA5OTIsCiAgICAicHJpY2UiOiA0MC4yMSwK
+        ICAgICJzZWN1cml0eU5hbWUiOiAiQ29tbW9uIFN0b2NrIiwKICAgICJ1cmwiOiAiaHR0cHM6Ly93
+        d3cuc2VjLmdvdi9BcmNoaXZlcy9lZGdhci9kYXRhLzk2MjIzLzAwMDEyMTQ2NTkyNjAxNDgzMy8w
+        MDAxMjE0NjU5LTI2LTAxNDgzMy1pbmRleC5odG0iCiAgfSwKICB7CiAgICAic3ltYm9sIjogIkpF
+        RiIsCiAgICAiZmlsaW5nRGF0ZSI6ICIyMDI2LTExLTI3IiwKICAgICJ0cmFuc2FjdGlvbkRhdGUi
+        OiAiMjAyNi0xMS0yNSIsCiAgICAicmVwb3J0aW5nQ2lrIjogIjAwMDE4NDUyNDQiLAogICAgImNv
+        bXBhbnlDaWsiOiAiMDAwMDA5NjIyMyIsCiAgICAidHJhbnNhY3Rpb25UeXBlIjogIkEtQXdhcmQi
+        LAogICAgInNlY3VyaXRpZXNPd25lZCI6IDQwMzY2LAogICAgInJlcG9ydGluZ05hbWUiOiAiV2Vp
+        bGVyIE1lbGlzc2EiLAogICAgInR5cGVPZk93bmVyIjogImRpcmVjdG9yIiwKICAgICJhY3F1aXNp
+        dGlvbk9yRGlzcG9zaXRpb24iOiAiQSIsCiAgICAiZGlyZWN0T3JJbmRpcmVjdCI6ICJEIiwKICAg
+        ICJmb3JtVHlwZSI6ICI0IiwKICAgICJzZWN1cml0aWVzVHJhbnNhY3RlZCI6IDIxOSwKICAgICJw
+        cmljZSI6IDQwLjIxLAogICAgInNlY3VyaXR5TmFtZSI6ICJDb21tb24gU3RvY2siLAogICAgInVy
+        bCI6ICJodHRwczovL3d3dy5zZWMuZ292L0FyY2hpdmVzL2VkZ2FyL2RhdGEvOTYyMjMvMDAwMTIx
+        NDY1OTI2MDE0ODMyLzAwMDEyMTQ2NTktMjYtMDE0ODMyLWluZGV4Lmh0bSIKICB9Cl0=
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

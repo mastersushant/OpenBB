@@ -16,15 +16,17 @@ from typing import Any
 
 from openbb_core.provider.abstract.data import Data
 from openbb_core.provider.abstract.fetcher import Fetcher
-from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import Field
 
-from openbb_fmp_cached.models.search_endpoints import _SearchFetcherBase
+from openbb_fmp_cached.models.search_endpoints import (
+    _DateRangeQueryParams,
+    _SearchFetcherBase,
+)
 
 logger = logging.getLogger(__name__)
 
 
-class _IndicatorNameQueryParams(QueryParams):
+class _IndicatorNameQueryParams(_DateRangeQueryParams):
     """Query params for the economic-indicators endpoint."""
 
     name: str = Field(description="FMP indicator name (e.g. 'GDP', 'CPI').")
@@ -60,7 +62,7 @@ class FMPCachedEconomicIndicatorsFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by indicator name."""
-        return await FMPCachedEconomicIndicatorsFetcher._fetch(query.name, credentials)
+        return await FMPCachedEconomicIndicatorsFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(

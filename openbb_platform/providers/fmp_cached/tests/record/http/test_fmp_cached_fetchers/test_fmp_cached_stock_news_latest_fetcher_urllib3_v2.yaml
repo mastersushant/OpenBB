@@ -1,0 +1,67 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - '*/*'
+      host:
+      - financialmodelingprep.com
+    method: GET
+    uri: https://financialmodelingprep.com/stable/news/stock-latest?page=0&limit=3&apikey=MOCK_API_KEY
+  response:
+    body:
+      string: !!binary |
+        WwogIHsKICAgICJzeW1ib2wiOiAiRU1YQyIsCiAgICAicHVibGlzaGVkRGF0ZSI6ICIyMDI2LTEx
+        LTI4IDAzOjI4OjQzIiwKICAgICJwdWJsaXNoZXIiOiAiU2Vla2luZyBBbHBoYSIsCiAgICAidGl0
+        bGUiOiAiRU1YQzogRW1lcmdpbmcgTWFya2V0cyBFeCBDaGluYSBFcXVpdHkgRVRGLCBGb3IgQ2hp
+        bmEgQmVhcnMsIE91dHN0YW5kaW5nIFRyYWNrIFJlY29yZCIsCiAgICAiaW1hZ2UiOiAiaHR0cHM6
+        Ly9pbWFnZXMuZmluYW5jaWFsbW9kZWxpbmdwcmVwLmNvbS9uZXdzL2VteGMtZW1lcmdpbmctbWFy
+        a2V0cy1leC1jaGluYS1lcXVpdHktZXRmLWZvci1jaGluYS0yMDI2MTEyOC5qcGciLAogICAgInNp
+        dGUiOiAic2Vla2luZ2FscGhhLmNvbSIsCiAgICAidGV4dCI6ICJNb3N0IGludGVybmF0aW9uYWwg
+        ZXF1aXR5IEVURnMgaW52ZXN0IHF1aXRlIGhlYXZpbHkgaW4gQ2hpbmEsIGEgY291bnRyeSB3aXRo
+        IGEgdW5pcXVlIHNldCBvZiByaXNrcyBhbmQgaXNzdWVzLiBFTVhDIGV4cGxpY2l0bHkgZXhjbHVk
+        ZXMgbWFpbmxhbmQgQ2hpbmVzZSBlcXVpdGllcyBmcm9tIGl0cyBwb3J0Zm9saW8sIGFuZCBpdCBz
+        ZWVtcyBsaWtlIGFuIGludGVyZXN0aW5nIGNob2ljZSBmb3IgaW50ZXJuYXRpb25hbCBlcXVpdHkg
+        aW52ZXN0b3JzIGNvbmNlcm5lZCBhYm91dCBDaGluYS4gSXQgaGFzIG91dHBlcmZvcm1lZCBwZWVy
+        cyB0aGVzZSBwYXN0IGZldyB5ZWFycyBkdWUgdG8gQ2hpbmVzZSBlcXVpdHkgdW5kZXJwZXJmb3Jt
+        YW5jZS4iLAogICAgInVybCI6ICJodHRwczovL3NlZWtpbmdhbHBoYS5jb20vYXJ0aWNsZS80OTcy
+        NzIwLWVteGMtZW1lcmdpbmctbWFya2V0cy1leC1jaGluYS1lcXVpdHktZXRmLWZvci1jaGluYS1i
+        ZWFycy1vdXRzdGFuZGluZy10cmFjay1yZWNvcmQiCiAgfSwKICB7CiAgICAic3ltYm9sIjogIk5P
+        QyIsCiAgICAicHVibGlzaGVkRGF0ZSI6ICIyMDI2LTExLTI4IDAzOjE2OjAxIiwKICAgICJwdWJs
+        aXNoZXIiOiAiU2Vla2luZyBBbHBoYSIsCiAgICAidGl0bGUiOiAiTm9ydGhyb3AgR3J1bW1hbjog
+        VGhlIEZhY3RvcnkgQmlsbCBFbmRzIEluIDIwMjg7IFRoZSBTdG9jayBIYXNuJ3QgTm90aWNlZCIs
+        CiAgICAiaW1hZ2UiOiAiaHR0cHM6Ly9pbWFnZXMuZmluYW5jaWFsbW9kZWxpbmdwcmVwLmNvbS9u
+        ZXdzL25vcnRocm9wLWdydW1tYW4tdGhlLWZhY3RvcnktYmlsbC1lbmRzLWluLTIwMjgtdGhlLTIw
+        MjYxMTI4LmpwZyIsCiAgICAic2l0ZSI6ICJzZWVraW5nYWxwaGEuY29tIiwKICAgICJ0ZXh0Ijog
+        IkluaXRpYXRlIE5vcnRocm9wIEdydW1tYW4gaXMgYSBidXkgd2l0aCBhICQ2MzUgdGFyZ2V0LCBp
+        bXBseWluZyAxNCUgdXBzaWRlOyByYWlzZWQgZWFybmluZ3MgZ3VpZGFuY2UgYW5kIHJlY29yZCBi
+        YWNrbG9nIGNvbnRyYXN0IHdpdGggdGhlIHN0b2NrJ3MgZGVjbGluZS4gRmxhdCAyMDI3IGVhcm5p
+        bmdzIHJlZmxlY3QgcGVuc2lvbiBhbmQgdGF4IGhlYWR3aW5kcywgd2hpbGUgc2VnbWVudCBwcm9m
+        aXQgZ3Jvd3RoIHN1cHBvcnRzIG91ciAkMjkuMzQgRVBTIGVzdGltYXRlLiBFbGV2YXRlZCBjYXBl
+        eCBhbmQgQi0yMSByZXNlcnZlIG91dGZsb3dzIGNvbnN0cmFpbiBhbm51YWwgZnJlZSBjYXNoIGZs
+        b3cgYnkgYXBwcm94aW1hdGVseSAkMS4xIGJpbGxpb24sIGJ1dCBib3RoIGRyYWdzIGhhdmUgZXhw
+        ZWN0ZWQgZW5kcG9pbnRzLiIsCiAgICAidXJsIjogImh0dHBzOi8vc2Vla2luZ2FscGhhLmNvbS9h
+        cnRpY2xlLzQ5NzI3MTYtbm9ydGhyb3AtZ3J1bW1hbi10aGUtZmFjdG9yeS1iaWxsLWVuZHMtaW4t
+        MjAyOC10aGUtc3RvY2staGFzbnQtbm90aWNlZCIKICB9LAogIHsKICAgICJzeW1ib2wiOiAiS1JL
+        TkYiLAogICAgInB1Ymxpc2hlZERhdGUiOiAiMjAyNi0xMS0yOCAwMzoxNDowMCIsCiAgICAicHVi
+        bGlzaGVyIjogIlNlZWtpbmcgQWxwaGEiLAogICAgInRpdGxlIjogIktyYWtlbiBSb2JvdGljczog
+        SSBEb24ndCBCdXkgVGhlIERvb20gQW5kIEdsb29tIiwKICAgICJpbWFnZSI6ICJodHRwczovL2lt
+        YWdlcy5maW5hbmNpYWxtb2RlbGluZ3ByZXAuY29tL25ld3Mva3Jha2VuLXJvYm90aWNzLWktZG9u
+        dC1idXktdGhlLWRvb20tYW5kLWdsb29tLTIwMjYxMTI4LmpwZyIsCiAgICAic2l0ZSI6ICJzZWVr
+        aW5nYWxwaGEuY29tIiwKICAgICJ0ZXh0IjogIkkgcmVpdGVyYXRlIGEgYnV5IG9uIEtyYWtlbiBS
+        b2JvdGljcywgYXMgdGhlIHZhbHVhdGlvbiBjb2xsYXBzZSBhcHBlYXJzIGV4Y2Vzc2l2ZSwgd2l0
+        aCB0aGUgZ3Jvd3RoIHN0b3J5IGludGFjdCBkZXNwaXRlIGEgNjAlLXBsdXMgc2hhcmUgZGVjbGlu
+        ZS4gVGhlIHN0b2NrIHRyYWRlcyBhdCAzLjk0NiB0aW1lcyBmb3J3YXJkIHNhbGVzLCBkb3duIGZy
+        b20gb3ZlciAyMCwgb2ZmZXJpbmcgYXR0cmFjdGl2ZSByaXNrL3Jld2FyZCBkZXNwaXRlIGRpbHV0
+        aW9uIGFuZCBzbWFsbC1jYXAgcmlza3MuIFEzIGdyb3NzIG1hcmdpbiBvZiA2MCUgYW5kIGJhY2ts
+        b2cgYWJvdmUgQyQzMzAgbWlsbGlvbiBzaWduYWwgcm9idXN0IGRlbWFuZDsgZGVmZW5zZSBhbmQg
+        b2Zmc2hvcmUgZW5lcmd5IG9mZmVyIGZ1cnRoZXIgZ3Jvd3RoIG9wcG9ydHVuaXRpZXMuIiwKICAg
+        ICJ1cmwiOiAiaHR0cHM6Ly9zZWVraW5nYWxwaGEuY29tL2FydGljbGUvNDk3MjcxNS1rcmFrZW4t
+        cm9ib3RpY3MtaS1kb250LWJ1eS10aGUtZG9vbS1hbmQtZ2xvb20iCiAgfQpd
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

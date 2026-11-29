@@ -1,0 +1,25 @@
+interactions:
+- request:
+    body: ''
+    headers:
+      accept:
+      - '*/*'
+      host:
+      - financialmodelingprep.com
+    method: GET
+    uri: https://financialmodelingprep.com/stable/sec-filings-company-search/cik?cik=320193&apikey=MOCK_API_KEY
+  response:
+    body:
+      string: !!binary |
+        WwogIHsKICAgICJzeW1ib2wiOiAiQUFQTCIsCiAgICAibmFtZSI6ICJBUFBMRSBJTkMuIiwKICAg
+        ICJjaWsiOiAiMDAwMDMyMDE5MyIsCiAgICAic2ljQ29kZSI6ICIzNTcxIiwKICAgICJpbmR1c3Ry
+        eVRpdGxlIjogIkVMRUNUUk9OSUMgQ09NUFVURVJTIiwKICAgICJidXNpbmVzc0FkZHJlc3MiOiAi
+        T05FIEFQUExFIFBBUksgV0FZLCBDVVBFUlRJTk8gQ0EgOTUwMTQiLAogICAgInBob25lTnVtYmVy
+        IjogIig0MDgpIDk5Ni0xMDEwIgogIH0KXQ==
+    headers:
+      content-type:
+      - application/json; charset=utf-8
+    status:
+      code: 200
+      message: OK
+version: 1

@@ -188,7 +188,7 @@ def test_two_provider_coverage_report_is_regenerated():
     # Sanity: the report is non-empty and cites the summary section.
     assert "## Summary" in report
     assert "openbb_fmp_cached" in report
-    assert "MCP-routed FMP Cached models: **181/181**" in report
+    assert "MCP-routed FMP Cached models: **193/193**" in report
 
 
 def test_all_fmp_cached_registrations_are_routed():
@@ -208,7 +208,7 @@ def test_all_fmp_cached_registrations_are_routed():
         and route.openapi_extra.get("model") in registered
         and not route.path.startswith("/fmp_cached/")
     }
-    assert len(registered) == 181
+    assert len(registered) == 193
     assert legacy | provider_owned == registered
 
 

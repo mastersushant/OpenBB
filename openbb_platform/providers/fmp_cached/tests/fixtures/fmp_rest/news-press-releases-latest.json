@@ -1,0 +1,43 @@
+{
+ "path": "/news/press-releases-latest",
+ "params": {
+  "page": 0,
+  "limit": 3
+ },
+ "status": 200,
+ "recorded": "2026-11-28",
+ "rows_total": 3,
+ "truncated": false,
+ "body": [
+  {
+   "symbol": "QMCO",
+   "publishedDate": "2026-11-27 23:23:00",
+   "publisher": "Newsfile Corp",
+   "title": "ROSEN, HIGHLY REGARDED INVESTOR COUNSEL, Encourages D-Wave Quantum Inc. Investors to Secure Counsel Before Important Deadline in Securities Class Action - QBTS",
+   "image": "https://images.financialmodelingprep.com/news/rosen-highly-regarded-investor-counsel-encourages-dwave-quantum-inc-20261127.jpg",
+   "site": "newsfilecorp.com",
+   "text": "New York, New York--(Newsfile Corp. - November 27, 2026) - WHY: Rosen Law Firm, a global investor rights law firm, reminds purchasers of securities of D-Wave Quantum Inc. (NASDAQ: QBTS) between February 26, 2026 and August 25, 2026, both dates inclusive (the \"Class Period\"), of the important December 15, 2026 lead plaintiff deadline. SO WHAT: If you purchased D-Wave securities during the Class Period you may be entitled to compensation without payment of any out of pocket fees or costs through a contingency fee arrangement.",
+   "url": "https://www.newsfilecorp.com/release/326295/ROSEN-HIGHLY-REGARDED-INVESTOR-COUNSEL-Encourages-DWave-Quantum-Inc.-Investors-to-Secure-Counsel-Before-Important-Deadline-in-Securities-Class-Action-QBTS"
+  },
+  {
+   "symbol": "LAW",
+   "publishedDate": "2026-11-27 23:13:00",
+   "publisher": "Newsfile Corp",
+   "title": "ROSEN, A NATIONAL LAW FIRM, Encourages SK hynix Inc. Investors to Inquire About Securities Class Action Investigation - SKHY",
+   "image": "https://images.financialmodelingprep.com/news/rosen-a-national-law-firm-encourages-sk-hynix-inc-20261127.jpg",
+   "site": "newsfilecorp.com",
+   "text": "New York, New York--(Newsfile Corp. - November 27, 2026) - WHY: Rosen Law Firm, a global investor rights law firm, continues to investigate potential securities claims on behalf of shareholders of SK hynix Inc. (NASDAQ: SKHY) resulting from allegations that SK hynix may have issued materially misleading business information to the investing public. SO WHAT: If you purchased SK hynix securities you may be entitled to compensation without payment of any out of pocket fees or costs through a contingency fee arrangement.",
+   "url": "https://www.newsfilecorp.com/release/326286/ROSEN-A-NATIONAL-LAW-FIRM-Encourages-SK-hynix-Inc.-Investors-to-Inquire-About-Securities-Class-Action-Investigation-SKHY"
+  },
+  {
+   "symbol": "FRVO",
+   "publishedDate": "2026-11-27 23:13:00",
+   "publisher": "Newsfile Corp",
+   "title": "ROSEN, NATIONAL INVESTOR COUNSEL, Encourages Fervo Energy Company Investors to Secure Counsel Before Important Deadline in Securities Class Action - FRVO",
+   "image": "https://images.financialmodelingprep.com/news/rosen-national-investor-counsel-encourages-fervo-energy-company-investors-20261127.jpg",
+   "site": "newsfilecorp.com",
+   "text": "New York, New York--(Newsfile Corp. - November 27, 2026) - WHY: Rosen Law Firm, a global investor rights law firm, announces a class action lawsuit on behalf of purchasers of common stock of Fervo Energy Company (NASDAQ: FRVO) pursuant and/or traceable to the Registration Statement and Prospectus (collectively, the \"Offering Documents\") issued in connection with Fervo's May 2026 initial public offering (the \"IPO\"). A class action lawsuit has already been filed.",
+   "url": "https://www.newsfilecorp.com/release/326293/ROSEN-NATIONAL-INVESTOR-COUNSEL-Encourages-Fervo-Energy-Company-Investors-to-Secure-Counsel-Before-Important-Deadline-in-Securities-Class-Action-FRVO"
+  }
+ ]
+}

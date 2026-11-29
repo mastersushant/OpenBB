@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass, make_dataclass
 from difflib import SequenceMatcher
+from types import NoneType
 from typing import (
     Annotated,
     Any,
@@ -31,6 +32,13 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 
 TupleFieldType = tuple[str, type | None, Any | None]
+
+#: The only provider pair whose differing defaults merge to ``None``: ``fmp_cached``
+#: mirrors ``fmp`` models and applies the caller's explicit values itself. Every other
+#: provider combination keeps the first provider's default as before.
+_DEFAULT_RESET_PAIR = {"fmp", "fmp_cached"}
+#: Wire names kept when two providers declare the same aliased field.
+_KEPT_WIRE_ALIASES = frozenset({"from", "to"})
 
 
 @dataclass
@@ -173,9 +181,20 @@ class ProviderInterface(metaclass=SingletonMeta):
 
     @staticmethod
     def _merge_fields(
-        current: DataclassField, incoming: DataclassField, query: bool = False
+        current: DataclassField,
+        incoming: DataclassField,
+        query: bool = False,
+        provider_defaults: bool = False,
     ) -> DataclassField:
-        """Merge 2 dataclass fields."""
+        """Merge 2 dataclass fields.
+
+        With ``provider_defaults`` (extra query parameters) and exactly the
+        ``fmp`` / ``fmp_cached`` pair, differing defaults merge to ``None``.
+        ``Query`` drops a value equal to the default, so a shared default would
+        swallow an explicit value that happens to match the other provider's
+        default; with ``None`` an unset value is dropped (each provider then
+        applies its own default) and any value the caller set is forwarded.
+        """
         curr_name = current.name
         curr_type: type | None = current.annotation
         curr_desc = getattr(current.default, "description", "")
@@ -227,12 +246,31 @@ class ProviderInterface(metaclass=SingletonMeta):
         else:
             new_desc = f"{curr_desc};\n    {inc_desc}"
 
+        merged_default_value = getattr(current.default, "default", None)
+        if provider_defaults and {curr_title, inc_title} == _DEFAULT_RESET_PAIR:
+            incoming_value = getattr(incoming.default, "default", None)
+            if incoming_value != merged_default_value:
+                merged_default_value = None
+
         QF: Callable = Query if query else FieldInfo  # type: ignore[assignment]
+        # The date-window wire names "from"/"to" can only exist as aliases of
+        # from_date/to_date. When BOTH providers declare the same one, keep it, or a
+        # window shared by two providers silently turns into "from_date"/"to_date".
+        # Other aliases keep their long-standing behaviour: the merged field uses
+        # the Python name.
+        current_alias = getattr(current.default, "alias", None)
+        alias = (
+            current_alias
+            if current_alias == getattr(incoming.default, "alias", None)
+            and current_alias in _KEPT_WIRE_ALIASES
+            else None
+        )
         merged_default = QF(
-            default=getattr(current.default, "default", None),
+            default=merged_default_value,
             title=providers,
             description=new_desc,
             json_schema_extra=json_schema_extra,
+            alias=alias,
         )
 
         merged_type: type | None = (
@@ -295,7 +333,7 @@ class ProviderInterface(metaclass=SingletonMeta):
             _origin = get_origin(_ann)
             # Unwrap Optional[Literal[...]] = Union[Literal[...], None]
             if _origin is Union:
-                _inner = [a for a in get_args(_ann) if a is not type(None)]
+                _inner = [a for a in get_args(_ann) if a is not NoneType]
                 if len(_inner) == 1:
                     _ann = _inner[0]
                     _origin = get_origin(_ann)
@@ -433,7 +471,9 @@ class ProviderInterface(metaclass=SingletonMeta):
 
                         if incoming.name in extra:
                             current = DataclassField(*extra[incoming.name])
-                            updated = cls._merge_fields(current, incoming, query=True)
+                            updated = cls._merge_fields(
+                                current, incoming, query=True, provider_defaults=True
+                            )
                         else:
                             updated = incoming
 

@@ -564,3 +564,15 @@ portfolio-venv-core-in-process,GET,/api/v1/fmp_trading/market_snapshot,activatab
 portfolio-venv-core-in-process,POST,/api/v1/fmp_trading/alert/create,activatable,fmp_trading_alert_create,False,
 portfolio-venv-core-in-process,POST,/api/v1/fmp_trading/alert/delete,activatable,fmp_trading_alert_delete,False,
 portfolio-venv-core-in-process,POST,/api/v1/fmp_trading/alert/evaluate,activatable,fmp_trading_alert_evaluate,False,
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/insider_trading_latest,activatable,fmp_cached_insider_trading_latest,True,InsiderTradingLatest
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/insider_trading_reporting_name,activatable,fmp_cached_insider_trading_reporting_name,True,InsiderTradingReportingName
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/insider_trading_transaction_types,activatable,fmp_cached_insider_trading_transaction_types,True,InsiderTradingTransactionTypes
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/press_releases_latest,activatable,fmp_cached_press_releases_latest,True,PressReleasesLatest
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/stock_news_latest,activatable,fmp_cached_stock_news_latest,True,StockNewsLatest
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/sec_company_search_cik,activatable,fmp_cached_sec_company_search_cik,True,SecCompanySearchCik
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/sec_company_search_symbol,activatable,fmp_cached_sec_company_search_symbol,True,SecCompanySearchSymbol
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/sec_company_search_name,activatable,fmp_cached_sec_company_search_name,True,SecCompanySearchName
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/house_trades_by_name,activatable,fmp_cached_house_trades_by_name,True,HouseTradesByName
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/senate_trades_by_name,activatable,fmp_cached_senate_trades_by_name,True,SenateTradesByName
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/employee_count,activatable,fmp_cached_employee_count,True,EmployeeCount
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/financial_reports_xlsx,excluded,,True,FinancialReportsXlsx

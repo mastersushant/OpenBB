@@ -28,7 +28,10 @@ from openbb_core.provider.abstract.fetcher import Fetcher
 from pydantic import ConfigDict, Field
 
 from openbb_fmp_cached.models.search_endpoints import _SearchFetcherBase
-from openbb_fmp_cached.models.single_param_endpoints import _SymbolQueryParams
+from openbb_fmp_cached.models.single_param_endpoints import (
+    _SymbolLimitQueryParams,
+    _SymbolQueryParams,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +146,7 @@ class FMPCachedRatingsSnapshotFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedRatingsSnapshotFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedRatingsSnapshotFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -154,7 +157,7 @@ class FMPCachedRatingsSnapshotFetcher(
 
 
 class FMPCachedRatingsHistoricalFetcher(
-    Fetcher[_SymbolQueryParams, list[FMPCachedRatingsHistoricalData]],
+    Fetcher[_SymbolLimitQueryParams, list[FMPCachedRatingsHistoricalData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/ratings-historical`` (#1058)."""
@@ -165,22 +168,22 @@ class FMPCachedRatingsHistoricalFetcher(
     _query_field = "symbol"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SymbolLimitQueryParams:
         """Coerce raw params dict into the typed symbol-query object."""
-        return _SymbolQueryParams(**params)
+        return _SymbolLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolQueryParams,
+        query: _SymbolLimitQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedRatingsHistoricalFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedRatingsHistoricalFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SymbolQueryParams, data: list, **kwargs: Any
+        query: _SymbolLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedRatingsHistoricalData]:
         """Map raw rows to typed ratings-historical data."""
         return FMPCachedRatingsHistoricalFetcher._transform(data)
@@ -208,9 +211,7 @@ class FMPCachedPriceTargetSummaryFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedPriceTargetSummaryFetcher._fetch(
-            query.symbol, credentials
-        )
+        return await FMPCachedPriceTargetSummaryFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -243,7 +244,7 @@ class FMPCachedGradesFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedGradesFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedGradesFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
@@ -254,7 +255,7 @@ class FMPCachedGradesFetcher(
 
 
 class FMPCachedGradesHistoricalFetcher(
-    Fetcher[_SymbolQueryParams, list[FMPCachedGradesHistoricalData]],
+    Fetcher[_SymbolLimitQueryParams, list[FMPCachedGradesHistoricalData]],
     _SearchFetcherBase,
 ):
     """Cached fetcher for ``/stable/grades-historical`` (#1062)."""
@@ -264,22 +265,22 @@ class FMPCachedGradesHistoricalFetcher(
     _query_field = "symbol"
 
     @staticmethod
-    def transform_query(params: dict[str, Any]) -> _SymbolQueryParams:
+    def transform_query(params: dict[str, Any]) -> _SymbolLimitQueryParams:
         """Coerce raw params dict into the typed symbol-query object."""
-        return _SymbolQueryParams(**params)
+        return _SymbolLimitQueryParams(**params)
 
     @staticmethod
     async def aextract_data(
-        query: _SymbolQueryParams,
+        query: _SymbolLimitQueryParams,
         credentials: dict[str, str] | None,
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedGradesHistoricalFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedGradesHistoricalFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
-        query: _SymbolQueryParams, data: list, **kwargs: Any
+        query: _SymbolLimitQueryParams, data: list, **kwargs: Any
     ) -> list[FMPCachedGradesHistoricalData]:
         """Map raw rows to typed grades-historical data."""
         return FMPCachedGradesHistoricalFetcher._transform(data)
@@ -308,7 +309,7 @@ class FMPCachedGradesConsensusFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch by symbol."""
-        return await FMPCachedGradesConsensusFetcher._fetch(query.symbol, credentials)
+        return await FMPCachedGradesConsensusFetcher._fetch_query(query, credentials)
 
     @staticmethod
     def transform_data(
