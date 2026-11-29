@@ -276,7 +276,9 @@ class Store:
             )
         return f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({marks}) {tail}"  # noqa: S608
 
-    def _insert_ignore_sql(self, table: str, cols: list[str], keys: Iterable[str]) -> str:
+    def _insert_ignore_sql(
+        self, table: str, cols: list[str], keys: Iterable[str]
+    ) -> str:
         marks = ", ".join(["%s"] * len(cols))
         if self.db.dialect == "mysql":
             verb, tail = "INSERT IGNORE", ""
