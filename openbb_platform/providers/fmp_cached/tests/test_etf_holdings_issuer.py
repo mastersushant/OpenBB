@@ -394,3 +394,28 @@ def test_all_sectors_none_warns_loud_empty(tmp_path, caplog):
             "SPY", http=_spy_http(tmp_path), sector_lookup=_no_sectors
         )
     assert any("0 of" in r.getMessage() for r in caplog.records)
+
+
+def test_default_sector_lookup_degrades_on_blocked_real_db(tmp_path, caplog):
+    """#183: RealDatabaseBlockedError (a pymysql OperationalError) from the
+    default equity_profile lookup leaves sectors None, never raises.
+    """
+    import logging
+    from unittest.mock import patch
+
+    from openbb_fmp_cached.models.etf_holdings_issuer import fetch_issuer_holdings
+    from openbb_fmp_cached.testing import RealDatabaseBlockedError
+
+    def blocked(sql, params=()):
+        raise RealDatabaseBlockedError("real database blocked in tests")
+
+    with (
+        patch("openbb_fmp_cached.utils.database.execute_query", new=blocked),
+        caplog.at_level(logging.WARNING, logger=_LOGGER),
+    ):
+        rows = fetch_issuer_holdings("SPY", http=_spy_http(tmp_path))
+    assert rows and all(r["sector"] is None for r in rows)
+    assert (
+        len([r for r in caplog.records if "sector lookup failed" in r.getMessage()])
+        == 1
+    )
