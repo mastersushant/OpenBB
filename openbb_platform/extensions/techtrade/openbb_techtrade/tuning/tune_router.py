@@ -47,7 +47,11 @@ from openbb_techtrade.tuning.sector_ohlcv import (
 )
 from openbb_techtrade.tuning.tuned_defaults import tune_override, write_tuned
 from openbb_techtrade.tuning.tuneta_adapter import _require_tuneta, fit_segment
-from openbb_techtrade.validation.backtest_bridge import validate_plan
+from openbb_techtrade.validation.backtest_bridge import (
+    CONSUMER_TUNE,
+    consumer_scope,
+    validate_plan,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +134,16 @@ def _build_sample_plan(segment: str, as_of: date) -> TradePlan:
     )
 
 
+def _fmt_pbo(pbo: Any, spec: str = ".2f") -> str:
+    """Format a PBO; ``None`` (undefined on the nautilus backend) is "undefined"."""
+    return "undefined" if pbo is None else format(pbo, spec)
+
+
+def _fmt_dsr(dsr: Any, spec: str = ".2f") -> str:
+    """Format a DSR; ``None`` (undefined on the nautilus backend) is "undefined"."""
+    return "undefined" if dsr is None else format(dsr, spec)
+
+
 def _reason_for(verdict: str, report: Any, *, no_op: bool) -> str:
     """Build the human-stable reason string (Q-F + Q-F guard 4 stable shape)."""
     if no_op:
@@ -137,7 +151,7 @@ def _reason_for(verdict: str, report: Any, *, no_op: bool) -> str:
     pbo = getattr(report, "pbo", float("nan"))
     dsr = getattr(report, "deflated_sharpe", float("nan"))
     # Stable field order + 2-decimal precision so two runs produce identical strings.
-    return f"verdict={verdict} (pbo={pbo:.2f}, dsr={dsr:.2f})"
+    return f"verdict={verdict} (pbo={_fmt_pbo(pbo)}, dsr={_fmt_dsr(dsr)})"
 
 
 @router.command(
@@ -218,7 +232,7 @@ async def tune(  # pylint: disable=too-many-arguments
     )
     candidate, meta = fit_segment(X, y, trials=trials, early_stop=early_stop)
 
-    with tune_override({segment: candidate}):
+    with tune_override({segment: candidate}), consumer_scope(CONSUMER_TUNE):
         _updated_plan, report = await validate_plan(
             plan,
             method=method,
@@ -260,8 +274,8 @@ async def tune(  # pylint: disable=too-many-arguments
             "tune: segment %s verdict=%s -> not persisted (pbo=%s dsr=%s)",
             segment,
             verdict,
-            getattr(report, "pbo", None),
-            getattr(report, "deflated_sharpe", None),
+            _fmt_pbo(getattr(report, "pbo", None), ""),
+            _fmt_dsr(getattr(report, "deflated_sharpe", None), ""),
         )
 
     reason = _reason_for(verdict, report, no_op=no_op)

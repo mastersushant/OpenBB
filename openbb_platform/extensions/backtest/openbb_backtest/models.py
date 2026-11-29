@@ -14,9 +14,17 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from openbb_core.provider.abstract.data import Data
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 EngineName = Literal["vectorized", "event", "auto"]
+BackendName = Literal["legacy", "nautilus"]
+BackendSource = Literal["param", "config", "default"]
 Frequency = Literal["daily", "hourly", "minute"]
 Side = Literal["buy", "sell"]
 Verdict = Literal["robust", "fragile", "overfit"]
@@ -98,6 +106,10 @@ class Bar(Data):
     )
 
 
+#: Optional #1356 config fields omitted from dumps while unset.
+_NEW_OPTIONAL_FIELDS = ("backend", "strategy_version")
+
+
 class BacktestConfig(Data):
     """Top-level backtest configuration."""
 
@@ -118,6 +130,35 @@ class BacktestConfig(Data):
     )
     seed: int = Field(default=0, description="Seed for deterministic runs.")
     compute: ComputeConfig = Field(default_factory=ComputeConfig)
+    backend: BackendName | None = Field(
+        default=None,
+        description=(
+            "Execution backend; None uses the router parameter or the default"
+            " (legacy)."
+        ),
+    )
+    strategy_version: str | None = Field(
+        default=None,
+        max_length=32,
+        description="Reviewed strategy version (nautilus backend only).",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_new_fields(  # type: ignore[no-untyped-def]
+        self, handler: SerializerFunctionWrapHandler
+    ):
+        """Leave the #1356 fields out while ``None`` (pre-#1356 dumps unchanged).
+
+        A dumped config feeds submission digests (``story.backtest``); an old
+        payload must keep its digest across the upgrade. Deliberately has no
+        return annotation: pydantic would otherwise replace the config's
+        serialization JSON schema with a bare ``object`` (OpenAPI/MCP contract).
+        """
+        data = handler(self)
+        for name in _NEW_OPTIONAL_FIELDS:
+            if data.get(name, 0) is None:
+                del data[name]
+        return data
 
     @model_validator(mode="after")
     def _check(self) -> BacktestConfig:
@@ -181,6 +222,74 @@ class PerformanceMetrics(Data):
     alpha: float | None = Field(default=None, description="Annualized alpha.")
 
 
+class BackendSelection(Data):
+    """The backend chosen for one consumer capability, and why (#1358).
+
+    Recorded on every routed result so a reader can tell which backend
+    produced it, which consumer and capability asked, and which reviewed
+    cutover policy (by sha256) made the decision.
+    """
+
+    backend: BackendName = Field(description="Backend that ran.")
+    source: BackendSource = Field(description="param, config or policy default.")
+    consumer: str = Field(description="Consumer id, e.g. backtest.run.")
+    capability: str = Field(description="Capability, e.g. run or validate.")
+    policy_sha256: str = Field(description="sha256 of the cutover policy applied.")
+    rollback: bool = Field(
+        default=False, description="Whether the capability is rolled back to legacy."
+    )
+
+
+class RunProvenance(Data):
+    """How a result was produced: backend, its source and, for nautilus, bindings.
+
+    Legacy results fill the first four fields only. Nautilus results also bind
+    the reviewed strategy (spec, code, params, execution hashes), the dataset and
+    the engine that ran it (#1356).
+    """
+
+    backend: BackendName = Field(description="Backend that produced the result.")
+    backend_source: BackendSource = Field(
+        description="Where the backend choice came from."
+    )
+    engine: str = Field(description="Engine within the backend.")
+    strategy_review: Literal["unreviewed", "reviewed"] = Field(
+        description="Whether the strategy ran from the reviewed allowlist."
+    )
+    runtime: str | None = Field(default=None, description="Worker runtime.")
+    qualified: bool | None = Field(
+        default=None, description="Whether the runtime was qualified for this run."
+    )
+    engine_name: str | None = Field(default=None, description="Engine name.")
+    engine_version: str | None = Field(default=None, description="Engine version.")
+    worker_version: str | None = Field(default=None, description="Worker version.")
+    python_version: str | None = Field(default=None, description="Worker Python.")
+    wheel_tag: str | None = Field(default=None, description="Engine wheel tag.")
+    fixed_precision: int | None = Field(default=None, description="Fixed precision.")
+    dataset_id: str | None = Field(default=None, description="Neutral dataset id.")
+    bars_sha256: str | None = Field(default=None, description="Bars content hash.")
+    strategy_id: str | None = Field(default=None, description="Reviewed id.")
+    strategy_version: str | None = Field(default=None, description="Reviewed version.")
+    spec_sha256: str | None = Field(default=None, description="Spec hash.")
+    code_sha256: str | None = Field(default=None, description="Code hash.")
+    param_schema_sha256: str | None = Field(
+        default=None, description="Parameter schema hash."
+    )
+    params_sha256: str | None = Field(default=None, description="Params hash.")
+    execution_sha256: str | None = Field(default=None, description="Execution hash.")
+    binding_sha256: str | None = Field(default=None, description="Bound tuple hash.")
+    execution: dict[str, Any] | None = Field(
+        default=None, description="Execution assumptions applied."
+    )
+    booking_residual: str | None = Field(
+        default=None, description="Exact minus booked cash, when recorded."
+    )
+    warnings: list[str] = Field(default_factory=list, description="Run warnings.")
+    selection: BackendSelection | None = Field(
+        default=None, description="Consumer/capability backend selection (#1358)."
+    )
+
+
 class BacktestResult(Data):
     """Canonical backtest output produced by every engine."""
 
@@ -190,6 +299,9 @@ class BacktestResult(Data):
     metrics: PerformanceMetrics = Field(description="Performance metrics.")
     engine_used: str = Field(description="Engine that produced this result.")
     config: BacktestConfig = Field(description="Config echoed for reproducibility.")
+    provenance: RunProvenance | None = Field(
+        default=None, description="Backend provenance (#1356); None if not recorded."
+    )
 
 
 class SweepPoint(Data):
@@ -200,8 +312,53 @@ class SweepPoint(Data):
     ``metrics`` its :class:`PerformanceMetrics`.
     """
 
-    params: dict[str, Any] = Field(description="Strategy keyword arguments for the combo.")
+    params: dict[str, Any] = Field(
+        description="Strategy keyword arguments for the combo."
+    )
     metrics: PerformanceMetrics = Field(description="Metrics for this combo.")
+
+
+class ExperimentSummary(Data):
+    """Trial accounting for a Nautilus sweep / validate experiment (#1357).
+
+    ``n_trials_dsr`` counts every distinct configuration planned on any dataset
+    generation (failed and excluded included; retries and re-runs of the same
+    configuration on refreshed data never add) plus ``external_trials``. The
+    cell counts and the matrix cover the current plan only (its dataset
+    generation and its configurations, CODE-2c); configurations of earlier
+    plans count only in ``n_trials_dsr``. ``external_trials`` is the largest
+    value ever declared for the experiment. Any exclusion makes
+    ``matrix_complete`` false, which caps the verdict at ``fragile``.
+    """
+
+    experiment_id: str = Field(description="sha256 of the experiment spec.")
+    status: Literal["ok", "incomplete", "failed_closed", "mixed_dataset"] = Field(
+        description="Assembly status of the trial ledger."
+    )
+    window_policy: Literal["continuous", "per_fold"] = Field(
+        description="How evaluation windows map to worker runs."
+    )
+    n_planned: int = Field(description="Planned (config, window) cells.")
+    n_ok: int = Field(description="Cells with an ok attempt.")
+    n_failed: int = Field(description="Cells that failed terminally.")
+    n_excluded: int = Field(description="Cells excluded (e.g. admission).")
+    n_trials_dsr: int = Field(description="N used for the deflated Sharpe ratio.")
+    external_trials: int = Field(
+        description="Declared trials searched elsewhere (max ever declared)."
+    )
+    n_planned_versions: int = Field(
+        default=0, description="Planned versions (plans that added cells) recorded."
+    )
+    n_datasets: int = Field(
+        default=0, description="Distinct base datasets (generations) planned."
+    )
+    matrix_sha256: str | None = Field(
+        default=None, description="Hash of the canonical long-form return matrix."
+    )
+    matrix_complete: bool = Field(description="Every planned config fully ok.")
+    exclusions: list[dict[str, str]] = Field(
+        default_factory=list, description="Excluded configs with a reason."
+    )
 
 
 class SweepResult(Data):
@@ -216,6 +373,12 @@ class SweepResult(Data):
     best: dict[str, Any] = Field(description="Parameters of the best combo.")
     best_metrics: PerformanceMetrics = Field(description="Metrics of the best combo.")
     rank_by: str = Field(description="PerformanceMetrics field used to rank combos.")
+    experiment: ExperimentSummary | None = Field(
+        default=None, description="Trial accounting (nautilus backend only)."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
 
 class ReconciliationReport(Data):
@@ -231,6 +394,15 @@ class ReconciliationReport(Data):
     tolerance: float = Field(description="Tolerance applied to the comparison.")
     reference_engine: str = Field(description="Source-of-truth engine name.")
     candidate_engine: str = Field(description="Engine under test name.")
+    diagnostic_only: bool = Field(
+        default=False, description="True when agreement is not a gate (nautilus)."
+    )
+    modeled_differences: list[str] = Field(
+        default_factory=list, description="Documented modelling differences."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
 
 class FactorExposure(Data):
@@ -271,7 +443,9 @@ class FactorReport(Data):
     """
 
     factor: str = Field(description="Evaluated factor name.")
-    periods: list[int] = Field(description="Forward return periods analysed (sessions).")
+    periods: list[int] = Field(
+        description="Forward return periods analysed (sessions)."
+    )
     quantiles: int = Field(description="Number of factor quantiles formed.")
     ic_mean: dict[str, float] = Field(description="Mean IC per forward period.")
     ic_std: dict[str, float] = Field(description="IC standard deviation per period.")
@@ -312,8 +486,25 @@ class ValidationReport(Data):
     oos_metrics: PerformanceMetrics = Field(
         description="Aggregated out-of-sample metrics."
     )
-    pbo: float = Field(description="Probability of backtest overfitting [0,1].")
-    deflated_sharpe: float = Field(description="Deflated Sharpe ratio.")
+    pbo: float | None = Field(
+        description=(
+            "Probability of backtest overfitting [0,1]; None when undefined"
+            " (nautilus backend only, never 0.0)."
+        )
+    )
+    deflated_sharpe: float | None = Field(
+        description=(
+            "Deflated Sharpe ratio; None when undefined (nautilus backend only,"
+            " see dsr_undefined_reason; never 0.0)."
+        )
+    )
+    dsr_undefined_reason: Literal["dsr_undefined_insufficient_variance"] | None = Field(
+        default=None,
+        description=(
+            "Why deflated_sharpe is None: N > 1 trials but fewer than two ok"
+            " configurations (or zero cross-config Sharpe variance)."
+        ),
+    )
     min_backtest_length_years: float = Field(
         description="Minimum backtest length (years) to trust the target Sharpe."
     )
@@ -321,11 +512,17 @@ class ValidationReport(Data):
     thresholds: dict[str, float] = Field(
         description="Effective verdict thresholds, recorded for auditability."
     )
+    experiment: ExperimentSummary | None = Field(
+        default=None, description="Trial accounting (nautilus backend only)."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
+    )
 
     @field_validator("pbo")
     @classmethod
-    def _pbo_range(cls, v: float) -> float:
-        if not 0.0 <= v <= 1.0:
+    def _pbo_range(cls, v: float | None) -> float | None:
+        if v is not None and not 0.0 <= v <= 1.0:
             raise ValueError("pbo must be in [0,1]")
         return v
 
@@ -380,14 +577,15 @@ class TearSheet(Data):
     drawdown_periods: list[DrawdownPeriod] = Field(
         description="Ranked drawdown episodes."
     )
-    monthly_returns: list[MonthlyReturn] = Field(
-        description="Per-month total returns."
-    )
+    monthly_returns: list[MonthlyReturn] = Field(description="Per-month total returns.")
     html_path: str | None = Field(
         default=None, description="Path to the saved HTML artifact, if exported."
     )
     benchmark_relative: BenchmarkStats | None = Field(
         default=None, description="Benchmark-relative stats, if a benchmark was given."
+    )
+    backend_selection: BackendSelection | None = Field(
+        default=None, description="Backend chosen for this result (#1358)."
     )
 
 

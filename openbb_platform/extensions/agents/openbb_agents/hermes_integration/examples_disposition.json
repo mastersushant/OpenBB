@@ -1,0 +1,346 @@
+{
+  "schema_version": 1,
+  "issue": 1354,
+  "vocabulary": {
+    "disposition": [
+      "analytics",
+      "explanation",
+      "setup_only",
+      "template",
+      "excluded"
+    ],
+    "outcome": [
+      "mapped",
+      "unsupported"
+    ],
+    "reason_code": [
+      "no_service_capability",
+      "example_not_production",
+      "disallowed_provider",
+      "provider_not_approved"
+    ]
+  },
+  "production_provider_policy": {
+    "approved": [
+      "fmp_cached",
+      "sec"
+    ],
+    "never": [
+      "yfinance"
+    ]
+  },
+  "examples": [
+    {
+      "source": "docs/examples/copperToGoldRatio.ipynb",
+      "capability": "macro commodity ratio (futures + FRED)",
+      "disposition": "excluded",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": "no_service_capability",
+      "provider_variants": []
+    },
+    {
+      "source": "docs/examples/usdLiquidityIndex.ipynb",
+      "capability": "liquidity indicator construction (FRED)",
+      "disposition": "excluded",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": "no_service_capability",
+      "provider_variants": []
+    },
+    {
+      "source": "docs/examples/financialStatements.ipynb",
+      "capability": "fundamentals: statements, ratios, metrics",
+      "disposition": "analytics",
+      "story_tools": [
+        "story_single_name_analysis"
+      ],
+      "workflows": [],
+      "approved_providers": [
+        "fmp_cached",
+        "sec"
+      ],
+      "evidence": [
+        "openbb_platform/extensions/mcp_server/tests/story_adapters/test_single_name.py"
+      ],
+      "reason_code": null,
+      "provider_variants": [
+        {
+          "provider": "fmp",
+          "outcome": "mapped",
+          "production_source": "fmp_cached",
+          "reason_code": null
+        },
+        {
+          "provider": "yfinance",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "disallowed_provider"
+        },
+        {
+          "provider": "polygon",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "provider_not_approved"
+        },
+        {
+          "provider": "intrinio",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "provider_not_approved"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/findSymbols.ipynb",
+      "capability": "instrument search and screening",
+      "disposition": "excluded",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": "no_service_capability",
+      "provider_variants": [
+        {
+          "provider": "cboe",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "finviz",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "fmp",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "nasdaq",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "sec",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "tmx",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "yfinance",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "disallowed_provider"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/loadHistoricalPriceData.ipynb",
+      "capability": "multi-asset price history",
+      "disposition": "excluded",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": "no_service_capability",
+      "provider_variants": [
+        {
+          "provider": "alpha_vantage",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "cboe",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "fmp",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "intrinio",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "polygon",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "yfinance",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "disallowed_provider"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/impliedEarningsMove.ipynb",
+      "capability": "options-implied earnings move",
+      "disposition": "excluded",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": "no_service_capability",
+      "provider_variants": [
+        {
+          "provider": "cboe",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "nasdaq",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/platform_standardization.ipynb",
+      "capability": "news provider standardization",
+      "disposition": "explanation",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": null,
+      "provider_variants": [
+        {
+          "provider": "benzinga",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "intrinio",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/openbb_vs_langchain.ipynb",
+      "capability": "framework comparison, consensus, screening",
+      "disposition": "explanation",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": null,
+      "provider_variants": [
+        {
+          "provider": "finviz",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "yfinance",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "disallowed_provider"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/openbbPlatformAsLLMTools.ipynb",
+      "capability": "LLM tool-use over the platform",
+      "disposition": "explanation",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/mcp_server/tests/story_adapters/test_registry.py"
+      ],
+      "reason_code": null,
+      "provider_variants": [
+        {
+          "provider": "polygon",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/googleColab.ipynb",
+      "capability": "hosted notebook setup",
+      "disposition": "setup_only",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": null,
+      "provider_variants": [
+        {
+          "provider": "cboe",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        },
+        {
+          "provider": "fmp",
+          "outcome": "unsupported",
+          "production_source": null,
+          "reason_code": "example_not_production"
+        }
+      ]
+    },
+    {
+      "source": "docs/examples/COMMUNITY_EXAMPLE_TEMPLATE.ipynb",
+      "capability": "contribution template",
+      "disposition": "template",
+      "story_tools": [],
+      "workflows": [],
+      "approved_providers": [],
+      "evidence": [
+        "openbb_platform/extensions/agents/tests/hermes_integration/test_example_dispositions.py"
+      ],
+      "reason_code": null,
+      "provider_variants": []
+    }
+  ]
+}

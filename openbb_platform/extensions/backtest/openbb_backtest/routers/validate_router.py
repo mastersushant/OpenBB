@@ -29,28 +29,37 @@ See ``docs/designs/backtest-design/09-api-surface.md`` §1–§2 and
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+# Runtime imports (formerly under `if TYPE_CHECKING`). Needed at import
+# time because this file no longer uses `from __future__ import annotations`
+# — see #824 for the root cause.
+import pandas as pd  # noqa: F401, E402
 from openbb_core.app.model.example import PythonEx
 from openbb_core.app.model.obbject import OBBject
 from openbb_core.app.router import Router
 
 from openbb_backtest.errors import OptionalDependencyError
+from openbb_backtest.interfaces import (
+    Broker,
+    DataFeed,
+    Engine,
+    Strategy,
+)  # noqa: F401, E402
 from openbb_backtest.models import (
+    BackendSelection,
     BacktestConfig,
     FoldResult,
     PerformanceMetrics,
     TearSheet,
     ValidationReport,
 )
-from openbb_backtest.router_helpers import build_feed, resolve_engine, resolve_provider
-
-# Runtime imports (formerly under `if TYPE_CHECKING`). Needed at import
-# time because this file no longer uses `from __future__ import annotations`
-# — see #824 for the root cause.
-import pandas as pd  # noqa: F401, E402
-
-from openbb_backtest.interfaces import Broker, DataFeed, Engine, Strategy  # noqa: F401, E402
+from openbb_backtest.router_helpers import (
+    build_feed,
+    resolve_engine,
+    resolve_provider,
+    select_backend,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +144,14 @@ def _build_broker(config: BacktestConfig) -> Broker:
     from openbb_backtest.engine.execution import RealisticBroker
 
     return RealisticBroker(config.commission, config.slippage)
+
+
+def _nautilus_options() -> Any:
+    """Nautilus seams for routed commands (the route always uses the defaults)."""
+    # pylint: disable-next=import-outside-toplevel  # lazy: keeps Nautilus optional
+    from openbb_backtest.adapters.nautilus.backend import NautilusOptions
+
+    return NautilusOptions()
 
 
 @dataclass(frozen=True)
@@ -234,7 +251,10 @@ def _run_folds(
     # de-annualize the annualized OOS Sharpe by sqrt(sessions/yr) before deflating.
     per_obs_sharpe = oos_metrics.sharpe / math.sqrt(spy)
     dsr = deflated_sharpe(
-        per_obs_sharpe, n_trials=n_trials, skew=0.0, kurt=3.0,
+        per_obs_sharpe,
+        n_trials=n_trials,
+        skew=0.0,
+        kurt=3.0,
         n_obs=max(2, int(aggregate.shape[0])),
     )
     # MinBTL = 2*ln(n)/SR^2 is only defined for a positive (annualized) Sharpe;
@@ -275,9 +295,7 @@ def _pbo_from_folds(oos_curves: list[pd.Series]) -> float:
     n_groups = min(_PBO_MAX_GROUPS, min_len - (min_len % 2))
     if n_groups < 2:
         return 0.0
-    matrix = np.column_stack(
-        [c.to_numpy(dtype=float)[:min_len] for c in oos_curves]
-    )
+    matrix = np.column_stack([c.to_numpy(dtype=float)[:min_len] for c in oos_curves])
     return pbo(matrix, n_groups=n_groups)
 
 
@@ -306,6 +324,71 @@ def _sessions_per_year(config: BacktestConfig) -> int:
     return _SESSIONS_PER_YEAR.get(config.frequency, 252)
 
 
+def _validate_nautilus(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    config: BacktestConfig,
+    method: str,
+    thresholds: dict[str, float] | None,
+    strategy_params: dict[str, Any] | None,
+    param_grid: dict[str, list] | None,
+    external_trials: int,
+) -> ValidationReport:
+    """Selection-aware validate on the nautilus backend (#1357 §2.5).
+
+    Every grid combination is a trial; PBO compares configurations, DSR uses
+    ``N`` = attempted configurations + ``external_trials``. Without a grid,
+    ``N = 1 + external_trials`` and PBO is undefined (``None``).
+    """
+    # pylint: disable-next=import-outside-toplevel  # lazy: keeps Nautilus optional
+    from openbb_backtest.adapters.nautilus import experiment
+
+    base = dict(strategy_params or {})
+    combos = experiment.expand_grid(param_grid, base) if param_grid else [base]
+    report, _outcome = experiment.run_validation(
+        config,
+        combos,
+        method=method,
+        options=_nautilus_options(),
+        thresholds=thresholds,
+        external_trials=external_trials,
+    )
+    return report
+
+
+def _tearsheet_nautilus(
+    config: BacktestConfig,
+    engine: str,
+    rolling_window: int,
+    export: bool,
+    strategy_params: dict[str, Any] | None,
+    *,
+    selection: BackendSelection,
+) -> TearSheet:
+    """Tear sheet from one nautilus run via the shared ``execute_run`` path."""
+    # pylint: disable=import-outside-toplevel
+    from openbb_backtest.analytics import build_tearsheet, to_returns
+    from openbb_backtest.routers.run_router import execute_run
+
+    result = execute_run(
+        config,
+        engine=engine,
+        strategy_params=strategy_params,
+        nautilus=_nautilus_options(),
+        selection=selection,
+    )
+    returns = to_returns(result.equity_curve)
+    sheet = build_tearsheet(
+        returns,
+        None,
+        result.trades,
+        _sessions_per_year(config),
+        rolling_window=rolling_window,
+    )
+    if export:
+        html_path = _export_html(returns, title=f"{config.strategy} Tear Sheet")
+        sheet = sheet.model_copy(update={"html_path": html_path})
+    return sheet
+
+
 # --- commands ------------------------------------------------------------
 
 
@@ -330,12 +413,14 @@ def _sessions_per_year(config: BacktestConfig) -> int:
         ),
     ],
 )
-async def validate(
+async def validate(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     config: BacktestConfig,
     method: str = "wfo",
     thresholds: dict[str, float] | None = None,
     strategy_params: dict[str, Any] | None = None,
     provider: str | None = None,
+    param_grid: dict[str, list] | None = None,
+    external_trials: int = 0,
 ) -> OBBject[ValidationReport]:
     """Score a strategy's out-of-sample robustness (anti-overfitting report).
 
@@ -359,15 +444,38 @@ async def validate(
         Keyword arguments forwarded to the strategy constructor.
     provider : str, optional
         Data provider name; defaults to the fork's ``fmp_cached``.
+    param_grid : dict[str, list], optional
+        Nautilus backend only: the searched grid (over ``strategy_params``).
+        PBO compares configurations, and the deflated Sharpe of the selected
+        configuration counts every attempted configuration.
+    external_trials : int, optional
+        Nautilus backend only: trials searched elsewhere (e.g. a tuner), added
+        to ``N`` for the deflated Sharpe (default 0).
 
     Returns
     -------
     OBBject[ValidationReport]
         Per-fold OOS metrics, PBO / deflated Sharpe / MinBTL, and the verdict.
+        On the nautilus backend ``pbo`` is ``None`` when undefined (the verdict
+        is then capped at ``fragile``) and ``experiment`` holds the trial
+        accounting.
     """
     from openbb_backtest.validation import build_validation_report
 
     _check_method(method)
+    selection = select_backend(None, config, "validate")
+    if selection.backend == "nautilus":
+        nautilus_report = _validate_nautilus(
+            config, method, thresholds, strategy_params, param_grid, external_trials
+        )
+        return OBBject(
+            results=nautilus_report.model_copy(update={"backend_selection": selection})
+        )
+    if param_grid is not None or external_trials:
+        raise ValueError(
+            "param_grid and external_trials need backend 'nautilus'; the legacy"
+            " validate statistics are unchanged (#1357 D6)."
+        )
     provider_name = resolve_provider(provider)
     base_factory = _strategy_factory(config.strategy)
 
@@ -378,7 +486,9 @@ async def validate(
     broker = _build_broker(config)
     logger.debug(
         "validate: strategy=%s method=%s provider=%s",
-        config.strategy, method, provider_name,
+        config.strategy,
+        method,
+        provider_name,
     )
 
     outcome = _run_folds(factory, config, feed, broker, method=method)
@@ -391,7 +501,7 @@ async def validate(
         min_backtest_length_years=outcome.min_backtest_length_years,
         thresholds=thresholds,
     )
-    return OBBject(results=report)
+    return OBBject(results=report.model_copy(update={"backend_selection": selection}))
 
 
 @router.command(
@@ -433,6 +543,9 @@ async def tearsheet(
     model); when quantstats is absent this raises
     :class:`~openbb_backtest.errors.OptionalDependencyError`.
 
+    With ``config.backend="nautilus"`` the run goes through the shared
+    ``execute_run`` path (reviewed strategies only, no fallback).
+
     Parameters
     ----------
     config : BacktestConfig
@@ -455,6 +568,19 @@ async def tearsheet(
     """
     from openbb_backtest.analytics import build_tearsheet, to_returns
 
+    selection = select_backend(None, config, "tearsheet")
+    if selection.backend == "nautilus":
+        nautilus_sheet = _tearsheet_nautilus(
+            config,
+            engine,
+            rolling_window,
+            export,
+            strategy_params,
+            selection=selection,
+        )
+        return OBBject(
+            results=nautilus_sheet.model_copy(update={"backend_selection": selection})
+        )
     provider_name = resolve_provider(provider)
     strategy: Strategy = _strategy_factory(config.strategy)(**(strategy_params or {}))
     engine_name = resolve_engine(
@@ -464,16 +590,21 @@ async def tearsheet(
     broker = _build_broker(config)
     logger.debug(
         "tearsheet: strategy=%s engine=%s export=%s",
-        config.strategy, engine_name, export,
+        config.strategy,
+        engine_name,
+        export,
     )
 
     result = _engine_for(engine_name).run(strategy, config, feed, broker)
     returns = to_returns(result.equity_curve)
     sheet = build_tearsheet(
-        returns, None, result.trades, _sessions_per_year(config),
+        returns,
+        None,
+        result.trades,
+        _sessions_per_year(config),
         rolling_window=rolling_window,
     )
     if export:
         html_path = _export_html(returns, title=f"{config.strategy} Tear Sheet")
         sheet = sheet.model_copy(update={"html_path": html_path})
-    return OBBject(results=sheet)
+    return OBBject(results=sheet.model_copy(update={"backend_selection": selection}))
