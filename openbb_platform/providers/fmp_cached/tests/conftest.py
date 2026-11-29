@@ -192,7 +192,14 @@ def pytest_addoption(parser):
 
 @pytest.fixture(scope="session")
 def setup_test_database():
-    """Set up test database once for the entire test session."""
+    """Create the scratch database once per session when opted in.
+
+    Never forces FMP_CACHE_TEST_MODE (it hard-codes the LIVE
+    ``openbb_fmp_cache_test`` database, #1405). Only this call may open a
+    database-less connection (CREATE DATABASE IF NOT EXISTS ...scratch). The
+    scratch override itself is per test (``setup_test_tables``), so later tests
+    never see a scratch pool.
+    """
     from openbb_fmp_cached.testing import (
         SCRATCH_DATABASE,
         allow_scratch_database_creation,
@@ -200,13 +207,7 @@ def setup_test_database():
     )
     from openbb_fmp_cached.utils.database import database_override, init_database
 
-    # Never force FMP_CACHE_TEST_MODE: it hard-codes the LIVE openbb_fmp_cache_test
-    # database (#1405). Scope the throwaway scratch database to this session with
-    # the context-local override (it beats user_settings.json); the guard refuses
-    # the live names even when opted in.
     with database_override(SCRATCH_DATABASE):
-        # Create the scratch database and tables. Only this call may open a
-        # database-less connection (CREATE DATABASE IF NOT EXISTS ...scratch).
         if real_db_allowed():
             with allow_scratch_database_creation():
                 init_database(auto_create=True)
@@ -215,7 +216,7 @@ def setup_test_database():
             # make every fixture-dependent unit test fail on the guard.
             init_database(auto_create=False)
 
-        yield
+    yield
 
     # Cleanup after all tests (optional - comment out if you want to inspect data)
     # try:

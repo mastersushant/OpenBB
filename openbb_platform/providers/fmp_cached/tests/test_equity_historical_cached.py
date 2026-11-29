@@ -81,20 +81,22 @@ def sample_query():
 @pytest.fixture
 def setup_test_tables(setup_test_database):
     """Set up test database tables before each test."""
-    from openbb_fmp_cached.utils.database import execute_query
+    from openbb_fmp_cached.testing import SCRATCH_DATABASE
+    from openbb_fmp_cached.utils.database import database_override, execute_query
 
     # No FMP_CACHE_TEST_MODE: it hard-codes the live openbb_fmp_cache_test DB
-    # (#1405); setup_test_database scopes the scratch database instead.
-    # Clean up test data before each test
-    try:
-        execute_query(
-            "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
-            ("AAPL", "TEST%"),
-        )
-    except Exception:
-        pass  # Ignore cleanup errors
+    # (#1405). Scope the scratch database to this test only.
+    with database_override(SCRATCH_DATABASE):
+        # Clean up test data before each test
+        try:
+            execute_query(
+                "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
+                ("AAPL", "TEST%"),
+            )
+        except Exception:
+            pass  # Ignore cleanup errors
 
-    yield
+        yield
 
     # Clean up test data after each test
     try:

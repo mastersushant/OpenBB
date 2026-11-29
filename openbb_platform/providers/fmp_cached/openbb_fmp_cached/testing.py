@@ -71,19 +71,6 @@ def real_db_allowed() -> bool:
     return os.environ.get(ALLOW_REAL_DB_ENV) == "1"
 
 
-def _configured_database() -> str | None:
-    """Return the database the provider would use by default, if resolvable."""
-    try:
-        from openbb_fmp_cached.utils.database import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-            DatabaseConfig,
-        )
-
-        database = DatabaseConfig().config.get("database")
-    except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-        return None
-    return database if isinstance(database, str) else None
-
-
 _scratch_creation_depth = 0  # pylint: disable=invalid-name
 
 
@@ -102,29 +89,19 @@ def allow_scratch_database_creation() -> Iterator[None]:
         _scratch_creation_depth -= 1
 
 
-def _refusal_for_opted_in(  # pylint: disable=too-many-return-statements
-    kwargs: dict[str, Any],
-) -> str | None:
+def _refusal_for_opted_in(kwargs: dict[str, Any]) -> str | None:
     """Return why an opted-in connection must still be refused, else None."""
     if kwargs.get("read_default_file") or kwargs.get("read_default_group"):
         return "connections configured from an option file are refused"
-    database = kwargs.get("database", kwargs.get("db"))
+    database = kwargs.get("database") or kwargs.get("db")
     if not isinstance(database, str) or not database:
         if _scratch_creation_depth > 0:
             return None  # a fixture is creating SCRATCH_DATABASE
         return "a connection without an explicit database name is refused"
-    name = database.lower()
-    if name == SCRATCH_DATABASE:
+    if database.lower() == SCRATCH_DATABASE:
         return None
-    configured = _configured_database()
-    if configured is None:
-        return (
-            f"cannot tell whether {database!r} is live; "
-            "only the scratch DB is allowed"
-        )
-    if name in LIVE_DATABASES or name == configured.lower():
-        return f"refusing to connect to live database {database!r}"
-    return None
+    # Allowlist: the scratch database is the only permitted target.
+    return f"refusing to connect to database {database!r}"
 
 
 def _guarded_init(self: Any, *args: Any, **kwargs: Any) -> None:

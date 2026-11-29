@@ -150,11 +150,12 @@ redirects anyone looking at the historical path.
 
 Use mocks or the SQLite seam. A test that genuinely needs MySQL must be marked
 `@pytest.mark.integration` and run only with `FMP_CACHED_TESTS_ALLOW_REAL_DB=1`.
-Opted-in runs may use **only** the scratch database `openbb_fmp_cache_scratch`;
-the guard refuses every other target: the live `openbb_fmp_cache` and
-`openbb_fmp_cache_test`, whatever `DatabaseConfig` resolves, connections with no
-`database=`/`db=`, and `read_default_file` connections. Test fixtures no longer
-force `FMP_CACHE_TEST_MODE` (it hard-codes `openbb_fmp_cache_test`).
+Opted-in runs may use **only** the scratch database `openbb_fmp_cache_scratch`
+(an allowlist: every other named database is refused, not just the live ones),
+plus a database-less connection inside `allow_scratch_database_creation()`.
+`read_default_file` connections are refused. Test fixtures no longer force
+`FMP_CACHE_TEST_MODE` (it hard-codes `openbb_fmp_cache_test`); the scratch
+override is scoped per test (`setup_test_tables`), never for the whole session.
 `setup_test_database` creates the scratch database and its tables when opted in;
 it is the only place a database-less connection is allowed
 (`allow_scratch_database_creation()`). techtrade's `requires_mysql` smoke tests
