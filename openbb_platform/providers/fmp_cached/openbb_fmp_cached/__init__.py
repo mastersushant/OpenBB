@@ -137,7 +137,9 @@ from openbb_fmp_cached.models.economic_indicators import (
     FMPCachedEconomicIndicatorsFetcher,
 )
 from openbb_fmp_cached.models.crypto_historical import FMPCachedCryptoHistoricalFetcher
-from openbb_fmp_cached.models.currency_historical import FMPCachedCurrencyHistoricalFetcher
+from openbb_fmp_cached.models.currency_historical import (
+    FMPCachedCurrencyHistoricalFetcher,
+)
 from openbb_fmp_cached.models.equity_historical import FMPCachedEquityHistoricalFetcher
 from openbb_fmp_cached.models.index_historical import FMPCachedIndexHistoricalFetcher
 from openbb_fmp_cached.models.equity_intraday_historical import (
