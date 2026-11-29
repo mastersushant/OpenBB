@@ -193,10 +193,20 @@ class MySqlishSeam:
     """SQLite stand-in for ``execute_query`` / ``execute_many``."""
 
     def __init__(self) -> None:
-        self.conn = sqlite3.connect(":memory:")
+        # check_same_thread=False: some tests drive the seam from threads.
+        self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.create_function("DATABASE", 0, lambda: "main")
         self.conn.create_function("JSON_UNQUOTE", 1, lambda v: v)
+        # The database clock. None = SQLite's own UTC clock; a test may
+        # set it to prove a reader uses the DB clock, not Python's.
+        self.clock: str | None = None
+        self.conn.create_function(
+            "DB_NOW",
+            0,
+            lambda: self.clock
+            or self.conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0],
+        )
         self.statements: list[str] = []
 
     @staticmethod
@@ -213,6 +223,11 @@ class MySqlishSeam:
             head, tail = q.split("ON DUPLICATE KEY UPDATE", 1)
             tail = re.sub(r"VALUES\((\w+)\)", r"excluded.\1", tail)
             q = f"{head} ON CONFLICT DO UPDATE SET {tail}"
+        # MySQL interval arithmetic on the database clock (#1406).
+        q = q.replace(
+            "CURRENT_TIMESTAMP - INTERVAL %s SECOND",
+            "datetime(DB_NOW(), '-' || %s || ' seconds')",
+        )
         return q.replace("%s", "?")
 
     def _index_rows(self, table: str) -> list[dict[str, Any]]:

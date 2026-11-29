@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from openbb_fmp.models.equity_peers import (
@@ -18,6 +18,7 @@ from openbb_fmp_cached.utils.database import (
     run_in_transaction,
 )
 from openbb_fmp_cached.utils.durable_cache import (
+    STALE_OK_SECONDS,
     serve_stored_or_raise,
     serve_stored_rows,
 )
@@ -127,21 +128,22 @@ def _get_cached_peers(
     parent_symbol: str, *, allow_stale: bool = False
 ) -> list[dict[str, Any]]:
     """Read stored peers; past the refresh interval only with ``allow_stale``."""
-    freshness_cutoff = (
-        datetime(1970, 1, 1)
+    # Measured on the database clock, the clock that stamps cached_at.
+    max_age_seconds = (
+        STALE_OK_SECONDS
         if allow_stale
-        else datetime.now() - timedelta(days=PEERS_TTL_DAYS)
+        else int(timedelta(days=PEERS_TTL_DAYS).total_seconds())
     )
     query = """
     SELECT data_json
     FROM equity_peers
     WHERE is_valid = TRUE
-      AND cached_at >= %s
+      AND cached_at >= CURRENT_TIMESTAMP - INTERVAL %s SECOND
       AND JSON_UNQUOTE(JSON_EXTRACT(additional_fields, '$.parent_symbol')) = %s
     ORDER BY market_cap DESC, cached_at DESC
     """
 
-    rows = execute_query(query, (freshness_cutoff, parent_symbol))
+    rows = execute_query(query, (max_age_seconds, parent_symbol))
     if not rows:
         return []
 

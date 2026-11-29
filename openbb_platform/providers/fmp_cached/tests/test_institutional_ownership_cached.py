@@ -11,7 +11,7 @@ Tests are organised into:
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -186,8 +186,10 @@ class TestCacheRead:
         _get_cached_institutional("NVDA", year=2024, quarter=4)
         args, kwargs = mock_query.call_args
         assert "NVDA" in args[1]  # symbol in params tuple
-        # Second param should be a datetime (freshness cutoff)
-        assert isinstance(args[1][1], datetime)
+        # #1406: the refresh interval is applied on the database clock, as
+        # a number of seconds (7 days), not as a Python datetime cutoff.
+        assert args[1][1] == 7 * 86400
+        assert "CURRENT_TIMESTAMP - INTERVAL %s SECOND" in args[0]
 
     @patch("openbb_fmp_cached.models.institutional_ownership.execute_query")
     def test_cache_json_string_parsed(self, mock_query):

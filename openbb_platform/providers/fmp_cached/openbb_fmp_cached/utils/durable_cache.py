@@ -28,7 +28,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from openbb_core.provider.utils.errors import UnauthorizedError
@@ -67,6 +67,8 @@ ROLLING_TTM_TABLES: frozenset[str] = frozenset({"key_metrics", "financial_ratios
 # only has to be non-NULL.
 _REQUIRED_KEY_COLUMNS: tuple[str, ...] = ("symbol", "period", "date")
 MIGRATION_RETRY_SECONDS = 600
+# Age bound for reading stored rows of any age (the stale fallback).
+STALE_OK_SECONDS = 100 * 366 * 86400
 _QUARTERS: tuple[str, ...] = ("Q1", "Q2", "Q3", "Q4")
 _DEDUPE_DELETE_BATCH = 500
 # FMP raises UnauthorizedError for every non-200 status; only these codes
@@ -80,7 +82,8 @@ _MYSQL_DUPLICATE_KEY_NAME = 1061
 # database's result.
 _KEY_READY: set[tuple[str, str]] = set()
 _KEY_FAILED_AT: dict[tuple[str, str], float] = {}
-_KEY_LOCK = threading.Lock()
+_KEY_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_KEY_LOCKS_GUARD = threading.Lock()
 
 # A segment is (stored period values, number of rows the caller needs).
 Segment = tuple[tuple[str, ...], int]
@@ -295,7 +298,7 @@ def ensure_statement_history_key(table: str) -> bool:
     safe_identifier(table)
     version = statement_migration_version(table)
     scope = (_current_database(), table)
-    with _KEY_LOCK:
+    with _key_lock(scope):
         if scope in _KEY_READY:
             return True
         failed_at = _KEY_FAILED_AT.get(scope)
@@ -328,9 +331,15 @@ def ensure_statement_history_key(table: str) -> bool:
         return True
 
 
+def _key_lock(scope: tuple[str, str]) -> threading.Lock:
+    """One lock per (database, table): migrations of other tables never wait."""
+    with _KEY_LOCKS_GUARD:
+        return _KEY_LOCKS.setdefault(scope, threading.Lock())
+
+
 def _reset_statement_key_flags_for_tests() -> None:
     """Test-only: forget which tables this process has migrated or failed."""
-    with _KEY_LOCK:
+    with _KEY_LOCKS_GUARD:
         _KEY_READY.clear()
         _KEY_FAILED_AT.clear()
 
@@ -421,30 +430,55 @@ def _stored_key(table: str, row: dict[str, Any]) -> tuple:
     return tuple(values[c] for c in columns)
 
 
+def _fiscal_year(payload: Any) -> str | None:
+    """FMP's fiscal year of a record (``fiscalYear``, else ``calendarYear``)."""
+    if not isinstance(payload, dict):
+        payload = _decode(payload)
+    if not payload:
+        return None
+    value = payload.get("fiscalYear") or payload.get("calendarYear")
+    return str(value).strip() or None if value is not None else None
+
+
 def _drop_superseded(
     table: str,
     periods: tuple[str, ...],
     fresh: list[dict[str, Any]],
     period: str | None,
 ) -> int:
-    """Delete stored rows FMP no longer returns inside the window it returned.
+    """Delete stored rows that a fresh record replaces (#1406).
 
-    Only rows whose date lies between the oldest and newest date of the fresh
-    response are candidates, so history older than that window is kept.
+    A stored row is replaced only when the fresh response holds a record for
+    the same fiscal period (symbol, period and fiscal year) under a different
+    key, i.e. a corrected date or currency. Rows the response does not
+    mention are kept: durable history is never deleted for a gap. TTM rows
+    are keyed by date alone and never replaced here.
     """
-    if not fresh:
+    if not fresh or TTM_PERIOD in periods:
         return 0
     _, columns = _key(table)
-    keep = {_record_key(table, r, period) for r in fresh}
-    dates = sorted(str(r.get("date") or "")[:10] for r in fresh)
+    replacements: dict[tuple[str, str], set[tuple]] = {}
+    for record in fresh:
+        year = _fiscal_year(record)
+        if year:
+            slot = (str(stored_period(record, period)), year)
+            replacements.setdefault(slot, set()).add(_record_key(table, record, period))
+    if not replacements:
+        return 0
     symbol = str(fresh[0].get("symbol") or "").strip()
     marks = ", ".join(["%s"] * len(periods))
     rows = execute_query(
-        f"SELECT id, {', '.join(columns)} FROM {table} "  # noqa: S608
-        f"WHERE symbol = %s AND period IN ({marks}) AND date >= %s AND date <= %s",
-        (symbol, *periods, dates[0], dates[-1]),
+        f"SELECT id, {', '.join(columns)}, data_json FROM {table} "  # noqa: S608
+        f"WHERE symbol = %s AND period IN ({marks})",
+        (symbol, *periods),
     )
-    doomed = [int(r["id"]) for r in rows or [] if _stored_key(table, r) not in keep]
+    doomed = []
+    for row in rows or []:
+        keys = replacements.get(
+            (str(row.get("period")), _fiscal_year(row.get("data_json")) or "")
+        )
+        if keys and _stored_key(table, row) not in keys:
+            doomed.append(int(row["id"]))
     if not doomed:
         return 0
     marks = ", ".join(["%s"] * len(doomed))
@@ -453,7 +487,7 @@ def _drop_superseded(
         tuple(doomed),
     )
     logger.info(
-        "%s: removed %d superseded rows for %s (#1406)", table, len(doomed), symbol
+        "%s: replaced %d corrected rows for %s (#1406)", table, len(doomed), symbol
     )
     return len(doomed)
 
@@ -529,15 +563,6 @@ def expire_fetch_state(table: str, symbols: Iterable[str]) -> None:
         logger.warning("%s: fetch-state expiry failed: %s", table, _db_error(exc))
 
 
-def _as_datetime(value: Any) -> datetime | None:
-    if value is None or isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-
-
 def _decode(payload: Any) -> dict[str, Any] | None:
     if not payload:
         return None
@@ -549,51 +574,57 @@ def _decode(payload: Any) -> dict[str, Any] | None:
     return payload
 
 
-def _fetch_state(table: str, symbol: str, periods: tuple[str, ...]) -> dict | None:
+def _fetch_state(
+    table: str, symbol: str, periods: tuple[str, ...], max_age_seconds: int
+) -> dict | None:
+    """Last fetch of a segment; ``fresh`` is computed on the database clock."""
     try:
         rows = execute_query(
-            f"SELECT requested, returned, fetched_at FROM {FETCH_STATE_TABLE} "  # noqa: S608
+            "SELECT requested, returned, "  # noqa: S608
+            "(fetched_at >= CURRENT_TIMESTAMP - INTERVAL %s SECOND) AS fresh "
+            f"FROM {FETCH_STATE_TABLE} "
             "WHERE table_name = %s AND symbol = %s AND segment = %s",
-            (table, symbol, _segment_label(periods)),
+            (int(max_age_seconds), table, symbol, _segment_label(periods)),
         )
     except Exception:  # noqa: BLE001 - no state yet means "not known"
         return None
     return rows[0] if rows else None
 
 
-def _segment_complete(
+_MISS, _EMPTY, _HIT = "miss", "empty", "hit"
+
+
+def _segment_status(
     table: str,
     symbol: str,
     periods: tuple[str, ...],
     *,
     limit: int,
     stored: int,
-    cutoff: datetime,
-) -> bool:
-    """Return True when the last fetch of this segment answers ``limit``.
+    max_age_seconds: int,
+) -> str:
+    """Classify a segment against its last fetch: miss, empty or hit.
 
-    The last successful fetch must be within the refresh interval and must
-    have covered the request: either it asked for at least ``limit`` rows, or
-    it got fewer rows than it asked for (that is all FMP has). The cache must
-    hold the rows that fetch returned, up to ``limit``.
+    The last successful fetch must be within the refresh interval (database
+    clock) and must have covered the request: either it asked for at least
+    ``limit`` rows, or it got fewer rows than it asked for (that is all FMP
+    has). A fetch that returned no rows makes the segment EMPTY: it is
+    answered with no rows, never with older stored ones.
     """
-    state = _fetch_state(table, symbol, periods)
-    if not state:
-        return False
-    fetched_at = _as_datetime(state.get("fetched_at"))
-    if fetched_at is None or fetched_at < cutoff:
-        return False
+    state = _fetch_state(table, symbol, periods, max_age_seconds)
+    if not state or not int(state.get("fresh") or 0):
+        return _MISS
     requested, returned = int(state["requested"]), int(state["returned"])
     if returned == 0:
         # FMP has nothing for this segment (e.g. no TTM row for an ETF).
-        return True
+        return _EMPTY
     if requested >= limit:
         need = min(limit, returned)
     elif returned < requested:
         need = returned
     else:
-        return False
-    return 0 < need <= stored
+        return _MISS
+    return _HIT if need <= stored else _MISS
 
 
 def read_statement_cache(
@@ -615,7 +646,7 @@ def read_statement_cache(
     when FMP fails).
     """
     safe_identifier(table)
-    cutoff = datetime.now() - refresh_after
+    max_age = int(refresh_after.total_seconds())
     out: list[dict[str, Any]] = []
     for periods, limit in segments:
         marks = ", ".join(["%s"] * len(periods))
@@ -626,10 +657,19 @@ def read_statement_cache(
             (symbol, *periods, int(limit)),
         )
         payloads = [p for p in (_decode(r.get("data_json")) for r in rows or []) if p]
-        if not allow_stale and not _segment_complete(
-            table, symbol, periods, limit=limit, stored=len(payloads), cutoff=cutoff
-        ):
-            return []
+        if not allow_stale:
+            status = _segment_status(
+                table,
+                symbol,
+                periods,
+                limit=limit,
+                stored=len(payloads),
+                max_age_seconds=max_age,
+            )
+            if status == _MISS:
+                return []
+            if status == _EMPTY:
+                continue
         out.extend(payloads)
     return out
 
@@ -644,6 +684,8 @@ def serve_stored_rows(
     symbols: Iterable[str],
     read_stored: Callable[[str], list[dict[str, Any]]],
     reason: str,
+    *,
+    warn_uncovered: bool = True,
 ) -> list[dict[str, Any]]:
     """Return the stored rows for ``symbols`` after FMP failed to refresh them.
 
@@ -678,7 +720,7 @@ def serve_stored_rows(
             reason,
             ", ".join(names),
         )
-    if uncovered:
+    if uncovered and warn_uncovered:
         logger.warning(
             "%s: FMP refresh failed (%s); no fresh or stored rows for %s",
             label,

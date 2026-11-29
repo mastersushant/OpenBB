@@ -17,7 +17,7 @@ import asyncio
 import gzip
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +59,9 @@ def seam(monkeypatch, mysqlish_seam):
 
 
 def _ago(**kw) -> str:
-    return (datetime.now() - timedelta(**kw)).isoformat(sep=" ", timespec="seconds")
+    """A timestamp on the database clock (the SQLite seam runs in UTC)."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return (now - timedelta(**kw)).isoformat(sep=" ", timespec="seconds")
 
 
 @pytest.fixture(scope="module")
@@ -81,7 +83,8 @@ def recorded_fy() -> dict[str, Any]:
 
 def _variant(base: dict, period: str, date: str, assets: float) -> dict:
     rec = dict(base)
-    rec.update(period=period, date=date, totalAssets=assets)
+    # FMP's fiscalYear identifies the fiscal period across date corrections.
+    rec.update(period=period, date=date, totalAssets=assets, fiscalYear=date[:4])
     return rec
 
 
@@ -900,7 +903,7 @@ def _ratios(module, refresh=False):
 
 def test_refresh_drops_a_superseded_currency_row(seam, monkeypatch):
     """Round 2 item 2 under refresh=True: currency USD -> EUR replaces the row."""
-    row = {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"}
+    row = {"symbol": "AAPL", "date": "2025-09-27", "period": "FY", "fiscalYear": "2025"}
     rows = [dict(row, reportedCurrency="USD")]
     module, _ = _ratios_env(seam, monkeypatch, rows)
     _ratios(module)
@@ -1113,3 +1116,209 @@ def test_auth_and_plan_errors_are_not_masked(
     else:
         with pytest.raises(UnauthorizedError):
             _bs("annual", 3)
+
+
+# ---------------------------------------------------------------------------
+# Review round 4 (#1406)
+# ---------------------------------------------------------------------------
+
+
+def test_row_missing_from_a_response_is_kept(seam, fetcher):
+    """Item 1: a transient gap inside FMP's window never deletes history."""
+    _bs("annual", 3)
+    seam.age_fetches(_ago(days=2))
+    fetcher.annual = [fetcher.annual[0], fetcher.annual[2]]  # 2024 missing
+
+    _bs("annual", 3)
+
+    stored = seam.rows("SELECT date FROM balance_sheet ORDER BY date DESC")
+    assert [r["date"] for r in stored] == ["2025-09-27", "2024-09-27", "2023-09-27"]
+
+
+def test_quarter_missing_from_a_response_is_kept(seam, fetcher):
+    _bs("quarter", 3)
+    seam.age_fetches(_ago(days=2))
+    fetcher.quarter = [fetcher.quarter[0], fetcher.quarter[2]]  # Q3 missing
+
+    _bs("quarter", 3)
+
+    periods = seam.rows("SELECT period FROM balance_sheet ORDER BY date DESC")
+    assert [r["period"] for r in periods] == ["Q4", "Q3", "Q2"]
+
+
+def test_quarter_with_a_corrected_date_replaces_the_old_row(seam, fetcher):
+    _bs("quarter", 3)
+    seam.age_fetches(_ago(days=2))
+    fetcher.quarter[2] = dict(fetcher.quarter[2], date="2025-03-30")
+
+    _bs("quarter", 3)
+
+    q2 = seam.rows("SELECT date FROM balance_sheet WHERE period = 'Q2'")
+    assert q2 == [{"date": "2025-03-30"}]
+
+
+def test_empty_fy_segment_does_not_serve_year_old_rows(seam, monkeypatch):
+    """Item 2: FMP returned no FY rows; year-old FY rows are not a fresh hit."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="key_metrics"))
+    seam.conn.execute(
+        "INSERT INTO key_metrics (symbol, date, period, data_json, cached_at) "
+        "VALUES ('SPY', '2024-12-31', 'FY', '{\"old\": true}', '2024-12-31')"
+    )
+    seam.conn.commit()
+    calls = []
+
+    async def upstream(query, credentials, **kwargs):
+        calls.append(query.ttm)
+        today = datetime.now().date().isoformat()
+        return [{"symbol": "SPY", "date": today, "fiscal_period": "TTM"}]
+
+    monkeypatch.setattr(key_metrics, "init_database", lambda: None)
+    monkeypatch.setattr(key_metrics, "create_key_metrics_table", lambda: None)
+    monkeypatch.setattr(
+        key_metrics.FMPKeyMetricsFetcher, "aextract_data", staticmethod(upstream)
+    )
+    query = FMPKeyMetricsQueryParams(symbol="SPY", ttm="include", limit=2)
+
+    def run():
+        return asyncio.run(
+            key_metrics.FMPCachedKeyMetricsFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+
+    run()
+    second = run()
+    assert calls == ["include"], "still a cache hit"
+    assert [r.get("fiscal_period") for r in second] == ["TTM"]
+    assert not any(r.get("old") for r in second)
+
+
+def test_empty_ttm_segment_returns_only_the_other_segments(seam, monkeypatch):
+    """Item 2: an old stored TTM row is not served beside an empty TTM fetch."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="key_metrics"))
+    seam.conn.execute(
+        "INSERT INTO key_metrics (symbol, date, period, data_json, cached_at) "
+        "VALUES ('SPY', '2024-01-01', 'TTM', '{\"old\": true}', '2024-01-01')"
+    )
+    seam.conn.commit()
+    calls = []
+
+    async def upstream(query, credentials, **kwargs):
+        calls.append(query.ttm)
+        return [{"symbol": "SPY", "date": "2025-12-31", "period": "FY"}]
+
+    monkeypatch.setattr(key_metrics, "init_database", lambda: None)
+    monkeypatch.setattr(key_metrics, "create_key_metrics_table", lambda: None)
+    monkeypatch.setattr(
+        key_metrics.FMPKeyMetricsFetcher, "aextract_data", staticmethod(upstream)
+    )
+    query = FMPKeyMetricsQueryParams(symbol="SPY", ttm="include", limit=1)
+
+    def run():
+        return asyncio.run(
+            key_metrics.FMPCachedKeyMetricsFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+
+    run()
+    second = run()
+    assert calls == ["include"], "still a cache hit"
+    assert [r.get("old") for r in second] == [None]
+    assert [r["date"] for r in second] == ["2025-12-31"]
+
+
+def test_history_key_check_runs_off_the_event_loop(seam, fetcher, monkeypatch):
+    """Item 5: the migration (DDL, self-join) must not block the event loop."""
+    import threading
+
+    threads = []
+
+    def record(table):
+        threads.append(threading.current_thread() is threading.main_thread())
+        return True
+
+    monkeypatch.setattr(balance_sheet, "ensure_statement_history_key", record)
+    _bs("annual", 1)
+    assert threads == [False]
+
+
+def test_migrations_of_different_tables_do_not_wait_for_each_other(seam, monkeypatch):
+    """Item 5: one lock per (database, table)."""
+    import threading
+
+    seam.conn.executescript(STATEMENT_DDL.format(name="cash_flow"))
+    release = threading.Event()
+    entered = threading.Event()
+    real = durable_cache._migrate_history_key
+
+    def slow(table):
+        if table == "balance_sheet":
+            entered.set()
+            release.wait(5)
+            raise RuntimeError("never mind")
+        return real(table)
+
+    monkeypatch.setattr(durable_cache, "_migrate_history_key", slow)
+    monkeypatch.setattr(durable_cache, "migration_ran", lambda version: False)
+    worker = threading.Thread(
+        target=durable_cache.ensure_statement_history_key, args=("balance_sheet",)
+    )
+    worker.start()
+    assert entered.wait(5)
+    done = []
+    other = threading.Thread(
+        target=lambda: done.append(
+            durable_cache.ensure_statement_history_key("cash_flow")
+        )
+    )
+    other.start()
+    other.join(2)
+    finished = not other.is_alive()
+    release.set()
+    worker.join(5)
+    other.join(5)
+    assert finished, "cash_flow waited for balance_sheet's migration"
+
+
+def test_freshness_uses_the_database_clock(seam, fetcher):
+    """Item 6: fresh on the DB clock is fresh, whatever Python's clock says."""
+    _bs("annual", 3)
+    seam.clock = "2000-01-01 00:00:00"
+    seam.age_fetches("1999-12-31 23:00:00")  # one hour old on the DB clock
+
+    _bs("annual", 3)
+
+    assert fetcher.calls == ["annual"], "an hour-old fetch is fresh"
+
+
+def test_statement_ttm_history_survives_a_moving_window(seam, monkeypatch, recorded_fy):
+    """Round 4 item 1: TTM rows are keyed by date; a new window deletes none."""
+    fake = TtmFMP(recorded_fy)
+    monkeypatch.setattr(balance_sheet, "init_database", lambda: None)
+    monkeypatch.setattr(
+        balance_sheet,
+        "create_balance_sheet_table",
+        lambda: seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet")),
+    )
+    monkeypatch.setattr(
+        balance_sheet.FMPBalanceSheetFetcher, "aextract_data", staticmethod(fake)
+    )
+    _bs("ttm", 5)
+    seam.age_fetches(_ago(days=2))
+
+    async def next_quarter(query, credentials, **kwargs):
+        ends = ("2025-12-27", "2025-09-27", "2025-06-28", "2025-03-29", "2024-12-28")
+        return [
+            _variant(fake.annual[0], "Q1", day, float(i)) for i, day in enumerate(ends)
+        ]
+
+    monkeypatch.setattr(
+        balance_sheet.FMPBalanceSheetFetcher,
+        "aextract_data",
+        staticmethod(next_quarter),
+    )
+    _bs("ttm", 5)
+
+    dates = seam.rows("SELECT date FROM balance_sheet WHERE period = 'TTM'")
+    assert len(dates) == 6, "the 2024-09-28 TTM row is history, not superseded"

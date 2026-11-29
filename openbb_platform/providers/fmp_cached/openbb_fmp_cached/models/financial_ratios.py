@@ -23,6 +23,7 @@ refactor with its own schema migration — tracked separately. Until
 then, ``refresh=True`` is the tactical escape hatch.
 """
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
@@ -135,7 +136,8 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
                 resolved_credentials,
                 **kwargs,
             )
-        history_ready = ensure_statement_history_key(_TABLE)
+        # DDL and a self-join may run here: keep them off the event loop.
+        history_ready = await asyncio.to_thread(ensure_statement_history_key, _TABLE)
 
         symbols = [
             symbol.strip() for symbol in query.symbol.split(",") if symbol.strip()

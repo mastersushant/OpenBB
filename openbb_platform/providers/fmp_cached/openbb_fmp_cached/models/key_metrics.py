@@ -5,6 +5,7 @@ The TTM row is stored under period ``TTM``; ``KEY_METRICS_TTL_DAYS`` is a
 refresh-after interval, not an expiry.
 """
 
+import asyncio
 import json
 import logging
 from datetime import timedelta
@@ -65,7 +66,8 @@ class FMPCachedKeyMetricsFetcher(FMPKeyMetricsFetcher):
             return await FMPKeyMetricsFetcher.aextract_data(
                 query, resolved_credentials, **kwargs
             )
-        history_ready = ensure_statement_history_key(_TABLE)
+        # DDL and a self-join may run here: keep them off the event loop.
+        history_ready = await asyncio.to_thread(ensure_statement_history_key, _TABLE)
 
         symbols = [
             symbol.strip() for symbol in query.symbol.split(",") if symbol.strip()

@@ -17,7 +17,7 @@ import asyncio
 import gzip
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +42,14 @@ PROFILE_CASSETTE = (
     / "test_fmp_cached_equity_profile_fetcher_urllib3_v2.yaml"
 )
 STALE_MSG = "serving the last stored rows for"
+_REAL_ETF_TRY_FMP = etf_holdings._try_fmp
+_REAL_INST_TRY_FMP = institutional_ownership._try_fmp
 
 
 def _ago(**kw) -> str:
-    return (datetime.now() - timedelta(**kw)).isoformat(sep=" ", timespec="seconds")
+    """A timestamp on the database clock (the SQLite seam runs in UTC)."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return (now - timedelta(**kw)).isoformat(sep=" ", timespec="seconds")
 
 
 def _run(coro):
@@ -436,3 +440,83 @@ def test_institutional_uncovered_symbol_is_named(inst_env, caplog):
         )
     assert [r["investors"] for r in rows] == [9]
     assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
+
+
+# ---------------------------------------------------------------------------
+# Review round 4 (#1406)
+# ---------------------------------------------------------------------------
+
+
+def test_etf_holdings_plan_error_is_raised_not_masked(etf_env, monkeypatch):
+    """Item 3: a 402 from FMP surfaces even though stored holdings exist."""
+    from openbb_core.provider.utils.errors import UnauthorizedError
+
+    async def rejected(query, credentials, **kwargs):
+        raise UnauthorizedError("Unauthorized FMP request -> 402 -> Payment Required")
+
+    monkeypatch.setattr(etf_holdings, "_try_fmp", _REAL_ETF_TRY_FMP)
+    monkeypatch.setattr(
+        etf_holdings.FMPEtfHoldingsFetcher, "aextract_data", staticmethod(rejected)
+    )
+    query = FMPEtfHoldingsQueryParams(symbol="SPY")
+    with pytest.raises(UnauthorizedError):
+        _run(etf_holdings.FMPCachedEtfHoldingsFetcher.aextract_data(query, None))
+
+
+def test_etf_holdings_outage_still_serves_stored_copy(etf_env, monkeypatch):
+    from openbb_core.provider.utils.errors import UnauthorizedError
+
+    async def outage(query, credentials, **kwargs):
+        raise UnauthorizedError("Unauthorized FMP request -> 503 -> Unavailable")
+
+    monkeypatch.setattr(etf_holdings, "_try_fmp", _REAL_ETF_TRY_FMP)
+    monkeypatch.setattr(
+        etf_holdings.FMPEtfHoldingsFetcher, "aextract_data", staticmethod(outage)
+    )
+    query = FMPEtfHoldingsQueryParams(symbol="SPY")
+    rows = _run(etf_holdings.FMPCachedEtfHoldingsFetcher.aextract_data(query, None))
+    assert sorted(r["symbol"] for r in rows) == ["AAPL", "MSFT"]
+
+
+def test_institutional_plan_error_is_raised_not_masked(inst_env, monkeypatch):
+    from openbb_core.provider.utils.errors import UnauthorizedError
+
+    async def rejected(query, credentials, **kwargs):
+        raise UnauthorizedError("Unauthorized FMP request -> 403 -> Forbidden")
+
+    monkeypatch.setattr(institutional_ownership, "_try_fmp", _REAL_INST_TRY_FMP)
+    monkeypatch.setattr(
+        institutional_ownership.FMPInstitutionalOwnershipFetcher,
+        "aextract_data",
+        staticmethod(rejected),
+    )
+    query = FMPInstitutionalOwnershipQueryParams(symbol="AAPL", year=2025, quarter=2)
+    with pytest.raises(UnauthorizedError):
+        _run(
+            institutional_ownership.FMPCachedInstitutionalOwnershipFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+
+
+def test_etf_all_tiers_failed_with_nothing_stored_warns_once(etf_env, caplog):
+    """Item 4: only the aggregate 'all tiers exhausted' WARNING."""
+    etf_env.conn.execute("DELETE FROM etf_holdings")
+    etf_env.conn.commit()
+    query = FMPEtfHoldingsQueryParams(symbol="SPY")
+    with caplog.at_level(logging.WARNING):
+        rows = _run(etf_holdings.FMPCachedEtfHoldingsFetcher.aextract_data(query, None))
+    assert rows == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "all tiers exhausted" in warnings[0]
+
+
+def test_profile_freshness_uses_the_database_clock(profile_env):
+    """Item 6: fresh on the DB clock is fresh, whatever Python's clock says."""
+    db, up, rec = profile_env
+    _seed_profile(db, rec, age_days=1)
+    db.conn.execute("UPDATE equity_profile SET cached_at = '1999-12-31 00:00:00'")
+    db.conn.commit()
+    db.clock = "2000-01-01 00:00:00"  # one day old on the DB clock
+    assert _profile()[0]["companyName"] == "Stored Inc"
+    assert up.calls == 0

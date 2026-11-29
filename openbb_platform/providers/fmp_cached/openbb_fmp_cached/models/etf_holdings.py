@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from openbb_fmp.models.etf_holdings import (
@@ -33,7 +33,11 @@ from openbb_fmp_cached.utils.database import (
     init_database,
     replace_rows,
 )
-from openbb_fmp_cached.utils.durable_cache import serve_stored_rows
+from openbb_fmp_cached.utils.durable_cache import (
+    STALE_OK_SECONDS,
+    is_auth_error,
+    serve_stored_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,20 +64,21 @@ def _get_cached_etf_holdings(
     """
     if not etf_symbol:
         return []
-    freshness_cutoff = (
-        datetime(1970, 1, 1)
+    # Measured on the database clock, the clock that stamps cached_at.
+    max_age_seconds = (
+        STALE_OK_SECONDS
         if allow_stale
-        else datetime.now() - timedelta(days=ETF_HOLDINGS_TTL_DAYS)
+        else int(timedelta(days=ETF_HOLDINGS_TTL_DAYS).total_seconds())
     )
     query = """
     SELECT data_json
     FROM etf_holdings
     WHERE symbol = %s
       AND is_valid = TRUE
-      AND cached_at >= %s
+      AND cached_at >= CURRENT_TIMESTAMP - INTERVAL %s SECOND
     """
     try:
-        rows = execute_query(query, (etf_symbol.upper(), freshness_cutoff))
+        rows = execute_query(query, (etf_symbol.upper(), max_age_seconds))
     except Exception as exc:  # noqa: BLE001
         logger.warning("etf_holdings cache read for %s failed: %s", etf_symbol, exc)
         return []
@@ -169,9 +174,14 @@ async def _try_fmp(
     query: FMPEtfHoldingsQueryParams,
     symbol: str,
     credentials: dict[str, str] | None,
+    *,
+    auth_errors: list[BaseException] | None = None,
     **kwargs: Any,
 ) -> list[dict]:
     """FMP API tier. Returns [] on 402 / any error (never raises).
+
+    A key or plan rejection is appended to ``auth_errors`` (#1406) so the
+    caller can raise it instead of serving stored rows.
 
     bd-3ka: per-tier failures are logged at DEBUG here (never WARNING).
     The aggregate ALL-tiers-failed WARNING lives in aextract_data so
@@ -190,6 +200,8 @@ async def _try_fmp(
         # The aggregate WARNING at aextract_data fires only when EVERY
         # tier fails, so ops still sees real breakage.
         logger.debug("FMP etf_holdings %s failed: %s", symbol, exc)
+        if auth_errors is not None and is_auth_error(exc):
+            auth_errors.append(exc)
         return []
 
 
@@ -334,7 +346,10 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             return cached
 
         # Tier 1: FMP
-        fmp_rows = await _try_fmp(query, symbol, credentials, **kwargs)
+        auth_errors: list[BaseException] = []
+        fmp_rows = await _try_fmp(
+            query, symbol, credentials, auth_errors=auth_errors, **kwargs
+        )
         if fmp_rows:
             for r in fmp_rows:
                 r.setdefault("data_source", "fmp")
@@ -354,12 +369,17 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")
             return nport_rows
 
+        if auth_errors:
+            # #1406: a broken key or plan must surface, not hide behind
+            # stored rows.
+            raise auth_errors[0]
         # #1302: every tier failed; the last good copy wins.
         stored = serve_stored_rows(
             "etf_holdings",
             [symbol],
             lambda s: _get_cached_etf_holdings(s, allow_stale=True),
             "all tiers returned nothing",
+            warn_uncovered=False,
         )
         if stored:
             return stored

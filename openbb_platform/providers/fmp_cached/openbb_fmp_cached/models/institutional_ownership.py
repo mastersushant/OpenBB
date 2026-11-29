@@ -28,7 +28,7 @@ Database Schema:
 
 import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from openbb_fmp.models.institutional_ownership import (
@@ -44,6 +44,8 @@ from openbb_fmp_cached.utils.database import (
     replace_rows,
 )
 from openbb_fmp_cached.utils.durable_cache import (
+    STALE_OK_SECONDS,
+    is_auth_error,
     serve_stored_rows,
     symbols_missing_from,
 )
@@ -152,8 +154,13 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             return results
 
         # --- Step 2: Try FMP API ---
+        auth_errors: list[BaseException] = []
         fmp_results = await _try_fmp(
-            query, symbols_to_fetch, resolved_credentials, **kwargs
+            query,
+            symbols_to_fetch,
+            resolved_credentials,
+            auth_errors=auth_errors,
+            **kwargs,
         )
         if fmp_results:
             _store_institutional(
@@ -191,6 +198,9 @@ class FMPCachedInstitutionalOwnershipFetcher(FMPInstitutionalOwnershipFetcher):
             )
             results.extend(sec_results)
 
+        # --- #1406: a broken key or plan surfaces instead of stored rows ---
+        if auth_errors and symbols_missing_from(symbols_to_fetch, sec_results or []):
+            raise auth_errors[0]
         # --- #1302: every source failed; the last good copy wins ---
         results.extend(
             serve_stored_rows(
@@ -397,21 +407,22 @@ def _get_cached_institutional(
 
     # ``allow_stale`` (#1302): rows past the refresh interval, served when
     # every source failed.
-    freshness_cutoff = (
-        datetime(1970, 1, 1)
+    # Measured on the database clock, the clock that stamps cached_at.
+    max_age_seconds = (
+        STALE_OK_SECONDS
         if allow_stale
-        else datetime.now() - timedelta(days=INSTITUTIONAL_OWNERSHIP_TTL_DAYS)
+        else int(timedelta(days=INSTITUTIONAL_OWNERSHIP_TTL_DAYS).total_seconds())
     )
     query = """
     SELECT data_json
     FROM institutional_ownership
     WHERE symbol = %s
       AND is_valid = TRUE
-      AND cached_at >= %s
+      AND cached_at >= CURRENT_TIMESTAMP - INTERVAL %s SECOND
     ORDER BY date DESC
     """
     try:
-        rows = execute_query(query, (symbol.upper(), freshness_cutoff))
+        rows = execute_query(query, (symbol.upper(), max_age_seconds))
     except Exception as exc:
         logger.warning("Cache read failed for %s: %s", symbol, exc)
         return []
@@ -557,9 +568,15 @@ async def _try_fmp(
     query: FMPInstitutionalOwnershipQueryParams,
     symbols: list[str],
     credentials: dict[str, str] | None,
+    *,
+    auth_errors: list[BaseException] | None = None,
     **kwargs: Any,
 ) -> list[dict]:
-    """Try fetching from the FMP institutional ownership endpoint."""
+    """Try fetching from the FMP institutional ownership endpoint.
+
+    A key or plan rejection is appended to ``auth_errors`` (#1406) so the
+    caller can raise it instead of serving stored rows.
+    """
     try:
         fetch_query = query.model_copy(update={"symbol": ",".join(symbols)})
         raw = await FMPInstitutionalOwnershipFetcher.aextract_data(
@@ -570,6 +587,8 @@ async def _try_fmp(
             return raw
     except Exception as exc:
         logger.warning("FMP institutional ownership failed: %s", exc)
+        if auth_errors is not None and is_auth_error(exc):
+            auth_errors.append(exc)
     return []
 
 
