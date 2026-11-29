@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "4a996c1d7ff222cfc1c120df6faa00d47307a9581800f7f3bc1f580e35870668"
+    "sha256": "c1ccac5b95fba4e68ba32506bde1fec1f6541aa9896cd20561a91a47efd0df23"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -98,6 +98,16 @@
         "portfolio-ops"
       ],
       "reason": "Caller-supplied document URLs pass url_safety SSRF checks (#2242) and are admitted as provider reads (#2290). The rule id is kept for drift-guard evidence continuity."
+    },
+    {
+      "id": "operator-journal-replay",
+      "priority": 96,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "paths": ["/api/v1/techtrade/replay"],
+      "disposition": "direct",
+      "access_class": "filesystem_write",
+      "admitted_profiles": ["portfolio-ops"],
+      "reason": "Reads a caller-chosen journal file under the local journal directory. The profile has no filesystem-read class, so local file access is gated with the filesystem capability and admitted to portfolio-ops only; it is not a provider read."
     },
     {
       "id": "operator-filesystem-writes",
@@ -545,6 +555,17 @@
         "review_triggers": ["techtrade story route added", "story analytics math changed", "replay or 13F source changed"],
         "implementation_state": "implemented_product"
       },
+      "techtrade-journal-replay": {
+        "owner_issues": ["#157 TechTrade journal replay (read a recorded scan journal back into plans)"],
+        "rationale": "techtrade replay reads a caller-chosen journal file under the local journal directory, so it is classified as local filesystem access and admitted to portfolio-ops only; errors are generic and never echo paths or journal content.",
+        "source_evidence": [
+          "openbb_platform/extensions/techtrade/openbb_techtrade/engine/replay.py",
+          "openbb_platform/extensions/techtrade/tests/golden/test_replay_scan_determinism.py",
+          "openbb_platform/extensions/mcp_server/tests/service/test_exposure_policy.py"
+        ],
+        "review_triggers": ["replay path policy changed", "replay error messages changed", "journal directory changed"],
+        "implementation_state": "implemented_product"
+      },
       "notebook-story-attribution": {
         "owner_issues": ["#2315 Event timeline, Brinson attribution and recommendation-basket analytics over MCP"],
         "rationale": "Portfolio profiles compute the portfolio/05 chapter server-side: Brinson-Fachler attribution through the trusted oracle, weight-space what-if diffs and the conviction-to-trade rule; pure computation over bounded, finite inputs that never guesses a missing price or renormalizes weights.",
@@ -717,6 +738,7 @@
       "deny-execution-actions": "execution-controls",
       "deny-success-shaped-intelligence-stubs": "intelligence-widgets",
       "deny-unhardened-congress-url-fetches": "url-fetch-hardening",
+      "operator-journal-replay": "techtrade-journal-replay",
       "operator-filesystem-writes": "jobs-and-cache-operations",
       "operator-job-control": "jobs-and-cache-operations",
       "operator-cache-jobs": "jobs-and-cache-operations",

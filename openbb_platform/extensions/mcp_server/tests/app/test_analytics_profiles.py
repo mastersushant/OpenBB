@@ -1,4 +1,4 @@
-"""Profile contracts for the 32 baseline analytical operations."""
+"""Profile contracts for the 33 baseline analytical operations."""
 
 import csv
 import hashlib
@@ -29,7 +29,7 @@ _FAMILIES = {
     "regime": "/api/v1/regime",
 }
 _SOURCE_IDENTITY_HASH = (
-    "fe03bd4271e9b1a35fb2e5712d96006492c20e606e793ea37a0373b2c93a8afa"
+    "df989ee42b02ea532d330739bd7e616613c69aef2ef841b44d96ca2c116f71d6"
 )
 
 
@@ -45,19 +45,19 @@ def _rows() -> dict[str, list[dict[str, str]]]:
     }
 
 
-def test_exact_32_route_denominator_is_locked():
+def test_exact_33_route_denominator_is_locked():
     """Baseline extension counts cannot shrink or silently absorb aliases."""
     rows = _rows()
     assert {family: len(items) for family, items in rows.items()} == {
         "backtest": 10,
-        "techtrade": 11,
+        "techtrade": 12,
         "portfolio_intel": 10,
         "regime": 1,
     }
     identities = {
         (row["method"], row["path"]) for items in rows.values() for row in items
     }
-    assert len(identities) == 32
+    assert len(identities) == 33
 
 
 def test_analytical_effects_are_profile_classified():
@@ -73,12 +73,13 @@ def test_analytical_effects_are_profile_classified():
         for row in rows
     }
     assert Counter(item.disposition for item in decisions.values()) == {
-        "direct": 29,
+        "direct": 30,
         "metadata_only": 3,
     }
     operator_writes = {
         "/api/v1/backtest/bundle/ingest",
         "/api/v1/techtrade/export",
+        "/api/v1/techtrade/replay",
         "/api/v1/techtrade/tune",
     }
     for path in operator_writes:
@@ -143,7 +144,7 @@ def test_analytical_catalog_tools_have_unique_source_identities():
     """Approved tools retain original operation IDs without adapter aliases."""
     rows = [row for items in _rows().values() for row in items]
     tools = [row["mcp_tool"] for row in rows if row["mcp_tool"]]
-    assert len(tools) == len(set(tools)) == 32
+    assert len(tools) == len(set(tools)) == 33
 
 
 def test_source_router_surfaces_match_reviewed_denominators():

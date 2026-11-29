@@ -37,7 +37,7 @@ from datetime import date
 from decimal import Decimal
 
 from openbb_techtrade.engine.execution import build_recommendation
-from openbb_techtrade.engine.journaling import emit
+from openbb_techtrade.engine.journaling import emit, plan_id_for, plan_scope
 from openbb_techtrade.engine.movers import list_movers, resolve_session
 from openbb_techtrade.engine.plan import build_plans
 from openbb_techtrade.execution.broker import (
@@ -206,7 +206,13 @@ def scan_segments(
         actionable = [_with_fills(plan, bars, broker) for plan in actionable]
 
     ranked = sorted(actionable, key=_rank_key)
-    return ranked[:limit] if limit is not None else ranked
+    selected = ranked[:limit] if limit is not None else ranked
+    # Journal the final selection so a replay returns exactly what this scan returned (#157).
+    emit(
+        "scan_completed",
+        plan_ids=[plan_id_for(plan.segment, plan.symbol) for plan in selected],
+    )
+    return selected
 
 
 def _with_fills(
@@ -237,6 +243,14 @@ def _with_fills(
     window = bars.get(plan.symbol)
     if not window or not plan.orders:
         return plan
+    with plan_scope(plan_id_for(plan.segment, plan.symbol)):
+        return _fill_plan(plan, window, broker)
+
+
+def _fill_plan(
+    plan: TradePlan, window: list, broker: BrokerInterface | None
+) -> TradePlan:
+    """Simulate and attach fills for ``plan`` (journal events inherit the active plan scope)."""
     try:
         fills = simulate_orders(plan.orders, window, broker=broker)
     except Exception as exc:  # noqa: BLE001 - per-symbol fill isolation (design Q-E)

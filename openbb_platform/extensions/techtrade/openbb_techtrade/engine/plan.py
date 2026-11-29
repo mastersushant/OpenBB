@@ -38,7 +38,7 @@ from decimal import Decimal
 from typing import Literal
 
 from openbb_techtrade.engine.execution import build_recommendation
-from openbb_techtrade.engine.journaling import emit
+from openbb_techtrade.engine.journaling import emit, plan_id_for, plan_scope
 from openbb_techtrade.engine.orders import build_trade_plan
 from openbb_techtrade.engine.rules import position_size
 from openbb_techtrade.models import MoverSignal, Order, Recommendation, TradePlan
@@ -235,7 +235,8 @@ def build_plans(
             build_recommendation(plan), ema_fast, risk=risk, preset=preset
         )
         plans.append(plan.model_copy(update={"recommendation": recommendation}))
-        _journal_plan(signal, plan, recommendation, entry, atr, risk, preset)
+        with plan_scope(plan_id_for(plan.segment, plan.symbol)):
+            _journal_plan(signal, plan, recommendation, entry, atr, risk, preset)
     return plans
 
 

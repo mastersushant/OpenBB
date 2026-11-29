@@ -139,6 +139,14 @@ def test_bundle_ingest_requires_ops_filesystem_access(policy):
     assert policy.evaluate_exposure(record, "portfolio-ops")
 
 
+def test_techtrade_replay_reads_local_file_and_is_ops_only(policy):
+    """Replay opens a caller-chosen local journal: never a standard provider read."""
+    replay = capability("/api/v1/techtrade/replay", "GET")
+    assert not policy.evaluate_exposure(replay, "platform-standard")
+    assert not policy.evaluate_exposure(replay, "portfolio-read")
+    assert policy.evaluate_exposure(replay, "portfolio-ops")
+
+
 def test_operator_only_entries_cannot_leak_into_portfolio_read(policy):
     """Filesystem and job-control access is admitted only to ops."""
     export = capability("/api/v1/techtrade/export", "POST")

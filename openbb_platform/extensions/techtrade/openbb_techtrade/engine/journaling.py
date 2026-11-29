@@ -37,6 +37,35 @@ _ACTIVE: ContextVar[tuple[JournalWriter, str] | None] = ContextVar(
 )
 
 
+_PLAN: ContextVar[str | None] = ContextVar("techtrade_journal_plan", default=None)
+
+#: Event types that belong to one plan; they are stamped with the active ``plan_id`` (#157 replay).
+_PLAN_EVENTS = frozenset(
+    {
+        "signal_ranked",
+        "plan_sized",
+        "order_generated",
+        "fill_simulated",
+        "recommendation_built",
+    }
+)
+
+
+def plan_id_for(segment: str, symbol: str) -> str:
+    """Return the journal id of the plan for ``symbol`` in ``segment`` (unique within one scan)."""
+    return f"{segment}:{symbol}"
+
+
+@contextmanager
+def plan_scope(plan_id: str) -> Iterator[None]:
+    """Stamp every plan-level event emitted inside the block with ``plan_id``."""
+    token = _PLAN.set(plan_id)
+    try:
+        yield
+    finally:
+        _PLAN.reset(token)
+
+
 def default_journal_dir() -> Path:
     """Return the default allowed journal directory under the user's OpenBB data dir."""
     return Path.home() / ".openbb_platform" / "journals"
@@ -97,6 +126,9 @@ def emit(event_type: str, **payload: Any) -> None:
         return
     writer, session_id = active
     event_cls: Any = EVENT_TYPES[event_type]
+    plan_id = _PLAN.get()
+    if plan_id is not None and event_type in _PLAN_EVENTS:
+        payload = {**payload, "plan_id": plan_id}
     event = event_cls(
         ts=datetime.now(timezone.utc), session_id=session_id, payload=payload
     )

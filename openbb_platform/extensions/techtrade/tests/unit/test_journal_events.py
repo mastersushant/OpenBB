@@ -31,6 +31,7 @@ _NINE = {
     "order_generated",
     "fill_simulated",
     "recommendation_built",
+    "scan_completed",
     "tune_applied",
 }
 

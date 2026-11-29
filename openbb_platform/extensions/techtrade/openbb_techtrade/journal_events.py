@@ -1,6 +1,6 @@
 """Typed journal events for techtrade scan / plan / simulate (#157 part A, PRD J5).
 
-Nine closed event subclasses of the shared :class:`openbb_core_journal.JournalEvent`. Each fixes its
+Ten closed event subclasses of the shared :class:`openbb_core_journal.JournalEvent`. Each fixes its
 ``event_type`` and validates ``payload`` against a typed pydantic payload model (closed base, typed
 payload -- PRD section 3 D2), so a malformed payload fails at construction and on read.
 Payloads carry the full domain objects (``MoverSignal``, ``Order``, ``Fill``, ``Recommendation``)
@@ -63,11 +63,15 @@ class VoteCastPayload(_Payload):
 class SignalRankedPayload(_Payload):
     """The composite signal for a symbol (replay input)."""
 
+    plan_id: str | None = None
+
     signal: MoverSignal
 
 
 class PlanSizedPayload(_Payload):
     """Sizing inputs and result for a plan (replay input)."""
+
+    plan_id: str | None = None
 
     symbol: str
     as_of: date
@@ -82,12 +86,16 @@ class PlanSizedPayload(_Payload):
 class OrderGeneratedPayload(_Payload):
     """One order leg generated for a plan."""
 
+    plan_id: str | None = None
+
     symbol: str
     order: Order
 
 
 class FillSimulatedPayload(_Payload):
     """One paper fill produced by the simulator."""
+
+    plan_id: str | None = None
 
     symbol: str
     fill: Fill
@@ -96,9 +104,17 @@ class FillSimulatedPayload(_Payload):
 class RecommendationBuiltPayload(_Payload):
     """The recommendation attached to a plan; ``filled`` marks a post-fill rebuild."""
 
+    plan_id: str | None = None
+
     symbol: str
     filled: bool
     recommendation: Recommendation
+
+
+class ScanCompletedPayload(_Payload):
+    """The final ranked selection a scan returned: its plan ids, in returned order."""
+
+    plan_ids: list[str]
 
 
 class TuneAppliedPayload(_Payload):
@@ -178,6 +194,13 @@ class RecommendationBuilt(TechtradeEvent):
     event_type: Literal["recommendation_built"] = "recommendation_built"
 
 
+class ScanCompleted(TechtradeEvent):
+    """``scan_completed`` event."""
+
+    payload_model = ScanCompletedPayload
+    event_type: Literal["scan_completed"] = "scan_completed"
+
+
 class TuneApplied(TechtradeEvent):
     """``tune_applied`` event."""
 
@@ -194,5 +217,6 @@ EVENT_TYPES: dict[str, type[TechtradeEvent]] = {
     "order_generated": OrderGenerated,
     "fill_simulated": FillSimulated,
     "recommendation_built": RecommendationBuilt,
+    "scan_completed": ScanCompleted,
     "tune_applied": TuneApplied,
 }

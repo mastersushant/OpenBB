@@ -4,12 +4,17 @@ Rebuilds the ``list[TradePlan]`` a scan / plan run produced from its journal eve
 re-running the signal chain. The journal is treated purely as data: it is parsed through the typed
 payload models and nothing in it is ever executed, imported, or used to open further files.
 
-Reconstruction: events are grouped per symbol and plans ordered by the file position of their
-``signal_ranked`` event. ``signal_ranked`` gives the ``MoverSignal``; ``plan_sized`` the position size
-and ``EntryExitRule``; ``order_generated`` the ``Order`` list; ``fill_simulated`` the ``Fill`` list
-(matched to a symbol's plans in order); ``recommendation_built`` the final ``Recommendation`` (the
-last one wins -- the post-fill rebuild follows the pre-fill one). Each ``signal_ranked`` starts a
-new plan.
+Reconstruction: every plan-level event carries a ``plan_id`` (``segment:symbol``), so events are
+correlated by id, never by symbol position. ``signal_ranked`` starts a plan and gives the
+``MoverSignal``; ``plan_sized`` the position size and ``EntryExitRule``; ``order_generated`` the
+``Order`` list; ``fill_simulated`` the ``Fill`` list; ``recommendation_built`` the final
+``Recommendation`` (the last one wins -- the post-fill rebuild follows the pre-fill one). A scan
+journals a final ``scan_completed`` event listing the plan ids it returned, in order; replay returns
+exactly those plans (flat plans and plans cut by ``limit`` are therefore not returned). Without that
+event (a plain ``plan`` run) all complete plans are returned in journal order.
+
+Errors raised here carry fixed, generic messages: no absolute path and no journal content ever
+reaches a caller; details are logged at debug level only (and never include content).
 
 Path policy (:func:`resolve_replay_path`): the public command takes a path, so unlike the
 in-process ``journal_context`` an *absolute* path is rejected. A relative path resolves under
@@ -19,10 +24,12 @@ end in ``.ndjson`` / ``.jsonl`` and must already exist.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
-from openbb_core_journal import JournalReader
+from openbb_core_journal import JournalReader, SchemaVersionError
+from pydantic import ValidationError
 
 from openbb_techtrade.engine.journaling import default_journal_dir, resolve_journal_path
 from openbb_techtrade.journal_events import (
@@ -30,9 +37,22 @@ from openbb_techtrade.journal_events import (
     OrderGeneratedPayload,
     PlanSizedPayload,
     RecommendationBuiltPayload,
+    ScanCompletedPayload,
     SignalRankedPayload,
 )
 from openbb_techtrade.models import MoverSignal, TradePlan
+
+_log = logging.getLogger(__name__)
+
+_PLAN_EVENT_TYPES = frozenset(
+    {
+        "signal_ranked",
+        "plan_sized",
+        "order_generated",
+        "fill_simulated",
+        "recommendation_built",
+    }
+)
 
 
 def resolve_replay_path(journal_path: str | Path, base_dir: Path | None = None) -> Path:
@@ -41,94 +61,100 @@ def resolve_replay_path(journal_path: str | Path, base_dir: Path | None = None) 
     Raises
     ------
     ValueError
-        For an absolute path, a bad suffix, or a path escaping the journal directory.
+        For an absolute path, a bad suffix, or a path escaping the journal directory (generic
+        message, no path echoed).
     FileNotFoundError
-        When the resolved journal file does not exist.
+        When the resolved journal file does not exist (generic message).
     """
     if Path(journal_path).is_absolute():
-        raise ValueError(
-            "replay journal_path must be relative to the journal directory"
-        )
-    resolved = resolve_journal_path(journal_path, base_dir or default_journal_dir())
+        _log.debug("replay: absolute journal path rejected")
+        raise ValueError("invalid journal path")
+    try:
+        resolved = resolve_journal_path(journal_path, base_dir or default_journal_dir())
+    except (ValueError, OSError) as exc:
+        _log.debug("replay: journal path rejected (%s)", type(exc).__name__)
+        raise ValueError("invalid journal path") from None
     if not resolved.is_file():
-        raise FileNotFoundError(f"journal not found: {journal_path!s}")
+        _log.debug("replay: journal file not found")
+        raise FileNotFoundError("journal not found")
     return resolved
 
 
 def _new_state(signal: MoverSignal) -> dict[str, Any]:
-    return {
-        "signal": signal,
-        "orders": [],
-        "fills": [],
-        "sized": None,
-        "recommendation": None,
-        "closed": False,
-    }
+    return {"signal": signal, "orders": [], "fills": [], "sized": None, "rec": None}
 
 
-def _fill_target(states: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Return the earliest plan of a symbol still awaiting its post-fill rebuild.
+def _apply(
+    kind: str,
+    payload: dict[str, Any],
+    plans: dict[str, dict[str, Any]],
+) -> None:
+    """Fold one plan-level event into ``plans`` (keyed by ``plan_id``)."""
+    plan_id = payload.get("plan_id")
+    if not isinstance(plan_id, str):
+        return
+    if kind == "signal_ranked":
+        plans[plan_id] = _new_state(SignalRankedPayload.model_validate(payload).signal)
+        return
+    state = plans.get(plan_id)
+    if state is None:
+        return
+    if kind == "plan_sized":
+        state["sized"] = PlanSizedPayload.model_validate(payload)
+    elif kind == "order_generated":
+        state["orders"].append(OrderGeneratedPayload.model_validate(payload).order)
+    elif kind == "fill_simulated":
+        state["fills"].append(FillSimulatedPayload.model_validate(payload).fill)
+    elif kind == "recommendation_built":
+        state["rec"] = RecommendationBuiltPayload.model_validate(payload).recommendation
 
-    ``scan`` simulates plans in order, emitting each plan's fills then its ``filled=True``
-    recommendation; the same symbol can appear in several segments, so fills are matched to plans
-    in that order (only plans that carry orders are ever simulated).
-    """
-    for state in states:
-        if state["orders"] and not state["closed"]:
-            return state
-    return None
+
+def _build(state: dict[str, Any]) -> TradePlan | None:
+    if state["sized"] is None or state["rec"] is None:
+        return None
+    return TradePlan(
+        symbol=state["signal"].symbol,
+        segment=state["signal"].segment,
+        as_of=state["sized"].as_of,
+        signal=state["signal"],
+        rule=state["sized"].rule,
+        position_size=state["sized"].position_size,
+        orders=state["orders"],
+        simulated_fills=state["fills"],
+        recommendation=state["rec"],
+    )
 
 
 def replay_events(path: Path) -> list[TradePlan]:
-    """Rebuild the ``TradePlan`` list from the journal file at an already-validated ``path``."""
-    by_symbol: dict[str, list[dict[str, Any]]] = {}
-    ordered: list[dict[str, Any]] = []
-    for event in JournalReader(path).stream():
-        kind = event.event_type
-        payload = event.payload
-        if kind == "signal_ranked":
-            signal = SignalRankedPayload.model_validate(payload).signal
-            state = _new_state(signal)
-            by_symbol.setdefault(signal.symbol, []).append(state)
-            ordered.append(state)
-            continue
-        symbol = payload.get("symbol")
-        states = by_symbol.get(symbol) if isinstance(symbol, str) else None
-        if not states:
-            continue
-        if kind == "plan_sized":
-            states[-1]["sized"] = PlanSizedPayload.model_validate(payload)
-        elif kind == "order_generated":
-            states[-1]["orders"].append(
-                OrderGeneratedPayload.model_validate(payload).order
-            )
-        elif kind == "fill_simulated":
-            target = _fill_target(states)
-            if target is not None:
-                target["fills"].append(
-                    FillSimulatedPayload.model_validate(payload).fill
-                )
-        elif kind == "recommendation_built":
-            rec = RecommendationBuiltPayload.model_validate(payload)
-            target = _fill_target(states) if rec.filled else states[-1]
-            if target is not None:
-                target["recommendation"] = rec.recommendation
-                target["closed"] = target["closed"] or rec.filled
-    return [
-        TradePlan(
-            symbol=s["signal"].symbol,
-            segment=s["signal"].segment,
-            as_of=s["sized"].as_of,
-            signal=s["signal"],
-            rule=s["sized"].rule,
-            position_size=s["sized"].position_size,
-            orders=s["orders"],
-            simulated_fills=s["fills"],
-            recommendation=s["recommendation"],
-        )
-        for s in ordered
-        if s["sized"] is not None and s["recommendation"] is not None
-    ]
+    """Rebuild the ``TradePlan`` list from the journal file at an already-validated ``path``.
+
+    Raises
+    ------
+    ValueError
+        For an unsupported schema version, an unreadable journal, or a malformed event; the
+        message is generic and never contains a path or journal content.
+    """
+    plans: dict[str, dict[str, Any]] = {}
+    selection: list[str] | None = None
+    position = 0
+    try:
+        for position, event in enumerate(JournalReader(path).stream(), start=1):
+            if event.event_type == "scan_completed":
+                selection = ScanCompletedPayload.model_validate(event.payload).plan_ids
+            elif event.event_type in _PLAN_EVENT_TYPES:
+                _apply(event.event_type, event.payload, plans)
+    except SchemaVersionError:
+        _log.debug("replay: unsupported journal schema version")
+        raise ValueError("unsupported journal schema version") from None
+    except ValidationError as exc:
+        _log.debug("replay: malformed event %d (%s)", position, type(exc).__name__)
+        raise ValueError(f"malformed journal event at position {position}") from None
+    except OSError as exc:
+        _log.debug("replay: journal unreadable (%s)", type(exc).__name__)
+        raise ValueError("journal could not be read") from None
+    ids = list(plans) if selection is None else selection
+    built = (_build(plans[i]) for i in ids if i in plans)
+    return [plan for plan in built if plan is not None]
 
 
 def replay_plans(
