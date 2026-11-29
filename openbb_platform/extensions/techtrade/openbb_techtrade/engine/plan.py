@@ -72,7 +72,9 @@ def _default_signal_fetcher(
     list[MoverSignal]
         The ranked signals (best first).
     """
-    from openbb_techtrade.engine.signals import build_signals
+    from openbb_techtrade.engine.signals import (  # pylint: disable=import-outside-toplevel
+        build_signals,
+    )
 
     return build_signals(symbols=symbols, segment=segment, preset=preset, as_of=as_of)
 
@@ -106,7 +108,7 @@ def _default_level_fetcher(
     ValueError
         If no OHLCV history is available, or the panel has no ATR (too short a history).
     """
-    from openbb_techtrade.engine.indicators import (
+    from openbb_techtrade.engine.indicators import (  # pylint: disable=import-outside-toplevel
         _default_ohlcv_fetcher,
         build_indicator_panel,
     )

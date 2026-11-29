@@ -38,6 +38,8 @@ snapshot, not raw bytes -- the .xlsx zip carries wall-clock ``docProps``
 timestamps and engine-specific XML quirks that byte-comparison cannot survive).
 """
 
+# pylint: disable=too-many-lines  # single cohesive 6-sheet export module; split deferred
+
 from __future__ import annotations
 
 import os
@@ -502,7 +504,11 @@ def _write_dataframe(
                 cell.number_format = number_format
 
 
-def _autosize_columns(ws, df: pd.DataFrame, header_row: int) -> None:
+def _autosize_columns(
+    ws,
+    df: pd.DataFrame,
+    header_row: int,  # pylint: disable=unused-argument  # kept for call-site compatibility
+) -> None:
     """Set each column width to fit its widest cell (deterministic, content-derived, L6).
 
     Excel column width units are ~character widths; we cap at 60 to keep extreme
@@ -776,7 +782,7 @@ def _write_workbook_xlsxwriter(
 ) -> None:
     """Write the workbook via xlsxwriter -- lazy-imported, best-effort richer (Q-B B1)."""
     # Lazy import -- the dep is optional; only this path pays the cost.
-    import xlsxwriter  # noqa: F401 -- engine resolved by pandas via ExcelWriter
+    import xlsxwriter  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import  # engine resolved by pandas via ExcelWriter
 
     with pd.ExcelWriter(path, engine="xlsxwriter") as writer:
         workbook = writer.book

@@ -83,7 +83,7 @@ def _rank_key(plan: TradePlan) -> tuple[float, str, str]:
     return (-round(abs(score), _RANK_EPSILON), plan.symbol, plan.segment)
 
 
-def scan_segments(
+def scan_segments(  # pylint: disable=too-many-arguments,too-many-positional-arguments  # public command signature
     metric: str = "pct_change",
     top_n: int = 10,
     *,
