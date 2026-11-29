@@ -127,9 +127,24 @@ async def call_tool(
         return _result(
             Rendered(text, True), _provenance("unavailable", "fmp", "upstream-error")
         )
-    rendered = render_response(
-        tool=name, arguments=args, path=spec["path"], status=resp.status, body=resp.body
-    )
+    try:
+        rendered = render_response(
+            tool=name,
+            arguments=args,
+            path=spec["path"],
+            status=resp.status,
+            body=resp.body,
+        )
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
+        # e.g. RecursionError from a pathologically nested body; keep it a tool error.
+        logger.warning("render %s failed: %s", spec["path"], type(exc).__name__)
+        text = (
+            f'Bad request for tool "{name}" (endpoint {spec["path"]}): '
+            f"unrenderable response ({type(exc).__name__})"
+        )
+        return _result(
+            Rendered(text, True), _provenance("unavailable", "fmp", "render-error")
+        )
     rendered = Rendered(scrub(rendered.text), rendered.is_error)
     if rendered.is_error:
         state = "unavailable"
