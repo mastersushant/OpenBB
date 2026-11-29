@@ -2,6 +2,15 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Retired Pine scope (2026-11-28)
+
+Pine Script and PyneCore work is abandoned. Do not install Pine packages, create
+Pine issues, or resume archived Pine plans. `openbb_pine_support` is reference
+history only; `program:pine-runtime` and `area:pine*` labels are retired.
+Nautilus is the strategy/backtesting target. A future Pine-to-Python/Nautilus
+converter would be new work requiring separate owner approval. Never delete a
+Pine branch, repository, worktree or virtual environment without owner approval.
+
 ## Fork independence (since 2026-11-02)
 
 `rashmijain02/OpenBB` is owned by Rashmi Jain and developed **independently**.

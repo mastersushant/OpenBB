@@ -1,5 +1,7 @@
 # Portfolio work: resume state (2026-10-27)
 
+> Abandoned 2026-11-28: the Pine work described in this historical handoff is no longer pending; do not resume it.
+
 Companion to the [2026-10-26 pause handoff](./2026-10-26-portfolio-pause.md),
 which is still the reference for standing rules and the older backlog (§5).
 This file supersedes its §3, §4 and §6. Tracking issue: #2308 (Record
