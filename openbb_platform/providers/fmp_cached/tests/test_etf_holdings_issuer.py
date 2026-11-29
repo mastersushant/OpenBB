@@ -419,3 +419,49 @@ def test_default_sector_lookup_degrades_on_blocked_real_db(tmp_path, caplog):
         len([r for r in caplog.records if "sector lookup failed" in r.getMessage()])
         == 1
     )
+
+
+def _run_default_lookup(symbols, db_rows):
+    from unittest.mock import patch
+
+    from openbb_fmp_cached.models.etf_holdings_issuer import _default_sector_lookup
+
+    calls = []
+
+    def fake_query(sql, params=()):
+        calls.append((sql, tuple(params)))
+        return db_rows
+
+    with patch("openbb_fmp_cached.utils.database.execute_query", new=fake_query):
+        return _default_sector_lookup(symbols), calls
+
+
+def test_default_sector_lookup_maps_dotted_class_share_to_dashed_row():
+    """#183 F1: SSGA 'BRK.B' must hit the FMP-form 'BRK-B' row, one query."""
+    found, calls = _run_default_lookup(
+        ["BRK.B", "BF.B", "AAPL"],
+        [
+            {"symbol": "BRK-B", "sector": "Financial Services"},
+            {"symbol": "BF-B", "sector": "Consumer Defensive"},
+            {"symbol": "AAPL", "sector": "Technology"},
+        ],
+    )
+    assert found["BRK.B"] == "Financial Services"
+    assert found["BF.B"] == "Consumer Defensive"
+    assert found["AAPL"] == "Technology"
+    assert len(calls) == 1
+    sql, params = calls[0]
+    assert {"BRK.B", "BRK-B", "BF.B", "BF-B", "AAPL"} <= set(params)
+    assert sql.count("%s") == len(params)
+
+
+def test_default_sector_lookup_prefers_exact_match_over_variant():
+    """#183 F1: an exact-form row wins over a dotted/dashed variant row."""
+    found, _ = _run_default_lookup(
+        ["BRK.B"],
+        [
+            {"symbol": "BRK-B", "sector": "Dashed"},
+            {"symbol": "BRK.B", "sector": "Dotted"},
+        ],
+    )
+    assert found["BRK.B"] == "Dotted"

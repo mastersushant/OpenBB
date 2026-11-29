@@ -224,17 +224,34 @@ def _default_sector_lookup(symbols: list[str]) -> dict[str, str | None]:
 
     if not symbols:
         return {}
-    placeholders = ", ".join(["%s"] * len(symbols))
+    # SSGA writes class shares dotted ("BRK.B"); FMP stores them dashed
+    # ("BRK-B"). Query both forms in the same single IN query.
+    wanted = {str(s).upper() for s in symbols}
+    variants = {
+        v for s in wanted for v in (s, s.replace(".", "-"), s.replace("-", "."))
+    }
+    params = tuple(sorted(variants))
+    placeholders = ", ".join(["%s"] * len(params))
     query = (
         "SELECT symbol, sector FROM equity_profile "  # noqa: S608  # nosec B608
         f"WHERE is_valid = TRUE AND symbol IN ({placeholders})"
     )
-    rows = execute_query(query, tuple(symbols)) or []
-    return {
+    rows = execute_query(query, params) or []
+    by_symbol = {
         str(r["symbol"]).upper(): (r.get("sector") or None)
         for r in rows
         if r.get("symbol")
     }
+    out: dict[str, str | None] = {}
+    for sym in wanted:
+        for cand in (sym, sym.replace(".", "-"), sym.replace("-", ".")):
+            if by_symbol.get(cand):
+                out[sym] = by_symbol[cand]
+                break
+        else:
+            if sym in by_symbol:
+                out[sym] = None
+    return out
 
 
 def _fill_missing_sectors(
