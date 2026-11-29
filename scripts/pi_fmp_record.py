@@ -8,7 +8,8 @@ that adds three things pytest-recorder doesn't do on its own:
    cassette is empty from a 401 and the green "PASS" lies about coverage.
 2. **Never touches MySQL** (#1405). It used to delete matching L2 cache rows
    so cache hits couldn't short-circuit the HTTP call. The test suite's DB
-   guard now refuses every MySQL connection, so the cache layer degrades to a
+   guard now refuses every MySQL connection (the opt-in env var is stripped from
+   the pytest child so recording always runs guarded), so the cache layer degrades to a
    direct FMP call and the cassette is recorded without deleting anything.
 3. **--endpoint filtering** so contributors can re-record just one endpoint
    after an FMP API change instead of the whole set.
@@ -31,11 +32,13 @@ Runs against ``.venv_win`` python; assumes ``fmp_cached_api_key`` is in
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ALLOW_REAL_DB_ENV = "FMP_CACHED_TESTS_ALLOW_REAL_DB"
 FMP_CACHED = REPO_ROOT / "openbb_platform" / "providers" / "fmp_cached"
 TEST_FILE = FMP_CACHED / "tests" / "test_fmp_cached_fetchers.py"
 CASSETTE_DIR = FMP_CACHED / "tests" / "record" / "http" / "test_fmp_cached_fetchers"
@@ -113,7 +116,10 @@ def main() -> int:
         return 0
 
     print("recording fixtures →", CASSETTE_DIR)
-    result = subprocess.run(pytest_args, cwd=REPO_ROOT)
+    # Always record guarded: the DB opt-in must never reach the child, or a cache
+    # hit would short-circuit the HTTP call and no cassette would be written.
+    env = {k: v for k, v in os.environ.items() if k != ALLOW_REAL_DB_ENV}
+    result = subprocess.run(pytest_args, cwd=REPO_ROOT, env=env, check=False)
     if result.returncode != 0:
         print(f"error: pytest returned {result.returncode}", file=sys.stderr)
         return result.returncode

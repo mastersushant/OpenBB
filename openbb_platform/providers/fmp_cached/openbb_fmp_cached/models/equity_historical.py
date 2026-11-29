@@ -34,6 +34,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
+import pymysql
 from dateutil.relativedelta import relativedelta
 from openbb_core.provider.abstract.fetcher import Fetcher
 from openbb_core.provider.standard_models.equity_historical import (
@@ -1290,6 +1291,14 @@ def _store_in_database_cache(
             rows_affected,
         )
 
+    except pymysql.MySQLError as e:
+        # Cache writes are best-effort: a down/unreachable database must not
+        # lose the fresh FMP data the caller is waiting for (#1405).
+        logger.warning(
+            "Failed to store data in equity_historical table for %s: %s",
+            query.symbol,
+            type(e).__name__,
+        )
     except Exception as e:
         logger.warning(
             f"Failed to store data in equity_historical table for {query.symbol}: {e}"

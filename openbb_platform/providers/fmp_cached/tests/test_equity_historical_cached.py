@@ -81,14 +81,10 @@ def sample_query():
 @pytest.fixture
 def setup_test_tables(setup_test_database):
     """Set up test database tables before each test."""
-    import os
-
     from openbb_fmp_cached.utils.database import execute_query
 
-    # Ensure test mode
-    os.environ["FMP_CACHE_TEST_MODE"] = "true"
-    os.environ["MYSQL_DATABASE"] = "openbb_fmp_cache_test"
-
+    # No FMP_CACHE_TEST_MODE: it hard-codes the live openbb_fmp_cache_test DB
+    # (#1405); setup_test_database scopes the scratch database instead.
     # Clean up test data before each test
     try:
         execute_query(
@@ -705,13 +701,13 @@ class TestTradingDayLogic:
         for holiday in holidays:
             assert isinstance(holiday, date)
 
-    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_get_basic_market_holidays_multi_year(self):
         """Test holiday detection across multiple years."""
         holidays = _get_basic_market_holidays(2023, 2025)
 
         # Should have holidays for all years
-        assert date(2023, 1, 1) in holidays
+        # 2023-01-01 is a Sunday: NYSE observes New Year's Day on Monday 2023-01-02
+        assert date(2023, 1, 2) in holidays
         assert date(2024, 1, 1) in holidays
         assert date(2025, 1, 1) in holidays
 

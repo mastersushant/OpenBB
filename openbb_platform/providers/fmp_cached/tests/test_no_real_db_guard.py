@@ -47,7 +47,8 @@ def test_opt_in_reaches_the_real_factory(monkeypatch):
     fake_init = MagicMock(return_value=None)
     monkeypatch.setattr(testing, "_original_init", fake_init)
     monkeypatch.setenv(testing.ALLOW_REAL_DB_ENV, "1")
-    pymysql.connect(host="127.0.0.1", user="u", password="p")
+    monkeypatch.setattr(testing, "_configured_database", lambda: None)
+    pymysql.connect(host="127.0.0.1", user="u", password="p", database="scratch_db")
     assert fake_init.call_count == 1
 
 
@@ -99,6 +100,87 @@ def test_opt_in_still_refuses_live_databases(monkeypatch, kw, name):
     assert fake_init.call_count == 0
     pymysql.connect(host="127.0.0.1", user="u", password="p", **{kw: "scratch_db"})
     assert fake_init.call_count == 1
+
+
+@pytest.fixture
+def opted_in(monkeypatch):
+    fake_init = MagicMock(return_value=None)
+    monkeypatch.setattr(testing, "_original_init", fake_init)
+    monkeypatch.setenv(testing.ALLOW_REAL_DB_ENV, "1")
+    monkeypatch.setattr(testing, "_configured_database", lambda: "my_live_cache")
+    return fake_init
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"database": ""},
+        {"database": "scratch_db", "read_default_file": "~/.my.cnf"},
+        {"database": "my_live_cache"},
+        {"db": "MY_LIVE_CACHE"},
+    ],
+)
+def test_opted_in_still_refuses_unsafe_connections(opted_in, kwargs):
+    with pytest.raises(testing.RealDatabaseBlockedError):
+        pymysql.connect(host="127.0.0.1", user="u", password="p", **kwargs)
+    assert opted_in.call_count == 0
+
+
+def test_opted_in_allows_the_scratch_database_even_if_configured(opted_in, monkeypatch):
+    monkeypatch.setattr(
+        testing, "_configured_database", lambda: testing.SCRATCH_DATABASE
+    )
+    pymysql.connect(
+        host="127.0.0.1", user="u", password="p", database=testing.SCRATCH_DATABASE
+    )
+    assert opted_in.call_count == 1
+
+
+def test_equity_historical_cache_write_failure_is_not_fatal(monkeypatch, caplog):
+    from openbb_fmp_cached.models import equity_historical as eh
+
+    query = MagicMock(symbol="AAPL")
+    rows = [
+        {
+            "date": "2024-01-02",
+            "open": 1.0,
+            "high": 2.0,
+            "low": 0.5,
+            "close": 1.5,
+            "volume": 10,
+        }
+    ]
+
+    def boom(*_a, **_k):
+        raise testing.RealDatabaseBlockedError()
+
+    monkeypatch.setattr(eh, "execute_many", boom)
+    with caplog.at_level("WARNING"):
+        eh._store_in_database_cache(query, rows)  # noqa: SLF001
+    assert any("RealDatabaseBlockedError" in r.getMessage() for r in caplog.records)
+    assert not any("real MySQL disabled" in r.getMessage() for r in caplog.records)
+
+    monkeypatch.setattr(eh, "execute_many", MagicMock(side_effect=ValueError("bad")))
+    with pytest.raises(ValueError):
+        eh._store_in_database_cache(query, rows)  # noqa: SLF001
+
+
+def test_record_script_child_never_gets_the_db_opt_in(monkeypatch):
+    script = _load_record_script()
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["env"] = kwargs.get("env")
+        return MagicMock(returncode=1)
+
+    monkeypatch.setattr(script, "_check_api_key", lambda: None)
+    monkeypatch.setattr(script.subprocess, "run", fake_run)
+    monkeypatch.setenv(testing.ALLOW_REAL_DB_ENV, "1")
+    monkeypatch.setattr("sys.argv", ["pi_fmp_record.py"])
+    script.main()
+    assert seen["env"] is not None
+    assert testing.ALLOW_REAL_DB_ENV not in seen["env"]
 
 
 def test_a_second_copy_of_the_module_does_not_chain():

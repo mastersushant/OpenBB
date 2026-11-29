@@ -1,16 +1,9 @@
 """Shared test setup for openbb_mcp_server (#1405)."""
 
 import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
-
-# Use this checkout's fmp_cached provider (it carries the DB test guard), not
-# whichever checkout the shared venv's editable install points at.
-_PROVIDER = Path(__file__).resolve().parents[3] / "providers" / "fmp_cached"
-if _PROVIDER.is_dir() and str(_PROVIDER) not in sys.path:
-    sys.path.insert(0, str(_PROVIDER))
 
 
 def _load_db_guard():

@@ -150,11 +150,12 @@ Use mocks or the SQLite seam. A test that genuinely needs MySQL must be marked
 `@pytest.mark.integration` and run only with `FMP_CACHED_TESTS_ALLOW_REAL_DB=1`
 against a throwaway database (the `setup_test_database` fixture defaults to
 `DB_NAME=openbb_fmp_cache_scratch`). Even when opted in, the guard refuses
-connections to the live databases `openbb_fmp_cache` and `openbb_fmp_cache_test`
-(`database=`/`db=` at connect time), and test fixtures no longer force
+connections to the live databases `openbb_fmp_cache` and `openbb_fmp_cache_test`,
+to whatever database `DatabaseConfig` resolves (unless it is the scratch DB), to
+connections with no `database=`/`db=`, and to `read_default_file` connections, and test fixtures no longer force
 `FMP_CACHE_TEST_MODE`, which hard-codes `openbb_fmp_cache_test`.
 The guard is a dependency-free module (`openbb_fmp_cached/testing.py`); the
 `fmp_cached_mcp`, `mcp_server` and `portfolio_utils` conftests load it by file
 path, so a stale editable install cannot silently disable it. The blocked-connection
-error subclasses `pymysql.err.OperationalError`, so code that degrades on a
+error, `RealDatabaseBlockedError`, subclasses `pymysql.err.OperationalError` and `RuntimeError`, so code that degrades on a
 down database keeps degrading. `scripts/pi_fmp_record.py` no longer touches MySQL.

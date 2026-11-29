@@ -70,15 +70,41 @@ def real_db_allowed() -> bool:
     return os.environ.get(ALLOW_REAL_DB_ENV) == "1"
 
 
+def _configured_database() -> str | None:
+    """Return the database the provider would use by default, if resolvable."""
+    try:
+        from openbb_fmp_cached.utils.database import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+            DatabaseConfig,
+        )
+
+        database = DatabaseConfig().config.get("database")
+    except Exception:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+        return None
+    return database if isinstance(database, str) else None
+
+
+def _refusal_for_opted_in(kwargs: dict[str, Any]) -> str | None:
+    """Return why an opted-in connection must still be refused, else None."""
+    if kwargs.get("read_default_file") or kwargs.get("read_default_group"):
+        return "connections configured from an option file are refused"
+    database = kwargs.get("database", kwargs.get("db"))
+    if not isinstance(database, str) or not database:
+        return "a connection without an explicit database name is refused"
+    name = database.lower()
+    configured = (_configured_database() or "").lower()
+    if name in LIVE_DATABASES or (name == configured and name != SCRATCH_DATABASE):
+        return f"refusing to connect to live database {database!r}"
+    return None
+
+
 def _guarded_init(self: Any, *args: Any, **kwargs: Any) -> None:
     if not real_db_allowed():
         raise RealDatabaseBlockedError(BLOCKED_MESSAGE)
-    database = kwargs.get("database", kwargs.get("db"))
-    if isinstance(database, str) and database.lower() in LIVE_DATABASES:
+    reason = _refusal_for_opted_in(kwargs)
+    if reason:
         raise RealDatabaseBlockedError(
-            f"refusing to connect to live database {database!r} from tests, "
-            f"even with {ALLOW_REAL_DB_ENV}=1; use a throwaway database such "
-            f"as {SCRATCH_DATABASE!r}"
+            f"{reason} from tests, even with {ALLOW_REAL_DB_ENV}=1; use a "
+            f"throwaway database such as {SCRATCH_DATABASE!r}"
         )
     return _original_init(self, *args, **kwargs)
 

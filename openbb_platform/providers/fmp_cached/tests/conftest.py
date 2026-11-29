@@ -171,20 +171,18 @@ def pytest_addoption(parser):
 @pytest.fixture(scope="session")
 def setup_test_database():
     """Set up test database once for the entire test session."""
-    import os
-
     from openbb_fmp_cached.testing import SCRATCH_DATABASE
-    from openbb_fmp_cached.utils.database import init_database
+    from openbb_fmp_cached.utils.database import database_override, init_database
 
     # Never force FMP_CACHE_TEST_MODE: it hard-codes the LIVE openbb_fmp_cache_test
-    # database (#1405). Use DB_NAME, defaulting to a clearly throwaway scratch DB;
-    # the guard refuses the live names even when opted in.
-    os.environ.setdefault("DB_NAME", SCRATCH_DATABASE)
+    # database (#1405). Scope the throwaway scratch database to this session with
+    # the context-local override (it beats user_settings.json); the guard refuses
+    # the live names even when opted in.
+    with database_override(SCRATCH_DATABASE):
+        # Initialize database and tables
+        init_database()
 
-    # Initialize database and tables
-    init_database()
-
-    yield
+        yield
 
     # Cleanup after all tests (optional - comment out if you want to inspect data)
     # try:
