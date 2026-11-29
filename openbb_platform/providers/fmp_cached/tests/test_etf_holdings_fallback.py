@@ -763,7 +763,9 @@ async def _run_chain(symbol: str, profile: dict | None, caplog):
         f"{mod}._try_nport", new=nport
     ), patch(
         f"{mod}.serve_stored_rows", return_value=[]
-    ), caplog.at_level(logging.DEBUG, logger=mod):
+    ), caplog.at_level(
+        logging.DEBUG, logger=mod
+    ):
         q = _fake_query().model_copy(update={"symbol": symbol})
         result = await FMPCachedEtfHoldingsFetcher.aextract_data(
             q, credentials={"fmp_api_key": "x"}
