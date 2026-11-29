@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from openbb_fmp.models.equity_profile import (
@@ -13,9 +13,16 @@ from openbb_fmp.models.equity_profile import (
 
 from openbb_fmp_cached.utils.cache_schema import create_equity_profile_table
 from openbb_fmp_cached.utils.database import execute_query, init_database
+from openbb_fmp_cached.utils.durable_cache import (
+    STALE_OK_SECONDS,
+    serve_stored_or_raise,
+    serve_stored_rows,
+    symbols_missing_from,
+)
 
 logger = logging.getLogger(__name__)
 
+# Refresh-after interval (#1302): older rows are refetched, never deleted.
 PROFILE_TTL_DAYS = 7
 
 
@@ -62,12 +69,42 @@ class FMPCachedEquityProfileFetcher(FMPEquityProfileFetcher):
             fetch_query = query.model_copy(
                 update={"symbol": ",".join(symbols_to_fetch)}
             )
-            fresh_data = await FMPEquityProfileFetcher.aextract_data(
-                fetch_query, resolved_credentials, **kwargs
-            )
+
+            def read_stored(sym: str) -> list[dict[str, Any]]:
+                stored = _get_cached_profile(sym, allow_stale=True)
+                return [stored] if stored else []
+
+            try:
+                fresh_data = await FMPEquityProfileFetcher.aextract_data(
+                    fetch_query, resolved_credentials, **kwargs
+                )
+            except Exception as exc:
+                # #1302: the last good copy wins when FMP fails, but only
+                # when every symbol has one; otherwise the error stands.
+                results.extend(
+                    serve_stored_or_raise(
+                        "equity_profile", symbols_to_fetch, read_stored, exc
+                    )
+                )
+                fresh_data, symbols_to_fetch = [], []
             if fresh_data:
-                _store_profiles(fresh_data)
-                results.extend(fresh_data)
+                # #1406: a cache write failure must not discard fresh data.
+                try:
+                    _store_profiles(fresh_data)
+                except Exception as exc:
+                    logger.warning(
+                        "Profile cache write failed (data returned anyway): %s",
+                        type(exc).__name__,
+                    )
+            results.extend(fresh_data)
+            results.extend(
+                serve_stored_rows(
+                    "equity_profile",
+                    symbols_missing_from(symbols_to_fetch, fresh_data),
+                    read_stored,
+                    "no rows returned",
+                )
+            )
 
         return sorted(results, key=lambda item: symbols.index(item.get("symbol", "")))
 
@@ -90,6 +127,7 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
         return {"fmp_api_key": credentials["fmp_cached_api_key"]}
 
     try:
+        # pylint: disable-next=import-outside-toplevel
         from openbb_core.app.service.user_service import UserService
 
         user_settings = UserService().default_user_settings
@@ -107,20 +145,27 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
     return credentials
 
 
-def _get_cached_profile(symbol: str) -> dict[str, Any] | None:
-    """Read recent profile data from cache."""
-    freshness_cutoff = datetime.now() - timedelta(days=PROFILE_TTL_DAYS)
+def _get_cached_profile(
+    symbol: str, *, allow_stale: bool = False
+) -> dict[str, Any] | None:
+    """Read the stored profile; past the refresh interval only with ``allow_stale``."""
+    # Measured on the database clock, the clock that stamps cached_at.
+    max_age_seconds = (
+        STALE_OK_SECONDS
+        if allow_stale
+        else int(timedelta(days=PROFILE_TTL_DAYS).total_seconds())
+    )
     query = """
     SELECT data_json
     FROM equity_profile
     WHERE symbol = %s
       AND is_valid = TRUE
-      AND cached_at >= %s
+      AND cached_at >= CURRENT_TIMESTAMP - INTERVAL %s SECOND
     ORDER BY cached_at DESC
     LIMIT 1
     """
 
-    rows = execute_query(query, (symbol, freshness_cutoff))
+    rows = execute_query(query, (symbol, max_age_seconds))
     if not rows:
         return None
 

@@ -1,8 +1,14 @@
-"""Cached income_statement model for FMP with dedicated database persistence."""
+"""Cached income_statement model for FMP with dedicated database persistence.
 
+Rows are keyed by (symbol, period, date) and kept for good (#1302, #1303):
+a refresh adds new periods and overwrites restated ones, and
+``INCOME_STATEMENT_TTL_DAYS`` is a refresh-after interval, not an expiry.
+"""
+
+import asyncio
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from openbb_fmp.models.income_statement import (
@@ -12,15 +18,27 @@ from openbb_fmp.models.income_statement import (
 )
 
 from openbb_fmp_cached.utils.cache_schema import create_income_statement_table
-from openbb_fmp_cached.utils.database import (
-    execute_query,
-    init_database,
-    replace_rows,
+from openbb_fmp_cached.utils.database import init_database
+from openbb_fmp_cached.utils.durable_cache import (
+    DEFAULT_STATEMENT_LIMIT,
+    TTM_PERIOD,
+    Segment,
+    ensure_statement_history_key,
+    read_statement_cache,
+    record_fetch_counts,
+    serve_stored_or_raise,
+    serve_stored_rows,
+    statement_periods,
+    stored_period,
+    symbols_missing_from,
+    upsert_statement_rows,
 )
 
 logger = logging.getLogger(__name__)
 
+# Refresh-after interval (#1302): older rows are refetched, never deleted.
 INCOME_STATEMENT_TTL_DAYS = 1
+_TABLE = "income_statement"
 
 
 class FMPCachedIncomeStatementFetcher(FMPIncomeStatementFetcher):
@@ -52,6 +70,8 @@ class FMPCachedIncomeStatementFetcher(FMPIncomeStatementFetcher):
                 resolved_credentials,
                 **kwargs,
             )
+        # DDL and a self-join may run here: keep them off the event loop.
+        history_ready = await asyncio.to_thread(ensure_statement_history_key, _TABLE)
 
         symbols = [
             symbol.strip() for symbol in query.symbol.split(",") if symbol.strip()
@@ -70,22 +90,54 @@ class FMPCachedIncomeStatementFetcher(FMPIncomeStatementFetcher):
             fetch_query = query.model_copy(
                 update={"symbol": ",".join(symbols_to_fetch)}
             )
-            fresh_data = await FMPIncomeStatementFetcher.aextract_data(
-                fetch_query,
-                resolved_credentials,
-                **kwargs,
-            )
-            if fresh_data:
-                # bd-e3v8: cache write failure MUST NOT discard fresh data.
+
+            def read_stored(sym: str) -> list[dict[str, Any]]:
+                return _get_cached_income_statement(sym, query, allow_stale=True)
+
+            try:
+                fresh_data = await FMPIncomeStatementFetcher.aextract_data(
+                    fetch_query,
+                    resolved_credentials,
+                    **kwargs,
+                )
+            except Exception as exc:
+                # #1302: the last good copy wins when FMP fails, but only
+                # when every symbol has one; otherwise the error stands.
+                results.extend(
+                    serve_stored_or_raise(_TABLE, symbols_to_fetch, read_stored, exc)
+                )
+                fresh_data, symbols_to_fetch = [], []
+            if fresh_data and history_ready:
+                # A cache write failure must not discard the fresh data:
+                # the FMP call has been paid for.
                 try:
-                    _store_income_statement(fresh_data)
+                    _store_income_statement(fresh_data, period=_ttm_label(query))
                 except Exception as exc:
                     logger.warning(
-                        "Income statement cache write failed (data returned "
-                        "anyway): %s",
+                        "Income statement cache write failed (data returned anyway): %s",
                         exc,
                     )
-                results.extend(fresh_data)
+                else:
+                    record_fetch_counts(
+                        _TABLE,
+                        symbols_to_fetch,
+                        _segments(query),
+                        fresh_data,
+                        _ttm_label(query),
+                    )
+            elif fresh_data:
+                logger.warning(
+                    "Income statement cache write skipped: history key missing (#1303)"
+                )
+            results.extend(fresh_data)
+            results.extend(
+                serve_stored_rows(
+                    _TABLE,
+                    symbols_missing_from(symbols_to_fetch, fresh_data),
+                    read_stored,
+                    "no rows returned",
+                )
+            )
 
         return sorted(
             results,
@@ -119,6 +171,7 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
         return {"fmp_api_key": credentials["fmp_cached_api_key"]}
 
     try:
+        # pylint: disable-next=import-outside-toplevel
         from openbb_core.app.service.user_service import UserService
 
         user_settings = UserService().default_user_settings
@@ -136,59 +189,49 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
     return credentials
 
 
+def _ttm_label(query_params: FMPIncomeStatementQueryParams) -> str | None:
+    """Return ``TTM`` when the query asks for trailing-twelve-month rows."""
+    return TTM_PERIOD if str(query_params.period).lower() == "ttm" else None
+
+
+def _segments(query_params: FMPIncomeStatementQueryParams) -> list[Segment]:
+    """Period set and row count this query needs (FMP's default limit is 5)."""
+    limit = query_params.limit or DEFAULT_STATEMENT_LIMIT
+    return [(statement_periods(str(query_params.period)), limit)]
+
+
 def _get_cached_income_statement(
     symbol: str,
     query_params: FMPIncomeStatementQueryParams,
+    *,
+    allow_stale: bool = False,
 ) -> list[dict[str, Any]]:
-    """Read recent income statement data from cache."""
-    freshness_cutoff = datetime.now() - timedelta(days=INCOME_STATEMENT_TTL_DAYS)
-    query = """
-    SELECT data_json
-    FROM income_statement
-    WHERE symbol = %s
-      AND is_valid = TRUE
-      AND cached_at >= %s
-    ORDER BY date DESC
+    """Read stored income statement rows for the requested period (#1303).
+
+    Returns the newest ``limit`` rows for the period when the last fetch of
+    that period set (``fmp_statement_fetch_state``) ran within the refresh
+    interval, on the database clock, and covered the request; else ``[]``
+    and the caller asks FMP. ``allow_stale`` returns whatever is stored
+    (FMP-failure path).
     """
-
-    rows = execute_query(query, (symbol, freshness_cutoff))
-    if not rows:
-        return []
-
-    loaded = []
-    for row in rows:
-        payload = row.get("data_json")
-        if not payload:
-            continue
-        loaded.append(json.loads(payload) if isinstance(payload, str) else payload)
-
-    loaded = _filter_by_period(loaded, str(query_params.period))
-    max_records = query_params.limit if query_params.limit else 5
-    return loaded[:max_records]
+    return read_statement_cache(
+        _TABLE,
+        symbol,
+        _segments(query_params),
+        timedelta(days=INCOME_STATEMENT_TTL_DAYS),
+        allow_stale=allow_stale,
+    )
 
 
-def _filter_by_period(
-    records: list[dict[str, Any]], period: str
-) -> list[dict[str, Any]]:
-    """Filter income statement records by requested period."""
-    if not period:
-        return records
+def _store_income_statement(
+    statements: list[dict[str, Any]], period: str | None = None
+) -> None:
+    """Upsert income statement records per symbol, keyed by (symbol, period, date).
 
-    normalized = period.upper()
-    if normalized == "TTM":
-        return [
-            item for item in records if str(item.get("period", "")).upper() == "TTM"
-        ]
-
-    return [
-        item
-        for item in records
-        if str(item.get("period", "")).lower() == period.lower()
-    ]
-
-
-def _store_income_statement(statements: list[dict[str, Any]]) -> None:
-    """Persist income statement records atomically per symbol (bd-n3sf)."""
+    New periods are added, a restated period is overwritten and older
+    periods are kept (#1303). ``period`` overrides the stored period label
+    (``TTM`` for trailing-twelve-month queries).
+    """
     if not statements:
         return
 
@@ -201,7 +244,7 @@ def _store_income_statement(statements: list[dict[str, Any]]) -> None:
             {
                 "symbol": sym,
                 "date": item.get("date"),
-                "period": item.get("period"),
+                "period": stored_period(item, period),
                 "currency": item.get("reportedCurrency"),
                 "revenue": item.get("revenue"),
                 "net_income": item.get("netIncome"),
@@ -209,11 +252,9 @@ def _store_income_statement(statements: list[dict[str, Any]]) -> None:
             }
         )
 
-    for sym, rows in by_symbol.items():
-        replace_rows(
-            "income_statement",
-            "symbol",
-            sym,
+    for rows in by_symbol.values():
+        upsert_statement_rows(
+            _TABLE,
             rows,
             columns=[
                 "symbol",

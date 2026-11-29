@@ -75,7 +75,7 @@ class DatabaseConfig:
         # No hardcoded credential defaults: user/password must come from
         # OpenBB user_settings.json or environment variables. We fail fast
         # (see _require_credentials) if they are missing.
-        default_config = {
+        default_config: dict[str, Any] = {
             "host": "localhost",
             "port": 3306,
             "user": None,
@@ -556,7 +556,48 @@ def replace_rows(
     return inserted
 
 
-def init_database(auto_create: bool = None):
+def run_in_transaction(steps: list[tuple[str, list[tuple]]]) -> None:
+    """Run ``(sql, params_list)`` steps in one explicit transaction (#1406).
+
+    The same commit/rollback discipline as :func:`replace_rows`, for writes
+    whose DELETE cannot be a single-column equality (for example
+    ``equity_peers``, keyed by a JSON field). A step with one parameter
+    tuple runs ``execute``; more run ``executemany``; an empty list is
+    skipped. On any error the transaction is rolled back and the error
+    re-raised, so the rows stored before the call survive.
+    """
+    connection_params = get_connection_pool().connection_params
+    conn = pymysql.connect(
+        **connection_params,
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=False,
+    )
+    try:
+        with conn.cursor() as cursor:
+            for sql, params_list in steps:
+                if len(params_list) == 1:
+                    cursor.execute(sql, params_list[0])
+                elif params_list:
+                    cursor.executemany(sql, params_list)
+        conn.commit()
+    except Exception as orig_exc:
+        try:
+            conn.rollback()
+        except Exception as rollback_exc:  # noqa: BLE001
+            logger.error(
+                "run_in_transaction rollback failed: original %s, rollback %s",
+                type(orig_exc).__name__,
+                type(rollback_exc).__name__,
+            )
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception as close_exc:  # noqa: BLE001
+            logger.debug("run_in_transaction close failed: %r", close_exc)
+
+
+def init_database(auto_create: bool | None = None):
     """Initialize MySQL database and create tables if they don't exist.
 
     Args:

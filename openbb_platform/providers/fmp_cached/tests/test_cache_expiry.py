@@ -1,4 +1,8 @@
-"""Expiry and pruning of the fmp_cached provider cache (#1292).
+"""Expiry and pruning of the fmp_cached provider cache (#1292, #1302).
+
+Only truly ephemeral tables are prunable. The nine durable tables (statements,
+ETF holdings, profile, peers, institutional ownership) are never pruned: their
+reader TTL is a refresh-after interval (#1302).
 
 Hermetic: every test replaces ``cache_schema.execute_query`` (the single
 seam the prune path uses) with a SQLite-backed double that honours the
@@ -33,6 +37,29 @@ class FakePool:
         "charset": "utf8mb4",
     }
 
+
+# #1302: durable tables, never pruned whatever their age.
+DURABLE_TABLES = (
+    "balance_sheet",
+    "cash_flow",
+    "income_statement",
+    "key_metrics",
+    "financial_ratios",
+    "etf_holdings",
+    "equity_profile",
+    "equity_peers",
+    "institutional_ownership",
+)
+
+EPHEMERAL_TABLES = frozenset(
+    {
+        "aftermarket_quote",
+        "equity_quote",
+        "ttl_cache",
+        "fmp_mcp_ephemeral",
+        "complementary_market_yields",
+    }
+)
 
 PROTECTED_TABLES = (
     "pi_eod_snapshot",
@@ -123,26 +150,17 @@ def seam(monkeypatch):
         "INSERT INTO ttl_cache VALUES ('UnregisteredCache', 'k-old', '{}', "
         "datetime('now', '-400 days'));",
     ]
-    for table in (
-        "balance_sheet",
-        "cash_flow",
-        "income_statement",
-        "key_metrics",
-        "financial_ratios",
-        "etf_holdings",
-        "complementary_market_yields",
-    ):  # 1-day TTL tables
+    script += [
+        _id_table("complementary_market_yields"),
+        _add("complementary_market_yields", "FRESH", "-1 hours"),
+        _add("complementary_market_yields", "STALE", "-2 days"),
+    ]
+    for table in DURABLE_TABLES:
+        # Durable (#1302): even a years-old row must survive every prune.
         script += [
             _id_table(table),
             _add(table, "FRESH", "-1 hours"),
-            _add(table, "STALE", "-2 days"),
-        ]
-    for table in ("equity_profile", "equity_peers", "institutional_ownership"):
-        # 7-day TTL: a 3-day-old row is still fresh.
-        script += [
-            _id_table(table),
-            _add(table, "FRESH", "-3 days"),
-            _add(table, "STALE", "-8 days"),
+            _add(table, "ANCIENT", "-900 days"),
         ]
     script += [
         _id_table("equity_quote"),
@@ -177,15 +195,11 @@ def test_cleanup_deletes_only_expired_rows(seam):
         if rule.table not in ("ttl_cache", "fmp_mcp_ephemeral"):
             assert seam.count(rule.table, "symbol = 'STALE'") == 0, rule.table
             assert seam.count(rule.table, "symbol = 'FRESH'") == 1, rule.table
-    for table in (
-        "balance_sheet",
-        "equity_profile",
-        "equity_quote",
-        "complementary_market_yields",
-        "aftermarket_quote",
-    ):
+    for table in ("equity_quote", "complementary_market_yields", "aftermarket_quote"):
         assert seam.count(table, "symbol = 'FRESH'") == 1, table
         assert seam.count(table, "symbol = 'STALE'") == 0, table
+    for table in DURABLE_TABLES:
+        assert seam.count(table) == 2, table
     assert seam.count("ttl_cache", "cache_key = 'k-fresh'") == 1
     assert seam.count("ttl_cache", "cache_key = 'k-stale'") == 0
     assert seam.count("ttl_cache", "cache_name = 'UnregisteredCache'") == 1
@@ -204,18 +218,37 @@ def test_non_expiring_and_operator_tables_are_never_touched(seam):
     for table in PROTECTED_TABLES:
         assert seam.count(table) == 1, table
     touched = " ".join(sql for sql, _ in seam.statements)
-    for table in (*PROTECTED_TABLES, "equity_historical", "fmp_mcp_document"):
+    for table in (
+        *PROTECTED_TABLES,
+        *DURABLE_TABLES,
+        "equity_historical",
+        "fmp_mcp_document",
+    ):
         assert not re.search(rf"\b{table}\b", touched), table
+
+
+def test_durable_tables_are_never_pruned(seam):
+    """#1302: refresh-after is not delete-after; durable rows are kept."""
+    cache_schema.cleanup_expired_cache()
+    cache_schema.prune_expired_cache(dry_run=False, batch_size=1)
+
+    for table in DURABLE_TABLES:
+        assert seam.count(table, "symbol = 'ANCIENT'") == 1, table
+        assert table not in cache_schema.EXPIRABLE_CACHE_TABLES, table
+
+
+def test_allowlist_holds_only_ephemeral_tables():
+    assert cache_schema.EXPIRABLE_CACHE_TABLES == EPHEMERAL_TABLES
 
 
 def test_dry_run_reports_counts_without_deleting(seam):
     report = cache_schema.prune_expired_cache(dry_run=True)
 
     assert report["dry_run"] is True
-    assert report["tables"]["balance_sheet"]["rows"] == 1
+    assert report["tables"]["equity_quote"]["rows"] == 1
     assert report["tables"]["ttl_cache[ExchangeMarketHours]"]["rows"] == 1
     assert report["total"] == len(cache_schema.CACHE_EXPIRY_RULES)
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 1
+    assert seam.count("equity_quote", "symbol = 'STALE'") == 1
     assert seam.count("ttl_cache", "cache_key = 'k-stale'") == 1
     assert not any(
         sql.lstrip().upper().startswith("DELETE") for sql, _ in seam.statements
@@ -224,15 +257,19 @@ def test_dry_run_reports_counts_without_deleting(seam):
 
 def test_deletes_in_bounded_parameterized_batches(seam):
     seam.setup(
-        "\n".join(_add("balance_sheet", f"OLD{i}", "-3 days") for i in range(25))
+        "\n".join(
+            _add("complementary_market_yields", f"OLD{i}", "-3 days") for i in range(25)
+        )
     )
 
-    report = cache_schema.prune_expired_cache(tables=["balance_sheet"], batch_size=10)
+    report = cache_schema.prune_expired_cache(
+        tables=["complementary_market_yields"], batch_size=10
+    )
 
-    entry = report["tables"]["balance_sheet"]
+    entry = report["tables"]["complementary_market_yields"]
     assert entry["rows"] == 26  # 25 synthetic + the fixture's STALE row
     assert entry["batches"] == 3
-    assert seam.count("balance_sheet") == 1
+    assert seam.count("complementary_market_yields") == 1
     deletes = [
         (q, p) for q, p in seam.statements if q.lstrip().upper().startswith("DELETE")
     ]
@@ -249,11 +286,12 @@ def test_tables_filter_limits_scope(seam):
 
     assert list(report["tables"]) == ["equity_quote"]
     assert seam.count("equity_quote", "symbol = 'STALE'") == 0
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 1
+    assert seam.count("complementary_market_yields", "symbol = 'STALE'") == 1
 
 
 @pytest.mark.parametrize(
-    "table", [*PROTECTED_TABLES, "equity_historical", "x; DROP TABLE y"]
+    "table",
+    [*PROTECTED_TABLES, *DURABLE_TABLES, "equity_historical", "x; DROP TABLE y"],
 )
 def test_requesting_a_table_outside_the_allowlist_raises_before_any_sql(seam, table):
     with pytest.raises(ValueError, match="not an expiring cache table"):
@@ -328,7 +366,7 @@ def test_cutoff_uses_the_database_clock(seam, monkeypatch):
     report = cache_schema.cleanup_expired_cache()
 
     assert report["total"] == 0
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 1
+    assert seam.count("equity_quote", "symbol = 'STALE'") == 1
 
 
 def test_table_error_is_reported_and_other_tables_still_pruned(seam, caplog):
@@ -338,7 +376,7 @@ def test_table_error_is_reported_and_other_tables_still_pruned(seam, caplog):
         report = cache_schema.cleanup_expired_cache()
 
     assert "equity_quote" in report["errors"]
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 0
+    assert seam.count("complementary_market_yields", "symbol = 'STALE'") == 0
     assert any("equity_quote" in r.getMessage() for r in caplog.records)
 
 
@@ -347,7 +385,7 @@ def test_counts_are_logged(seam, caplog):
         cache_schema.cleanup_expired_cache()
 
     messages = [r.getMessage() for r in caplog.records]
-    assert any("balance_sheet" in m and "rows=1" in m for m in messages)
+    assert any("equity_quote" in m and "rows=1" in m for m in messages)
     assert any("total=" in m for m in messages)
 
 
@@ -381,34 +419,15 @@ def _reader_ttls() -> dict[str, int]:
     from openbb_fmp_cached.complementary import free_yield_service
     from openbb_fmp_cached.models import (
         aftermarket_quote,
-        balance_sheet,
-        cash_flow,
-        equity_peers,
-        equity_profile,
         equity_quote,
-        etf_holdings,
         exchange_market_hours,
-        financial_ratios,
-        income_statement,
-        institutional_ownership,
-        key_metrics,
     )
 
-    day = 86400
+    # Durable tables (#1302) have refresh-after intervals, not expiry rules.
     return {
         "aftermarket_quote": aftermarket_quote._TTL_SECONDS,
         "ttl_cache[ExchangeMarketHours]": exchange_market_hours._TTL_SECONDS,
         "complementary_market_yields": free_yield_service.DEFAULT_TTL_HOURS * 3600,
-        "balance_sheet": balance_sheet.BALANCE_SHEET_TTL_DAYS * day,
-        "cash_flow": cash_flow.CASH_FLOW_TTL_DAYS * day,
-        "income_statement": income_statement.INCOME_STATEMENT_TTL_DAYS * day,
-        "key_metrics": key_metrics.KEY_METRICS_TTL_DAYS * day,
-        "financial_ratios": financial_ratios.FINANCIAL_RATIOS_TTL_DAYS * day,
-        "etf_holdings": etf_holdings.ETF_HOLDINGS_TTL_DAYS * day,
-        "equity_profile": equity_profile.PROFILE_TTL_DAYS * day,
-        "equity_peers": equity_peers.PEERS_TTL_DAYS * day,
-        "institutional_ownership": institutional_ownership.INSTITUTIONAL_OWNERSHIP_TTL_DAYS
-        * day,
         "equity_quote": equity_quote.QUOTE_TTL_SECONDS,
         # fmp_cached MCP (#1300): expiry is per row in expires_at.
         "fmp_mcp_ephemeral": 0,
@@ -435,8 +454,8 @@ def test_cli_defaults_to_dry_run(seam, capsys):
     report = json.loads(capsys.readouterr().out)
     assert code == 0
     assert report["dry_run"] is True
-    assert report["tables"]["balance_sheet"]["rows"] == 1
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 1
+    assert report["tables"]["equity_quote"]["rows"] == 1
+    assert seam.count("equity_quote", "symbol = 'STALE'") == 1
 
 
 def test_cli_apply_deletes_selected_tables(seam, capsys):
@@ -445,15 +464,24 @@ def test_cli_apply_deletes_selected_tables(seam, capsys):
     from openbb_fmp_cached.utils import cache_prune
 
     code = cache_prune.main(
-        ["--apply", "--table", "balance_sheet", "--table", "equity_quote"]
+        ["--apply", "--table", "complementary_market_yields", "--table", "equity_quote"]
     )
 
     report = json.loads(capsys.readouterr().out)
     assert code == 0
     assert report["dry_run"] is False
-    assert sorted(report["tables"]) == ["balance_sheet", "equity_quote"]
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 0
-    assert seam.count("cash_flow", "symbol = 'STALE'") == 1
+    assert sorted(report["tables"]) == ["complementary_market_yields", "equity_quote"]
+    assert seam.count("complementary_market_yields", "symbol = 'STALE'") == 0
+    assert seam.count("aftermarket_quote", "symbol = 'STALE'") == 1
+
+
+@pytest.mark.parametrize("table", DURABLE_TABLES)
+def test_cli_refuses_durable_tables(seam, capsys, table):
+    from openbb_fmp_cached.utils import cache_prune
+
+    assert cache_prune.main(["--apply", "--table", table]) == 2
+    assert "not an expiring cache table" in capsys.readouterr().err
+    assert seam.statements == []
 
 
 def test_cli_rejects_protected_table(seam, capsys):
@@ -503,18 +531,18 @@ def test_row_refreshed_between_select_and_delete_survives(seam, monkeypatch):
 
     def refreshing(query, params=()):
         result = seam(query, params)
-        if "FROM balance_sheet" in query and "ORDER BY" in query:
+        if "FROM equity_quote" in query and "ORDER BY" in query:
             seam.conn.execute(
-                "UPDATE balance_sheet SET cached_at = CURRENT_TIMESTAMP "
+                "UPDATE equity_quote SET cached_at = CURRENT_TIMESTAMP "
                 "WHERE symbol = 'STALE'"
             )
         return result
 
     monkeypatch.setattr(cache_schema, "execute_query", refreshing)
-    report = cache_schema.prune_expired_cache(tables=["balance_sheet"])
+    report = cache_schema.prune_expired_cache(tables=["equity_quote"])
 
-    assert seam.count("balance_sheet", "symbol = 'STALE'") == 1
-    assert report["tables"]["balance_sheet"]["rows"] == 0
+    assert seam.count("equity_quote", "symbol = 'STALE'") == 1
+    assert report["tables"]["equity_quote"]["rows"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -537,7 +565,6 @@ def test_cli_report_names_target_without_password(seam, capsys, argv):
 
 def test_cli_connection_failure_exits_2_with_one_clean_line(seam, monkeypatch, capsys):
     import pymysql
-
     from openbb_fmp_cached.utils import cache_prune
 
     def unreachable(query, params=()):
@@ -614,7 +641,6 @@ def test_cli_logs_counts_not_row_contents(seam, caplog, capsys):
 def test_table_error_text_is_not_echoed(seam, monkeypatch, caplog, capsys):
     """A mid-run DB error is reported by type and code, never by its text."""
     import pymysql
-
     from openbb_fmp_cached.utils import cache_prune
 
     def flaky(query, params=()):
