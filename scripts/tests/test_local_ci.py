@@ -465,6 +465,59 @@ def test_exit_code_not_reproducible_is_2_unless_allowed() -> None:
     assert local_ci.exit_code([ok, nr, nr2], allow_not_reproducible=both) == 0
 
 
+_REAL_KEYS = [
+    "general-linting:markdown-link-check",
+    "portfolio-mcp-coverage:replay-portfolio-profile[3.12]",
+    "gh-pr-labels:label",
+]
+
+
+def _real_nr() -> list[local_ci.Result]:
+    return [local_ci.Result(k, local_ci.NOT_REPRODUCIBLE, "x") for k in _REAL_KEYS]
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "markdown-link-check",  # bare job id
+        "general-linting",  # workflow stem
+        "general-linting:markdown-link-check",  # exact key
+        "general-linting:markdown-*",  # glob
+    ],
+)
+def test_allow_not_reproducible_matches_real_keys(pattern: str) -> None:
+    """Bare job id, stem, exact key and glob all allow a real-format key."""
+    nr = [local_ci.Result(_REAL_KEYS[0], local_ci.NOT_REPRODUCIBLE, "x")]
+    assert local_ci.exit_code(nr, allow_not_reproducible=[pattern]) == 0
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "portfolio-mcp-coverage:replay-portfolio-profile[3.12]",  # exact key
+        "portfolio-mcp-coverage:replay-portfolio-profile",  # sans matrix
+        "replay-portfolio-profile",  # bare job id
+        "portfolio-mcp-coverage",  # stem
+        "portfolio-mcp-coverage:replay-*",  # glob
+    ],
+)
+def test_allow_not_reproducible_matches_matrix_key(pattern: str) -> None:
+    """A matrix key is allowed by itself, without suffix, id, stem or glob."""
+    nr = [local_ci.Result(_REAL_KEYS[1], local_ci.NOT_REPRODUCIBLE, "x")]
+    assert local_ci.exit_code(nr, allow_not_reproducible=[pattern]) == 0
+
+
+def test_allow_not_reproducible_non_match_and_fail() -> None:
+    """Unmatched keys stay exit 2; a FAIL still wins with exit 1."""
+    nr = _real_nr()
+    assert local_ci.exit_code(nr, allow_not_reproducible=["label"]) == 2
+    assert local_ci.exit_code(nr, allow_not_reproducible=["nope"]) == 2
+    allowed = ["markdown-link-check", "replay-portfolio-profile", "label"]
+    assert local_ci.exit_code(nr, allow_not_reproducible=allowed) == 0
+    fail = local_ci.Result("x:y", local_ci.FAIL)
+    assert local_ci.exit_code([*nr, fail], allow_not_reproducible=allowed) == 1
+
+
 def test_not_reproducible_summary_names_jobs() -> None:
     """The summary line names every job that could not be reproduced."""
     results = [local_ci.Result("markdown", local_ci.NOT_REPRODUCIBLE, "docker")]

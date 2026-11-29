@@ -104,7 +104,8 @@ green: test_local_ci + test_benchmark + test_workspace_performance_1274
 lint (devtools py3.10 venv, CI flags): black, ruff, mypy --platform linux, pylint 10.00, codespell -> clean
 local_ci branch (--include-worktree): code-linting PASS (diff_files=0), json-yaml PASS (972 files),
   closes-syntax PASS, pr-description PASS, markdown NOT-REPRODUCIBLE (docker), labels NOT-REPRODUCIBLE; exit 2 (0 with
-  --allow-not-reproducible markdown --allow-not-reproducible labels)
+  --allow-not-reproducible markdown-link-check --allow-not-reproducible label;
+  keys are job id, workflow stem, `stem:job[matrix]` or a glob)
 local_ci base (head=origin/portfolio): same, closes-syntax out of scope; exit 2 (0 when the two are allowed)
 local_ci --merged-with origin/feat/pi-techtrade-native-gh-1271: 14 jobs triggered;
   code-linting PASS (diff_files=3, black/mypy/pylint/ruff ran), json-yaml PASS,

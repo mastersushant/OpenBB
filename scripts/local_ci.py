@@ -487,21 +487,29 @@ def select_jobs(
     return selected
 
 
+def key_matches(key: str, pattern: str) -> bool:
+    """Return True when ``pattern`` selects the ``stem:job[matrix]`` ``key``.
+
+    Accepts, in order: the exact key, ``stem:job`` (no matrix suffix), the
+    workflow stem, the bare job id, then an ``fnmatch`` glob. A literal ``[``
+    in a pattern without ``*``/``?`` is never treated as a character class.
+    """
+    stem, _, rest = key.partition(":")
+    base = rest.split("[", 1)[0] if rest else ""
+    names = (key, f"{stem}:{base}" if rest else key, stem, base or key)
+    if pattern in names:
+        return True
+    if not any(ch in pattern for ch in "*?"):
+        return False
+    escaped = pattern.replace("[", "[[]")
+    return fnmatch.fnmatchcase(key, pattern) or fnmatch.fnmatchcase(key, escaped)
+
+
 def filter_jobs(selected: list[Selected], patterns: list[str]) -> list[Selected]:
     """Keep jobs whose key, ``stem:job``, stem or job id matches a pattern."""
     if not patterns:
         return selected
-
-    def hit(sel: Selected, pattern: str) -> bool:
-        names = (
-            sel.key,
-            f"{sel.workflow.stem}:{sel.job_id}",
-            sel.workflow.stem,
-            sel.job_id,
-        )
-        return pattern in names or fnmatch.fnmatchcase(sel.key, pattern)
-
-    return [s for s in selected if any(hit(s, p) for p in patterns)]
+    return [s for s in selected if any(key_matches(s.key, p) for p in patterns)]
 
 
 # ---------------------------------------------------------------------------
@@ -1674,7 +1682,7 @@ def _unallowed_not_reproducible(
         r.key
         for r in results
         if r.status == NOT_REPRODUCIBLE
-        and not any(fnmatch.fnmatchcase(r.key, p) for p in patterns)
+        and not any(key_matches(r.key, p) for p in patterns)
     ]
 
 
@@ -1741,7 +1749,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="KEY",
-        help="job key/glob allowed to be NOT-REPRODUCIBLE (repeatable)",
+        help=(
+            "job allowed to be NOT-REPRODUCIBLE (repeatable): job id, "
+            "stem, stem:job[matrix] key or glob, e.g. "
+            "markdown-link-check or 'general-linting:*'"
+        ),
     )
     parser.add_argument(
         "--list", action="store_true", help="only show the job selection"
