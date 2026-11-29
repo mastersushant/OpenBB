@@ -204,8 +204,10 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                 if (
                     tail_from is not None
                     and is_sparse_symbol(symbol)
+                    # FMP returns whole days: only bars inside the window count
                     and not any(
-                        (_row_ts(row) or tail_from) > tail_from for row in fresh or []
+                        (_row_ts(row) or tail_from) > tail_from
+                        for row in _filter_fresh_rows(fresh or [], fetch_query)
                     )
                 ):
                     _note_no_new_bars(symbol, query.interval, tail_from, _ny_now())
@@ -676,6 +678,9 @@ def _floor_to_grid(value: datetime, delta: timedelta) -> datetime:
 
 _NEW_YORK = ZoneInfo("America/New_York")
 
+# A window that ended this long ago can no longer change.
+_HISTORICAL_WINDOW_AGE = timedelta(days=1)
+
 # (symbol, interval) -> (last cached bar, until): a refetch for that tail
 # returned nothing newer, so a sparse symbol with no recent trades is accepted
 # as current until the next interval boundary instead of refetching forever.
@@ -755,7 +760,8 @@ def _has_continuous_gap(
     HIT. Forex holes are measured as missing open time on non-thin days.
     """
     forex = classify_symbol(symbol) == "forex"
-    tolerances = gap_tolerances(symbol, delta)
+    historical = now - end > _HISTORICAL_WINDOW_AGE
+    tolerances = gap_tolerances(symbol, delta, historical=historical)
     first_start = forex_next_open(start) if forex else start
     midnight = datetime.combine(first_start.date(), time())
     expected_first = midnight + -(-(first_start - midnight) // delta) * delta

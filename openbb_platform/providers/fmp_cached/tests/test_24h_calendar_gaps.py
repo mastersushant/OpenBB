@@ -1032,21 +1032,101 @@ def test_intraday_edge_snapping_keeps_jan1_and_dec25_as_open_days():
     )
 
 
-def test_failed_symbol_file_load_is_retried_and_warns_once(
+def test_failed_symbol_file_load_backs_off_then_retries_and_warns_once(
     caplog, tmp_path, monkeypatch
 ):
     import logging
 
     real = sc._ASSET_FILE
-    monkeypatch.setattr(sc, "_ASSET_FILE", tmp_path / "absent.json")
+    reads = []
+
+    class CountingMissingFile:
+        def read_text(self, *args, **kwargs):
+            reads.append(1)
+            raise FileNotFoundError("absent")
+
+    clock = [1000.0]
+    monkeypatch.setattr(sc, "_ASSET_FILE", CountingMissingFile())
+    monkeypatch.setattr(sc._time, "monotonic", lambda: clock[0])
     sc._reset_symbol_cache()
     try:
         with caplog.at_level(logging.WARNING, logger=sc.__name__):
-            assert sc.classify_symbol("ADAUSD") == "equity"
-            assert sc.classify_symbol("ADAUSD") == "equity"
-        monkeypatch.setattr(sc, "_ASSET_FILE", real)  # file appears
-        assert sc.classify_symbol("ADAUSD") == "crypto"  # not stuck on empty sets
+            for _ in range(5):  # per-row calls inside the cooldown
+                assert sc.classify_symbol("ADAUSD") == "equity"
+            assert len(reads) == 1
+            monkeypatch.setattr(sc, "_ASSET_FILE", real)  # file appears
+            assert sc.classify_symbol("ADAUSD") == "equity"  # still cooling down
+            clock[0] += sc._SYMBOL_RETRY_SECONDS + 1
+            assert sc.classify_symbol("ADAUSD") == "crypto"  # retried and loaded
         hits = [r for r in caplog.records if "fmp_24h_symbols" in r.getMessage()]
         assert len(hits) == 1
     finally:
         sc._reset_symbol_cache()
+
+
+# --------------------------------------------------------------------------
+# review round 5
+# --------------------------------------------------------------------------
+
+
+def test_no_new_bars_memo_ignores_bars_after_the_requested_end():
+    """FMP returns whole days: bars after the window end must not count."""
+    ei._NO_NEW_BARS.clear()
+    start, end = D(2025, 1, 6, 11, 0), D(2025, 1, 6, 12, 0)
+    cached = _synthetic("ADAUSD", start, D(2025, 1, 6, 11, 20))
+    last = D(2025, 1, 6, 11, 20)
+    five = timedelta(minutes=5)
+    # FMP returns whole days: the last known bar plus bars past the window end
+    beyond = _fresh("ADAUSD", last, last, five) + _fresh(
+        "ADAUSD", D(2025, 1, 6, 12, 5), D(2025, 1, 6, 12, 10), five
+    )
+    assert len(beyond) == 3
+    fetch = AsyncMock(return_value=beyond)
+    q = _query("ADAUSD", "5min", start, end)
+    clock = [D(2025, 1, 6, 12, 7)]
+    with (
+        patch(EXEC, return_value=cached),
+        patch.object(ei, "init_database"),
+        patch.object(ei, "_ny_now", side_effect=lambda: clock[0]),
+        patch.object(getattr(ei, FETCH), "aextract_data", fetch),
+        patch.object(ei, "_safe_upsert_intraday_rows", return_value=False),
+        patch.object(ei, "_invalidate_same_session_tail"),
+    ):
+        for moment in (
+            D(2025, 1, 6, 12, 7),
+            D(2025, 1, 6, 12, 8),
+            D(2025, 1, 6, 12, 9),
+        ):
+            clock[0] = moment
+            asyncio.run(
+                ei.FMPCachedEquityIntradayHistoricalFetcher.aextract_data(q, None)
+            )
+    assert fetch.call_count == 1
+    ei._NO_NEW_BARS.clear()
+
+
+def test_historical_sparse_window_uses_the_wide_end_tolerance_without_memo():
+    ei._NO_NEW_BARS.clear()  # stable across processes: no in-memory memo
+    start, end = D(2024, 12, 6, 0, 0), D(2024, 12, 6, 23, 55)
+    rows = _synthetic("ADAUSD", start, D(2024, 12, 6, 23, 0))
+    month_later = D(2025, 1, 6, 12, 0)
+    assert _analyze("ADAUSD", "5min", start, end, rows, now=month_later)[1] is False
+    # the same shortfall for a window that reaches the present is a gap
+    recent_now = D(2024, 12, 7, 0, 10)
+    assert _analyze("ADAUSD", "5min", start, end, rows, now=recent_now)[1] is True
+    # dense majors keep the tight tolerance even for old windows
+    btc = _synthetic("BTCUSD", start, D(2024, 12, 6, 23, 0))
+    assert _analyze("BTCUSD", "5min", start, end, btc, now=month_later)[1] is True
+
+
+def test_holidays_are_only_looked_up_for_equities():
+    cached = {date(2025, 1, 6) + timedelta(days=i) for i in range(5)}
+    args = (date(2025, 1, 6), date(2025, 1, 10), cached, "1hour")
+    with patch.object(
+        eh, "_get_basic_market_holidays", wraps=eh._get_basic_market_holidays
+    ) as spy:
+        eh._detect_missing_ranges(*args, asset_class="crypto")
+        eh._detect_missing_ranges(*args, asset_class="forex")
+        assert spy.call_count == 0
+        eh._detect_missing_ranges(*args)
+        assert 0 < spy.call_count <= 2  # once in the detector, once in the count

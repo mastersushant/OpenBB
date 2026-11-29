@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time as _time
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
@@ -77,29 +78,34 @@ _SPARSE_FOREX_END_TOLERANCE = timedelta(hours=3)
 _MIN_TOLERANCE_INTERVALS = 3
 
 
-_SYMBOL_STATE: dict[str, Any] = {"sets": None, "warned": False}
+_SYMBOL_RETRY_SECONDS = 60.0
+_SYMBOL_STATE: dict[str, Any] = {"sets": None, "warned": False, "retry_at": 0.0}
 
 
 def _reset_symbol_cache() -> None:
     """Forget the loaded symbol sets and the warned flag (for tests)."""
-    _SYMBOL_STATE.update(sets=None, warned=False)
+    _SYMBOL_STATE.update(sets=None, warned=False, retry_at=0.0)
 
 
 def _symbol_sets() -> tuple[frozenset[str], frozenset[str]]:
     """Return the bundled (crypto, forex) symbol sets.
 
-    Only a successful load is cached, so a transient failure is retried on
-    the next call; the warning is logged once.
+    A successful load is cached for good. A failed load is remembered for a
+    short cooldown so a missing asset is not re-read for every row, then
+    retried; the warning is logged once.
     """
     loaded = _SYMBOL_STATE["sets"]
     if loaded is not None:
         return loaded
+    if _time.monotonic() < _SYMBOL_STATE["retry_at"]:
+        return frozenset(), frozenset()
     try:
         data = json.loads(_ASSET_FILE.read_text(encoding="utf-8"))
         loaded = (frozenset(data["crypto"]), frozenset(data["forex"]))
         _SYMBOL_STATE["sets"] = loaded
         return loaded
     except (OSError, ValueError, KeyError) as exc:
+        _SYMBOL_STATE["retry_at"] = _time.monotonic() + _SYMBOL_RETRY_SECONDS
         if not _SYMBOL_STATE["warned"]:
             _SYMBOL_STATE["warned"] = True
             logger.warning(
@@ -154,14 +160,18 @@ class GapTolerances(NamedTuple):
     end: timedelta  # newest bar before the window end / now
 
 
-def gap_tolerances(symbol: str | None, interval: timedelta) -> GapTolerances:
+def gap_tolerances(
+    symbol: str | None, interval: timedelta, *, historical: bool = False
+) -> GapTolerances:
     """Return the interior, start-edge and end-edge tolerances for a symbol.
 
     A shortfall up to the tolerance is vendor sparseness or publishing lag,
     not a gap, so a refetch that returns the same bars stops reporting one.
     Sparse symbols tolerate long interior holes (but not a whole missing day)
-    and a large start-edge shortfall (the token may have listed mid-window),
-    while the recent end stays tight so stale data is refetched.
+    and a large start-edge shortfall (the token may have listed mid-window).
+    Their end edge stays tight for windows that reach recent time, so stale
+    data is refetched, and uses the wide allowance when the window ended long
+    ago (``historical``): old bars cannot change, so refetching never helps.
     """
     kind = classify_symbol(symbol)
     base = _FOREX_TOLERANCE if kind == "forex" else _CRYPTO_TOLERANCE
@@ -169,6 +179,8 @@ def gap_tolerances(symbol: str | None, interval: timedelta) -> GapTolerances:
     if not is_sparse_symbol(symbol):
         return GapTolerances(tight, tight, tight)
     end = _SPARSE_FOREX_END_TOLERANCE if kind == "forex" else tight
+    if historical:
+        end = _SPARSE_EDGE_TOLERANCE
     interior = max(_SPARSE_INTERIOR_TOLERANCE, 12 * interval)
     return GapTolerances(interior, _SPARSE_EDGE_TOLERANCE, end)
 

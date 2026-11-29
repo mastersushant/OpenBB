@@ -795,7 +795,11 @@ def _count_trading_days_in_range(
     """
     if end_date < start_date:
         return 0
-    holidays = _get_basic_market_holidays(start_date.year, end_date.year)
+    holidays = (
+        _get_basic_market_holidays(start_date.year, end_date.year)
+        if asset_class == "equity"
+        else set()
+    )
     count = 0
     d = start_date
     while d <= end_date:
@@ -844,9 +848,15 @@ def _detect_missing_ranges(
     which this function does not receive.
 
     ``asset_class`` selects the calendar (#1304): ``equity`` (default) uses
-    NYSE weekdays minus US holidays; ``crypto`` is 24x7; ``forex`` is 24x5
-    with no holiday closures.
+    NYSE weekdays minus US holidays; ``crypto`` is 24x7 with no holidays;
+    ``forex`` is Mon-Fri for daily bars minus Dec 25 and Jan 1 (intraday bars
+    exist on both days, and Sunday evening counts as an expected day).
     """
+    holidays = (
+        _get_basic_market_holidays(start_date.year, end_date.year)
+        if asset_class == "equity"
+        else set()
+    )
 
     if interval != "1d":
         # For intraday data, we can't easily predict missing dates, so request full range if any gaps
@@ -856,14 +866,13 @@ def _detect_missing_ranges(
         # Check if we have any data in range - be more conservative with intraday.
         # Edges are snapped to open days so a range that starts or ends in a
         # closure (e.g. a Saturday) is not reported missing forever (#1304).
-        closed_holidays = _get_basic_market_holidays(start_date.year, end_date.year)
         edge_start, edge_end = start_date, end_date
         while edge_start <= edge_end and not _is_trading_day(
-            edge_start, closed_holidays, asset_class, intraday=True
+            edge_start, holidays, asset_class, intraday=True
         ):
             edge_start += timedelta(days=1)
         while edge_end >= edge_start and not _is_trading_day(
-            edge_end, closed_holidays, asset_class, intraday=True
+            edge_end, holidays, asset_class, intraday=True
         ):
             edge_end -= timedelta(days=1)
         if edge_start > edge_end:
@@ -905,7 +914,6 @@ def _detect_missing_ranges(
             # numerator while shrinking the denominator, silently
             # pushing density above the 0.9 threshold when it should
             # have been below. Symmetric filtering closes that hole.
-            holidays = _get_basic_market_holidays(start_date.year, end_date.year)
             cached_trading_days = sum(
                 1
                 for d in cached_dates
@@ -938,8 +946,6 @@ def _detect_missing_ranges(
     current_date = start_date
     range_start = None
 
-    # Get market holidays from database (avoids hardcoding and enables easy updates)
-    holidays = _get_basic_market_holidays(start_date.year, end_date.year)
     logger.debug(f"Checking for gaps with {len(holidays)} known holidays excluded")
 
     while current_date <= end_date:
