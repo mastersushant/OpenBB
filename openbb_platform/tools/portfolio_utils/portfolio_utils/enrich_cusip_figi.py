@@ -28,7 +28,7 @@ import logging
 import math
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Make stdout + stderr UTF-8 on Windows (cp1252 default raises UnicodeEncodeError
@@ -138,7 +138,7 @@ ON DUPLICATE KEY UPDATE
 """
 
 
-def transactional_upsert_cusip_map(rows: list[tuple]) -> int:
+def transactional_upsert_cusip_map(rows: list[tuple], sql: str | None = None) -> int:
     """Upsert into sec_13f_cusip_map inside an explicit transaction.
 
     Unlike openbb_sec.utils.thirteen_f_index.upsert_cusip_map (which goes
@@ -147,6 +147,9 @@ def transactional_upsert_cusip_map(rows: list[tuple]) -> int:
     inside a transaction, and commits only on full success. Any exception
     triggers a rollback so the batch is all-or-nothing -- honoring R5's
     "drop in-flight batch on uncaught error, never partial".
+
+    ``sql`` overrides the statement (default: the upsert above); #12's
+    ``refresh_stale_figis`` passes ``_REFRESH_UPDATE_SQL``.
 
     Returns cursor.rowcount on commit; raises whatever pymysql raised on
     failure (caller's outer try/except logs and continues to the next batch).
@@ -160,7 +163,7 @@ def transactional_upsert_cusip_map(rows: list[tuple]) -> int:
         conn.autocommit(False)
         try:
             with conn.cursor() as cursor:
-                cursor.executemany(_UPSERT_CUSIP_MAP_SQL, rows)
+                cursor.executemany(sql or _UPSERT_CUSIP_MAP_SQL, rows)
                 rowcount = cursor.rowcount
             conn.commit()
             return rowcount
@@ -365,6 +368,160 @@ def enrich(
 
 
 # ---------------------------------------------------------------------------
+# #12 -- age-based FIGI refresh (--refresh-stale)
+# ---------------------------------------------------------------------------
+
+# FIGIs can change on corporate actions, so rows older than ~18 months are
+# re-queried. Only provenances that carry a FIGI worth re-checking qualify;
+# ``openfigi_ambiguous`` rows are handled by --reresolve-flagged instead.
+DEFAULT_STALENESS_DAYS = 540
+REFRESHABLE_SOURCES = (SOURCE_OPENFIGI, "seed", "fmp_profile")
+
+SELECT_STALE_ROWS_SQL = """
+SELECT cusip, ticker, figi, source
+FROM sec_13f_cusip_map
+WHERE source IN ('openfigi', 'seed', 'fmp_profile')
+  AND updated_at < %s
+ORDER BY updated_at ASC
+"""
+
+# In-place update; NULL parameters mean "keep the stored value", so history
+# (figi / ticker / name) is never deleted. Param order:
+# (figi, ticker, issuer_name, title_class, source, updated_at, cusip)
+_REFRESH_UPDATE_SQL = """
+UPDATE sec_13f_cusip_map
+SET figi        = COALESCE(%s, figi),
+    ticker      = COALESCE(%s, ticker),
+    issuer_name = COALESCE(%s, issuer_name),
+    title_class = COALESCE(%s, title_class),
+    source      = %s,
+    updated_at  = %s
+WHERE cusip = %s
+"""
+
+
+def select_stale_rows(*, staleness_days: int, limit: int | None) -> list[dict]:
+    """Rows of ``sec_13f_cusip_map`` older than ``staleness_days`` (oldest first).
+
+    Each dict has ``cusip``, ``ticker``, ``figi``, ``source``. Only
+    ``REFRESHABLE_SOURCES`` qualify. A just-refreshed row has a new
+    ``updated_at`` so a second run does not re-select it (idempotent).
+    """
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=staleness_days)
+    rows = _db().execute_query(SELECT_STALE_ROWS_SQL, (cutoff,)) or []
+    rows = [r for r in rows if r.get("cusip")]
+    return rows[:limit] if limit is not None else rows
+
+
+def _refresh_update_for(row: dict, job: dict, now: datetime) -> tuple[tuple, str]:
+    """Decide the in-place update for one stale row.
+
+    Returns ``(params_for__REFRESH_UPDATE_SQL, outcome)`` with outcome in
+    ``unchanged`` / ``changed`` / ``ambiguous``. R6: ticker and issuer name
+    only move for ``source='openfigi'`` rows; seed / fmp_profile rows get at
+    most a new FIGI.
+    """
+    from openbb_sec.utils.openfigi import select_match  # noqa: PLC0415
+
+    cusip, source = row["cusip"], row.get("source") or SOURCE_OPENFIGI
+    match = select_match(job)
+    if match is None:
+        # Gone or now ambiguous. openfigi rows are flagged so they stop being
+        # served (R4); seed / fmp_profile provenance is kept. Stored values
+        # are never deleted. The timestamp bump keeps the run idempotent.
+        flagged = SOURCE_AMBIGUOUS if source == SOURCE_OPENFIGI else source
+        return (None, None, None, None, flagged, now, cusip), "ambiguous"
+
+    new_figi = match.get("figi")
+    if new_figi and new_figi != row.get("figi"):
+        logger.warning(
+            "OpenFIGI figi changed: cusip=%s ticker=%s source=%s old_figi=%s new_figi=%s",
+            cusip, row.get("ticker"), source, row.get("figi"), new_figi,
+        )
+        if source == SOURCE_OPENFIGI:
+            params = (
+                new_figi, match.get("ticker"), match.get("name"),
+                match.get("securityType2"), source, now, cusip,
+            )
+        else:
+            params = (new_figi, None, None, None, source, now, cusip)
+        return params, "changed"
+    return (None, None, None, None, source, now, cusip), "unchanged"
+
+
+def refresh_stale_figis(
+    rows: list[dict],
+    *,
+    api_key: str | None,
+    dry_run: bool,
+    extra_sleep: float = 0.0,
+    max_batches: int | None = None,
+) -> dict:
+    """Re-query stale rows via ``map_cusips(refresh=True)`` and update in place.
+
+    Per batch: unchanged FIGI -> bump ``updated_at``; changed FIGI -> WARN-log
+    old/new and update (ticker only for ``source='openfigi'``); not found /
+    ambiguous -> ``openfigi_ambiguous`` for openfigi rows. API errors are
+    skipped (the row stays stale and is retried next run). ``dry_run`` makes
+    no OpenFIGI calls and no writes. Returns a stats dict.
+    """
+    from openbb_sec.utils.openfigi import RateLimitPolicy, map_cusips  # noqa: PLC0415
+
+    policy = RateLimitPolicy.keyed() if api_key else RateLimitPolicy.keyless()
+    stats = {
+        "requested": len(rows), "unchanged": 0, "changed": 0,
+        "ambiguous": 0, "errors": 0, "written": 0,
+    }
+    if dry_run:
+        for r in rows:
+            logger.info(
+                "stale: cusip=%s ticker=%s figi=%s source=%s",
+                r["cusip"], r.get("ticker"), r.get("figi"), r.get("source"),
+            )
+        return stats
+
+    total_chunks = math.ceil(len(rows) / max(1, policy.batch_size))
+    if max_batches is not None:
+        total_chunks = min(total_chunks, max_batches)
+    for idx in range(total_chunks):
+        chunk = rows[idx * policy.batch_size : (idx + 1) * policy.batch_size]
+        by_cusip = {r["cusip"]: r for r in chunk}
+        try:
+            results = map_cusips(list(by_cusip), api_key=api_key, policy=policy, refresh=True)
+        except Exception as exc:  # noqa: BLE001 -- drop the in-flight batch
+            logger.error("refresh batch %d dropped (map failure): %s", idx + 1, exc)
+            stats["errors"] += len(chunk)
+            continue
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        updates: list[tuple] = []
+        for cusip, row in by_cusip.items():
+            job = results.get(cusip)
+            if job is None or "error" in job:
+                stats["errors"] += 1
+                continue
+            params, outcome = _refresh_update_for(row, job, now)
+            stats[outcome] += 1
+            updates.append(params)
+        if updates:
+            try:
+                stats["written"] += transactional_upsert_cusip_map(
+                    updates, sql=_REFRESH_UPDATE_SQL
+                )
+            except Exception as exc:  # noqa: BLE001 -- batch rolled back
+                logger.error("refresh batch %d rolled back (%d rows): %s", idx + 1, len(updates), exc)
+                stats["errors"] += len(updates)
+        if extra_sleep > 0 and idx + 1 < total_chunks:
+            time.sleep(extra_sleep)
+
+    logger.info(
+        "refresh complete: requested=%d unchanged=%d changed=%d ambiguous=%d errors=%d written=%d",
+        stats["requested"], stats["unchanged"], stats["changed"],
+        stats["ambiguous"], stats["errors"], stats["written"],
+    )
+    return stats
+
+
+# ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
 
@@ -417,6 +574,14 @@ def main() -> int:
         "--refresh", action="store_true",
         help="Bypass openfigi_map_cache reads and overwrite the row (R9 CLI bypass)",
     )
+    parser.add_argument(
+        "--refresh-stale", action="store_true",
+        help="#12: re-query rows older than --staleness-days and update FIGIs in place",
+    )
+    parser.add_argument(
+        "--staleness-days", type=int, default=DEFAULT_STALENESS_DAYS,
+        help=f"Age threshold for --refresh-stale (default {DEFAULT_STALENESS_DAYS} ~ 18 months)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -439,6 +604,20 @@ def main() -> int:
     policy_label = "keyed" if api_key else "keyless"
     batch_size = 100 if api_key else 10
     init_openfigi_cache()
+
+    if args.refresh_stale:
+        stale = select_stale_rows(staleness_days=args.staleness_days, limit=args.limit)
+        print(f"  Stale rows (> {args.staleness_days}d): {len(stale)}")  # noqa: T201
+        rstats = refresh_stale_figis(
+            stale,
+            api_key=api_key,
+            dry_run=args.dry_run,
+            extra_sleep=args.sleep,
+            max_batches=args.max_batches,
+        )
+        for name, value in rstats.items():
+            print(f"  {name:<10}: {value}")  # noqa: T201
+        return 0
 
     cusips = select_target_cusips(
         since=args.since,
