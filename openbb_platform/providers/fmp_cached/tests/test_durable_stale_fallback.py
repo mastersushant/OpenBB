@@ -200,7 +200,7 @@ def peers_env(mysqlish_seam, monkeypatch):
     db.conn.commit()
     up = Upstream([{"symbol": "GOOGL", "companyName": "Alphabet", "mktCap": 2.0}])
     monkeypatch.setattr(equity_peers, "execute_query", db)
-    monkeypatch.setattr(equity_peers, "execute_many", db.many)
+    monkeypatch.setattr(equity_peers, "run_in_transaction", db.transaction)
     monkeypatch.setattr(equity_peers, "init_database", lambda: None)
     monkeypatch.setattr(equity_peers, "create_equity_peers_table", lambda: None)
     monkeypatch.setattr(
@@ -349,3 +349,89 @@ def test_institutional_stored_copy_respects_year_quarter(inst_env):
         )
     )
     assert rows == []
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 (#1406)
+# ---------------------------------------------------------------------------
+
+
+def test_peers_store_is_one_transaction(peers_env, monkeypatch):
+    """Item 8: a failed insert rolls back the delete; old peers survive."""
+    db, _ = peers_env
+
+    def insert_fails(steps):
+        broken = [
+            (sql.replace("INSERT INTO equity_peers", "INSERT INTO no_such_table"), p)
+            for sql, p in steps
+        ]
+        return db.transaction(broken)
+
+    monkeypatch.setattr(equity_peers, "run_in_transaction", insert_fails)
+    with pytest.raises(Exception, match="no_such_table"):
+        equity_peers._store_peers("AAPL", [{"symbol": "GOOGL", "mktCap": 2.0}])
+    assert [r["symbol"] for r in db.rows("SELECT symbol FROM equity_peers")] == ["MSFT"]
+
+
+def test_peers_store_replaces_the_parent_set(peers_env):
+    db, _ = peers_env
+    _peers()
+    assert [r["symbol"] for r in db.rows("SELECT symbol FROM equity_peers")] == [
+        "GOOGL"
+    ]
+
+
+def test_peers_write_failure_still_returns_fresh_data(peers_env, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise RuntimeError("deadlock")
+
+    monkeypatch.setattr(equity_peers, "run_in_transaction", broken)
+    with caplog.at_level(logging.WARNING):
+        rows = _peers()
+    assert [r["symbol"] for r in rows] == ["GOOGL"]
+    assert any("Peers cache write failed" in m for m in caplog.messages)
+
+
+def test_profile_write_failure_still_returns_fresh_data(
+    profile_env, monkeypatch, caplog
+):
+    _, _, rec = profile_env
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("deadlock")
+
+    monkeypatch.setattr(equity_profile, "_store_profiles", broken)
+    with caplog.at_level(logging.WARNING):
+        rows = _profile()
+    assert rows[0]["companyName"] == rec["companyName"]
+    assert any("Profile cache write failed" in m for m in caplog.messages)
+
+
+def test_profile_multi_symbol_failure_names_uncovered(profile_env, caplog):
+    """Item 7: AAPL stored, MSFT not; FMP fails -> AAPL served, MSFT named."""
+    db, up, rec = profile_env
+    _seed_profile(db, rec, age_days=30)
+    up.fail = True
+    query = FMPEquityProfileQueryParams(symbol="AAPL,MSFT")
+    with caplog.at_level(logging.WARNING):
+        rows = _run(
+            equity_profile.FMPCachedEquityProfileFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+    assert [r["companyName"] for r in rows] == ["Stored Inc"]
+    assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
+
+
+def test_institutional_uncovered_symbol_is_named(inst_env, caplog):
+    query = FMPInstitutionalOwnershipQueryParams(
+        symbol="AAPL,MSFT", year=2025, quarter=2
+    )
+    with caplog.at_level(logging.WARNING):
+        rows = _run(
+            institutional_ownership.FMPCachedInstitutionalOwnershipFetcher.aextract_data(
+                query, {"fmp_api_key": "fake"}
+            )
+        )
+    assert [r["investors"] for r in rows] == [9]
+    assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)

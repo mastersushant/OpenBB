@@ -12,7 +12,11 @@ from openbb_fmp.models.equity_peers import (
 )
 
 from openbb_fmp_cached.utils.cache_schema import create_equity_peers_table
-from openbb_fmp_cached.utils.database import execute_many, execute_query, init_database
+from openbb_fmp_cached.utils.database import (
+    execute_query,
+    init_database,
+    run_in_transaction,
+)
 from openbb_fmp_cached.utils.durable_cache import serve_stored_rows
 
 logger = logging.getLogger(__name__)
@@ -66,7 +70,14 @@ class FMPCachedEquityPeersFetcher(FMPEquityPeersFetcher):
                 raise
             return stored
         if fresh_data:
-            _store_peers(query.symbol, fresh_data)
+            # #1406: a cache write failure must not discard fresh data.
+            try:
+                _store_peers(query.symbol, fresh_data)
+            except Exception as exc:
+                logger.warning(
+                    "Peers cache write failed (data returned anyway): %s",
+                    type(exc).__name__,
+                )
             return fresh_data
 
         return (
@@ -145,7 +156,11 @@ def _get_cached_peers(
 
 
 def _store_peers(parent_symbol: str, peers: list[dict[str, Any]]) -> None:
-    """Persist peers for the requested symbol."""
+    """Replace the stored peers of ``parent_symbol`` in one transaction (#1406).
+
+    The DELETE and the INSERT commit together, so a failed write leaves the
+    previous peers in place instead of an empty set.
+    """
     cleanup_query = """
     DELETE FROM equity_peers
     WHERE JSON_UNQUOTE(JSON_EXTRACT(additional_fields, '$.parent_symbol')) = %s
@@ -163,8 +178,6 @@ def _store_peers(parent_symbol: str, peers: list[dict[str, Any]]) -> None:
     ) VALUES (%s, %s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
     """
 
-    execute_query(cleanup_query, (parent_symbol,))
-
     params_list = [
         (
             item.get("symbol"),
@@ -177,5 +190,6 @@ def _store_peers(parent_symbol: str, peers: list[dict[str, Any]]) -> None:
         for item in peers
     ]
 
-    if params_list:
-        execute_many(insert_query, params_list)
+    run_in_transaction(
+        [(cleanup_query, [(parent_symbol,)]), (insert_query, params_list)]
+    )

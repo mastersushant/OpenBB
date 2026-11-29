@@ -95,10 +95,8 @@ def test_equity_peers_cache_miss_fetches_and_stores():
     with (
         patch("openbb_fmp_cached.models.equity_peers.init_database"),
         patch("openbb_fmp_cached.models.equity_peers.create_equity_peers_table"),
-        patch(
-            "openbb_fmp_cached.models.equity_peers.execute_query", side_effect=[[], 1]
-        ),
-        patch("openbb_fmp_cached.models.equity_peers.execute_many") as mock_many,
+        patch("openbb_fmp_cached.models.equity_peers.execute_query", return_value=[]),
+        patch("openbb_fmp_cached.models.equity_peers.run_in_transaction") as mock_tx,
         patch(
             "openbb_fmp_cached.models.equity_peers.FMPEquityPeersFetcher.aextract_data",
             new_callable=AsyncMock,
@@ -111,7 +109,11 @@ def test_equity_peers_cache_miss_fetches_and_stores():
 
     assert result == fresh_payload
     mock_fmp.assert_awaited_once()
-    mock_many.assert_called_once()
+    # #1406: DELETE + INSERT run in one transaction.
+    mock_tx.assert_called_once()
+    steps = mock_tx.call_args.args[0]
+    assert [sql.split()[0] for sql, _ in steps] == ["DELETE", "INSERT"]
+    assert steps[1][1][0][0] == "JBL"
 
 
 # ---------------------------------------------------------------------------

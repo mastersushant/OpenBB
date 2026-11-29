@@ -273,7 +273,11 @@ CREATE TABLE IF NOT EXISTS financial_ratios (
 
 @pytest.mark.parametrize("upstream", ["empty", "raises"])
 def test_refresh_true_never_evicts_stored_rows(mysqlish_seam, monkeypatch, upstream):
-    """refresh=True + empty/failed upstream keeps and serves stored rows (#1302)."""
+    """refresh=True never evicts (#1302) and never serves stored rows (#1406).
+
+    The caller bypassed the cache, so an FMP error propagates and an empty
+    response is returned as is; the stored row stays in place either way.
+    """
     import json
 
     from openbb_fmp_cached.utils import database, durable_cache
@@ -304,17 +308,22 @@ def test_refresh_true_never_evicts_stored_rows(mysqlish_seam, monkeypatch, upstr
     ), patch.object(
         financial_ratios.FMPFinancialRatiosFetcher, "aextract_data", new=upstream_mock
     ):
-        result = _run(
-            financial_ratios.FMPCachedFinancialRatiosFetcher.aextract_data(
-                query, {"fmp_api_key": "fake"}, refresh=True
-            )
+        call = financial_ratios.FMPCachedFinancialRatiosFetcher.aextract_data(
+            query, {"fmp_api_key": "fake"}, refresh=True
         )
+        if upstream == "raises":
+            with pytest.raises(RuntimeError, match="upstream down"):
+                _run(call)
+            result = None
+        else:
+            result = _run(call)
     durable_cache._reset_statement_key_flags_for_tests()
 
     assert upstream_mock.call_count == 1, "refresh=True must still go upstream"
     assert db.rows("SELECT symbol FROM financial_ratios") == [{"symbol": "AAPL"}]
     assert not any(q.lstrip().upper().startswith("DELETE") for q in db.statements)
-    assert [r["priceToEarningsRatio"] for r in result] == [25.0]
+    if upstream == "empty":
+        assert result == [], "refresh=True must not serve stored rows"
     assert not hasattr(financial_ratios, "_evict_symbols_from_cache")
 
 

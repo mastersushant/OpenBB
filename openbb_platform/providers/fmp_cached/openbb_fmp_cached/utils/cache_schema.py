@@ -3092,9 +3092,7 @@ def create_financial_ratios_table():
         -- IFRS-vs-USD reporter emitting multi-currency rows doesn't
         -- silently collapse to one row on dedupe.
         UNIQUE KEY uk_symbol_date_period_currency
-            (symbol, date, period, currency),
-        -- #1303: one row per (symbol, period, date); writes upsert on it.
-        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
+            (symbol, date, period, currency)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """

@@ -19,9 +19,11 @@ from openbb_fmp.models.key_metrics import (
 from openbb_fmp_cached.utils.cache_schema import create_key_metrics_table
 from openbb_fmp_cached.utils.database import init_database
 from openbb_fmp_cached.utils.durable_cache import (
+    Segment,
     ensure_statement_history_key,
     metric_segments,
     read_statement_cache,
+    record_fetch_counts,
     serve_stored_rows,
     stored_period,
     symbols_missing_from,
@@ -94,7 +96,7 @@ class FMPCachedKeyMetricsFetcher(FMPKeyMetricsFetcher):
                 stored = serve_stored_rows(
                     _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
                 )
-                if not stored:
+                if not stored and not results:
                     raise
                 results.extend(stored)
                 fresh_data, symbols_to_fetch = [], []
@@ -106,6 +108,10 @@ class FMPCachedKeyMetricsFetcher(FMPKeyMetricsFetcher):
                     logger.warning(
                         "Key metrics cache write failed (data returned anyway): %s",
                         exc,
+                    )
+                else:
+                    record_fetch_counts(
+                        _TABLE, symbols_to_fetch, _segments(query), fresh_data
                     )
             elif fresh_data:
                 logger.warning(
@@ -170,6 +176,16 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
     return credentials
 
 
+def _segments(query_params: FMPKeyMetricsQueryParams) -> list[Segment]:
+    """Period sets and row counts (upstream requests limit=1 when none is given)."""
+    return metric_segments(
+        str(query_params.period),
+        query_params.ttm,
+        query_params.limit,
+        default_limit=1,
+    )
+
+
 def _get_cached_key_metrics(
     symbol: str,
     query_params: FMPKeyMetricsQueryParams,
@@ -185,7 +201,7 @@ def _get_cached_key_metrics(
     return read_statement_cache(
         _TABLE,
         symbol,
-        metric_segments(str(query_params.period), query_params.ttm, query_params.limit),
+        _segments(query_params),
         timedelta(days=KEY_METRICS_TTL_DAYS),
         allow_stale=allow_stale,
     )

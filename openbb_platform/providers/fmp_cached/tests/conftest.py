@@ -247,6 +247,18 @@ class MySqlishSeam:
     def rows(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
 
+    def transaction(self, steps: list[tuple[str, list[tuple]]]) -> None:
+        """Stand-in for ``database.run_in_transaction``: all steps or none."""
+        try:
+            for sql, params_list in steps:
+                self.statements.append(sql)
+                if params_list:
+                    self.conn.executemany(self._translate(sql), params_list)
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
 
 @pytest.fixture
 def mysqlish_seam():

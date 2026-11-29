@@ -21,8 +21,10 @@ from openbb_fmp_cached.utils.database import init_database
 from openbb_fmp_cached.utils.durable_cache import (
     DEFAULT_STATEMENT_LIMIT,
     TTM_PERIOD,
+    Segment,
     ensure_statement_history_key,
     read_statement_cache,
+    record_fetch_counts,
     serve_stored_rows,
     statement_periods,
     stored_period,
@@ -100,7 +102,7 @@ class FMPCachedBalanceSheetFetcher(FMPBalanceSheetFetcher):
                 stored = serve_stored_rows(
                     _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
                 )
-                if not stored:
+                if not stored and not results:
                     raise
                 results.extend(stored)
                 fresh_data, symbols_to_fetch = [], []
@@ -113,6 +115,14 @@ class FMPCachedBalanceSheetFetcher(FMPBalanceSheetFetcher):
                     logger.warning(
                         "Balance sheet cache write failed (data returned anyway): %s",
                         exc,
+                    )
+                else:
+                    record_fetch_counts(
+                        _TABLE,
+                        symbols_to_fetch,
+                        _segments(query),
+                        fresh_data,
+                        _ttm_label(query),
                     )
             elif fresh_data:
                 logger.warning(
@@ -182,6 +192,12 @@ def _ttm_label(query_params: FMPBalanceSheetQueryParams) -> str | None:
     return TTM_PERIOD if str(query_params.period).lower() == "ttm" else None
 
 
+def _segments(query_params: FMPBalanceSheetQueryParams) -> list[Segment]:
+    """Period set and row count this query needs (FMP's default limit is 5)."""
+    limit = query_params.limit or DEFAULT_STATEMENT_LIMIT
+    return [(statement_periods(str(query_params.period)), limit)]
+
+
 def _get_cached_balance_sheet(
     symbol: str,
     query_params: FMPBalanceSheetQueryParams,
@@ -194,11 +210,10 @@ def _get_cached_balance_sheet(
     stored and the newest was written within the refresh interval, else
     ``[]``. ``allow_stale`` returns whatever is stored (FMP-failure path).
     """
-    limit = query_params.limit or DEFAULT_STATEMENT_LIMIT
     return read_statement_cache(
         _TABLE,
         symbol,
-        [(statement_periods(str(query_params.period)), limit)],
+        _segments(query_params),
         timedelta(days=BALANCE_SHEET_TTL_DAYS),
         allow_stale=allow_stale,
     )

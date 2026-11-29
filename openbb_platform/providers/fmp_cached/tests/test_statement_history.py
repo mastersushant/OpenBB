@@ -494,3 +494,288 @@ def test_key_metrics_ttm_and_periodic_rows_coexist(seam, monkeypatch):
     periodic = run("exclude", 2)
     assert calls == ["include"]
     assert [r["date"] for r in periodic] == ["2025-09-27", "2024-09-28"]
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 (#1406)
+# ---------------------------------------------------------------------------
+
+RATIOS_DDL = """
+CREATE TABLE IF NOT EXISTS financial_ratios (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, date TEXT, period TEXT,
+    currency TEXT, pe_ratio REAL, pb_ratio REAL, debt_to_equity REAL,
+    current_ratio REAL, roe REAL, roa REAL, data_json TEXT,
+    cached_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, is_valid BOOLEAN DEFAULT 1
+)
+"""
+
+
+def test_ratios_keep_their_currency_key_and_multi_currency_rows(seam):
+    """Item 1: financial_ratios keeps (symbol, date, period, currency)."""
+    seam.conn.executescript(RATIOS_DDL)
+    seam.conn.executemany(
+        "INSERT INTO financial_ratios (symbol, date, period, currency, data_json, "
+        "cached_at) VALUES ('SHEL', '2025-12-31', 'FY', ?, '{}', ?)",
+        [("USD", "2026-01-01 00:00:00"), ("EUR", "2026-01-01 00:00:00")],
+    )
+    seam.conn.commit()
+
+    assert durable_cache.ensure_statement_history_key("financial_ratios")
+
+    assert len(seam.rows("SELECT id FROM financial_ratios")) == 2
+    indexes = seam._index_rows("financial_ratios")
+    columns = {r["column_name"] for r in indexes}
+    assert columns == {"symbol", "date", "period", "currency"}
+
+
+def test_exhausted_history_is_served_from_cache(seam, fetcher):
+    """Item 2: a company with fewer periods than limit is not refetched."""
+    fetcher.annual = fetcher.annual[:2]  # FMP has only two years
+    assert len(_bs("annual", 5)) == 2
+    assert len(_bs("annual", 5)) == 2
+    assert fetcher.calls == ["annual"], "short history must be answered by cache"
+
+
+def test_exhausted_marker_expires_with_the_refresh_interval(seam, fetcher):
+    fetcher.annual = fetcher.annual[:2]
+    _bs("annual", 5)
+    seam.conn.execute(
+        "UPDATE fmp_statement_fetch_state SET fetched_at = ?", (_ago(days=3),)
+    )
+    seam.conn.commit()
+    _bs("annual", 5)
+    assert fetcher.calls == ["annual", "annual"]
+
+
+def test_marker_from_a_smaller_request_is_not_exhaustion(seam, fetcher):
+    """Asked for 1 and got 1: says nothing about whether 3 exist."""
+    _bs("annual", 1)
+    _bs("annual", 3)
+    assert fetcher.calls == ["annual", "annual"]
+
+
+def test_ttm_keeps_one_rolling_row_per_symbol(seam):
+    """Item 4: daily TTM fetches leave exactly one TTM row."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="key_metrics"))
+    assert durable_cache.ensure_statement_history_key("key_metrics")
+    cols = ["symbol", "date", "period", "data_json"]
+    for day in ("2026-11-26", "2026-11-27", "2026-11-28"):
+        durable_cache.upsert_statement_rows(
+            "key_metrics",
+            [
+                {"symbol": "AAPL", "date": day, "period": "TTM", "data_json": "{}"},
+                {"symbol": "MSFT", "date": day, "period": "TTM", "data_json": "{}"},
+                {
+                    "symbol": "AAPL",
+                    "date": "2025-09-27",
+                    "period": "FY",
+                    "data_json": "{}",
+                },
+            ],
+            columns=cols,
+        )
+    got = seam.rows(
+        "SELECT symbol, date, period FROM key_metrics ORDER BY symbol, period"
+    )
+    assert got == [
+        {"symbol": "AAPL", "date": "2025-09-27", "period": "FY"},
+        {"symbol": "AAPL", "date": "2026-11-28", "period": "TTM"},
+        {"symbol": "MSFT", "date": "2026-11-28", "period": "TTM"},
+    ]
+
+
+def test_migration_failure_backs_off_and_logs_once(seam, monkeypatch, caplog):
+    """Item 6: no self-join/ALTER on every request after a failure."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    attempts = []
+    clock = [1000.0]
+
+    def broken(table):
+        attempts.append(table)
+        raise RuntimeError("lock wait timeout")
+
+    monkeypatch.setattr(durable_cache, "_dedupe_statement_rows", broken)
+    monkeypatch.setattr(durable_cache.time, "monotonic", lambda: clock[0])
+    with caplog.at_level(logging.WARNING, logger=durable_cache.__name__):
+        for _ in range(5):
+            assert not durable_cache.ensure_statement_history_key("balance_sheet")
+    assert attempts == ["balance_sheet"]
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and "RuntimeError" in errors[0].getMessage()
+    assert "lock wait timeout" not in caplog.text, "driver text must not be logged"
+
+    clock[0] += durable_cache.MIGRATION_RETRY_SECONDS + 1
+    assert not durable_cache.ensure_statement_history_key("balance_sheet")
+    assert attempts == ["balance_sheet", "balance_sheet"]
+
+
+def test_duplicate_key_name_without_our_columns_is_a_failure(seam, monkeypatch):
+    """Item 9: after 1061 the key is re-checked, not assumed."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    real = durable_cache.execute_query
+
+    def alter_says_1061(query, params=()):
+        if query.lstrip().startswith("ALTER TABLE"):
+            raise RuntimeError(1061, "Duplicate key name")
+        return real(query, params)
+
+    monkeypatch.setattr(durable_cache, "execute_query", alter_says_1061)
+    assert durable_cache.ensure_statement_history_key("balance_sheet") is False
+
+
+class MultiFMP:
+    """Upstream double for several symbols; ``missing`` symbols get no rows."""
+
+    def __init__(self, base: dict) -> None:
+        self.base = base
+        self.missing: set[str] = set()
+        self.fail = False
+        self.calls = 0
+
+    async def __call__(self, query, credentials, **kwargs):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("upstream down")
+        out = []
+        for sym in query.symbol.split(","):
+            if sym not in self.missing:
+                rec = _variant(dict(self.base, symbol=sym), "FY", "2025-09-27", 1.0)
+                out.append(rec)
+        return out
+
+
+@pytest.fixture
+def multi(seam, monkeypatch, recorded_fy):
+    fake = MultiFMP(recorded_fy)
+    monkeypatch.setattr(balance_sheet, "init_database", lambda: None)
+    monkeypatch.setattr(
+        balance_sheet,
+        "create_balance_sheet_table",
+        lambda: seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet")),
+    )
+    monkeypatch.setattr(
+        balance_sheet.FMPBalanceSheetFetcher, "aextract_data", staticmethod(fake)
+    )
+    return fake
+
+
+def _bs_multi(symbols: str) -> list[dict]:
+    query = FMPBalanceSheetQueryParams(symbol=symbols, period="annual", limit=1)
+    return asyncio.run(
+        balance_sheet.FMPCachedBalanceSheetFetcher.aextract_data(
+            query, {"fmp_api_key": "fake"}
+        )
+    )
+
+
+def test_multi_symbol_failure_serves_covered_and_names_uncovered(seam, multi, caplog):
+    """Item 7: AAPL stored, MSFT not; FMP fails -> AAPL served, MSFT named."""
+    _bs_multi("AAPL")
+    seam.conn.execute("UPDATE balance_sheet SET cached_at = ?", (_ago(days=3),))
+    seam.conn.commit()
+    multi.fail = True
+    with caplog.at_level(logging.WARNING):
+        rows = _bs_multi("AAPL,MSFT")
+    assert [r["symbol"] for r in rows] == ["AAPL"]
+    assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
+
+
+def test_multi_symbol_failure_with_a_cache_hit_does_not_raise(seam, multi, caplog):
+    _bs_multi("AAPL")  # fresh AAPL
+    multi.fail = True
+    with caplog.at_level(logging.WARNING):
+        rows = _bs_multi("AAPL,MSFT")
+    assert [r["symbol"] for r in rows] == ["AAPL"]
+    assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
+
+
+def test_multi_symbol_failure_with_nothing_covered_raises(seam, multi):
+    multi.fail = True
+    with pytest.raises(RuntimeError):
+        _bs_multi("AAPL,MSFT")
+
+
+def test_symbol_missing_from_fmp_response_is_named(seam, multi, caplog):
+    multi.missing = {"MSFT"}
+    with caplog.at_level(logging.WARNING):
+        rows = _bs_multi("AAPL,MSFT")
+    assert [r["symbol"] for r in rows] == ["AAPL"]
+    assert any("no fresh or stored rows for MSFT" in m for m in caplog.messages)
+
+
+# ---------------------------------------------------------------------------
+# Item 3: a cache hit returns as many rows as a miss would.
+# ---------------------------------------------------------------------------
+
+
+def _metrics_env(seam, monkeypatch, module, fetcher_cls, create, table, default):
+    calls = []
+    periodic = [
+        {
+            "symbol": "AAPL",
+            "date": f"{y}-09-27",
+            "period": "FY",
+            "reportedCurrency": "USD",
+        }
+        for y in (2025, 2024, 2023, 2022, 2021, 2020)
+    ]
+
+    async def upstream(query, credentials, **kwargs):
+        calls.append(query.limit)
+        today = datetime.now().date().isoformat()
+        ttm = {
+            "symbol": "AAPL",
+            "date": today,
+            "fiscal_period": "TTM",
+            "reportedCurrency": "USD",
+        }
+        n = query.limit if query.limit else default
+        return [ttm] + periodic[:n]
+
+    monkeypatch.setattr(module, "init_database", lambda: None)
+    monkeypatch.setattr(
+        module,
+        create,
+        lambda: seam.conn.executescript(
+            RATIOS_DDL
+            if table == "financial_ratios"
+            else STATEMENT_DDL.format(name=table)
+        ),
+    )
+    if hasattr(module, "ensure_financial_ratios_unique_index"):
+        monkeypatch.setattr(
+            module, "ensure_financial_ratios_unique_index", lambda: None
+        )
+    monkeypatch.setattr(fetcher_cls, "aextract_data", staticmethod(upstream))
+    return calls
+
+
+@pytest.mark.parametrize(
+    "model, default", [("key_metrics", 1), ("financial_ratios", 5)]
+)
+def test_default_limit_cache_hit_matches_a_miss(seam, monkeypatch, model, default):
+    from openbb_fmp.models.financial_ratios import FMPFinancialRatiosQueryParams
+    from openbb_fmp_cached.models import financial_ratios
+
+    if model == "key_metrics":
+        module, cls, create = (
+            key_metrics,
+            key_metrics.FMPKeyMetricsFetcher,
+            "create_key_metrics_table",
+        )
+        cached = key_metrics.FMPCachedKeyMetricsFetcher
+        query = FMPKeyMetricsQueryParams(symbol="AAPL", ttm="include")
+    else:
+        module, cls = financial_ratios, financial_ratios.FMPFinancialRatiosFetcher
+        create = "create_financial_ratios_table"
+        cached = financial_ratios.FMPCachedFinancialRatiosFetcher
+        query = FMPFinancialRatiosQueryParams(symbol="AAPL", ttm="include")
+    calls = _metrics_env(seam, monkeypatch, module, cls, create, model, default)
+
+    def run():
+        return asyncio.run(cached.aextract_data(query, {"fmp_api_key": "fake"}))
+
+    miss = run()
+    hit = run()
+    assert calls == [None], "second call must be a cache hit"
+    assert len(hit) == len(miss) == 1 + default

@@ -12,10 +12,10 @@ with the cache until the row aged out.
 Post-fix (option B from bd-ygoh): callers who suspect a restatement
 pass ``refresh=True`` to ``aextract_data`` to BYPASS the cache-read
 step and refetch every requested symbol. The write path
-(``_store_financial_ratios``) upserts by (symbol, period, date), so the
+(``_store_financial_ratios``) upserts on (symbol, date, period, currency), so the
 refetch overwrites each restated period and keeps every other period
 (#1303). Stored rows are never deleted (#1302); if FMP fails, the last
-stored rows are served with a WARNING.
+stored rows are served with a WARNING, except under ``refresh=True``.
 
 The proper fix (option A: persist ``acceptedDate``/``filing_date`` and
 version rows per-(symbol, date, filing_date)) is deferred to a Tier-3
@@ -40,9 +40,12 @@ from openbb_fmp_cached.utils.cache_schema import (
 )
 from openbb_fmp_cached.utils.database import init_database
 from openbb_fmp_cached.utils.durable_cache import (
+    DEFAULT_STATEMENT_LIMIT,
+    Segment,
     ensure_statement_history_key,
     metric_segments,
     read_statement_cache,
+    record_fetch_counts,
     serve_stored_rows,
     stored_period,
     symbols_missing_from,
@@ -82,9 +85,9 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
         ------------------------------
         Pass ``refresh=True`` to skip the cache-read step and refetch every
         requested symbol from FMP; the fetched periods overwrite the
-        stored ones. Stored rows are never evicted (#1302): a period FMP
-        no longer returns stays stored, and if FMP fails the stored rows
-        are served with a WARNING. Use this when you suspect a
+        stored ones. Stored rows are never evicted (#1302), but they are
+        not served either: an FMP error is raised and an empty response is
+        returned as is. Use this when you suspect a
         restatement (methodology fix, amended filing). Default is
         ``refresh=False`` — cache-first behavior is unchanged.
 
@@ -168,11 +171,14 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
                     **kwargs,
                 )
             except Exception as exc:
+                if refresh:
+                    # The caller bypassed the cache: no stored rows (#1406).
+                    raise
                 # #1302: the last good copy wins when FMP fails.
                 stored = serve_stored_rows(
                     _TABLE, symbols_to_fetch, read_stored, type(exc).__name__
                 )
-                if not stored:
+                if not stored and not results:
                     raise
                 results.extend(stored)
                 fresh_data, symbols_to_fetch = [], []
@@ -186,20 +192,25 @@ class FMPCachedFinancialRatiosFetcher(FMPFinancialRatiosFetcher):
                         "anyway): %s",
                         exc,
                     )
+                else:
+                    record_fetch_counts(
+                        _TABLE, symbols_to_fetch, _segments(query), fresh_data
+                    )
             elif fresh_data:
                 logger.warning(
                     "Financial ratios cache write skipped: history key missing "
                     "(#1303)"
                 )
             results.extend(fresh_data)
-            results.extend(
-                serve_stored_rows(
-                    _TABLE,
-                    symbols_missing_from(symbols_to_fetch, fresh_data),
-                    read_stored,
-                    "no rows returned",
+            if not refresh:
+                results.extend(
+                    serve_stored_rows(
+                        _TABLE,
+                        symbols_missing_from(symbols_to_fetch, fresh_data),
+                        read_stored,
+                        "no rows returned",
+                    )
                 )
-            )
 
         return sorted(
             results,
@@ -250,6 +261,16 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
     return credentials
 
 
+def _segments(query_params: FMPFinancialRatiosQueryParams) -> list[Segment]:
+    """Period sets and row counts this query needs (FMP documents limit 5)."""
+    return metric_segments(
+        str(query_params.period),
+        query_params.ttm,
+        query_params.limit,
+        default_limit=DEFAULT_STATEMENT_LIMIT,
+    )
+
+
 def _get_cached_financial_ratios(
     symbol: str,
     query_params: FMPFinancialRatiosQueryParams,
@@ -265,14 +286,14 @@ def _get_cached_financial_ratios(
     return read_statement_cache(
         _TABLE,
         symbol,
-        metric_segments(str(query_params.period), query_params.ttm, query_params.limit),
+        _segments(query_params),
         timedelta(days=FINANCIAL_RATIOS_TTL_DAYS),
         allow_stale=allow_stale,
     )
 
 
 def _store_financial_ratios(ratios: list[dict[str, Any]]) -> None:
-    """Upsert ratios per symbol, keyed by (symbol, period, date) (#1303)."""
+    """Upsert ratios per symbol, keyed by (symbol, date, period, currency)."""
     if not ratios:
         return
 

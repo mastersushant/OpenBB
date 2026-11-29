@@ -84,12 +84,19 @@ class FMPCachedEquityProfileFetcher(FMPEquityProfileFetcher):
                     read_stored,
                     type(exc).__name__,
                 )
-                if not stored_rows:
+                if not stored_rows and not results:
                     raise
                 results.extend(stored_rows)
                 fresh_data, symbols_to_fetch = [], []
             if fresh_data:
-                _store_profiles(fresh_data)
+                # #1406: a cache write failure must not discard fresh data.
+                try:
+                    _store_profiles(fresh_data)
+                except Exception as exc:
+                    logger.warning(
+                        "Profile cache write failed (data returned anyway): %s",
+                        type(exc).__name__,
+                    )
             results.extend(fresh_data)
             results.extend(
                 serve_stored_rows(

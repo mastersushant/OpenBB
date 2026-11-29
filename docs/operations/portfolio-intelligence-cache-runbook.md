@@ -390,7 +390,7 @@ What the code actually does:
 | `ttl_cache`, `cache_name = ExchangeMarketHours` | 86400 seconds. Rows with any other `cache_name` have no registered TTL and are never pruned | `openbb_fmp_cached/models/exchange_market_hours.py` |
 | `complementary_market_yields` (free-yield cache; `test_` prefix in test mode) | 24 hours (`DEFAULT_TTL_HOURS`) | `openbb_fmp_cached/complementary/free_yield_service.py` |
 | `fmp_mcp_ephemeral` (created by the fmp_cached MCP server; skipped if absent) | Per row: `expires_at`, measured on the UTC clock | `openbb_fmp_cached/utils/cache_schema.py` |
-| Provider cache, durable tables: `balance_sheet`, `cash_flow`, `income_statement`, `key_metrics`, `financial_ratios`, `etf_holdings` (refresh after 1 day); `equity_profile`, `equity_peers`, `institutional_ownership` (refresh after 7 days) | Never pruned, and refused by the prune command (#1302). The interval is a refresh-after interval: past it the reader asks FMP again; if FMP fails it serves the stored rows and logs a WARNING (`serving the last stored rows`). The five statement tables keep history: rows are keyed by `(symbol, period, date)`, a refresh adds new periods, overwrites a restated period and keeps older ones, and annual and quarterly rows are stored side by side (#1303). The other four keep one current snapshot that each refresh overwrites | the matching `openbb_fmp_cached/models/<table>.py`; `openbb_fmp_cached/utils/durable_cache.py` |
+| Provider cache, durable tables: `balance_sheet`, `cash_flow`, `income_statement`, `key_metrics`, `financial_ratios`, `etf_holdings` (refresh after 1 day); `equity_profile`, `equity_peers`, `institutional_ownership` (refresh after 7 days) | Never pruned, and refused by the prune command (#1302). The interval is a refresh-after interval: past it the reader asks FMP again; if FMP fails it serves the stored rows and logs a WARNING (`serving the last stored rows`). The five statement tables keep history: rows are keyed by `(symbol, period, date)` (`financial_ratios`: its existing `(symbol, date, period, currency)` key), a refresh adds new periods, overwrites a restated period and keeps older ones, and annual and quarterly rows are stored side by side (#1303). The TTM row is a rolling snapshot: only the newest one per symbol is kept. `fmp_statement_fetch_state` records how many rows FMP returned per symbol and period set, so a company with fewer periods than the requested `limit` is answered from the cache. With `financial_ratios` `refresh=True` no stored rows are served. The other four keep one current snapshot that each refresh overwrites | the matching `openbb_fmp_cached/models/<table>.py`; `openbb_fmp_cached/utils/durable_cache.py` |
 | Provider cache, every other table | None. Non-expiring: rows are overwritten or extended on refetch and only grow. This includes `equity_historical` and the other historical tables, the reference lists, and `sp500_constituents` (it serves stale rows when the provider fails) | `openbb_fmp_cached/utils/cache_schema.py` |
 | EOD snapshots (both backends) | `prune()` with a `RetentionPolicy(keep_sessions=N)` deletes non-LIVE rows outside the newest `N` distinct sessions per dataset and entity. LIVE rows are never pruned. The default policy keeps everything | `openbb_techtrade/snapshot/store.py`, `openbb_techtrade/snapshot/mysql_store.py` |
 | Scheduled snapshot pruning | Job `techtrade.prune_snapshots`, daily at 19:00 in the configured schedule timezone, default `keep_sessions=10` (allowed 0 to 1000), applied to every TechTrade dataset | `openbb_techtrade/jobs.py` |
@@ -444,16 +444,20 @@ python -m openbb_fmp_cached.utils.cache_prune --apply --table equity_quote --tab
 ### 7.2 Statement history key (one-time migration)
 
 The first statement fetch after upgrading adds a unique key on
-`(symbol, period, date)` to each statement table (#1303), once per table. It
-first removes duplicate rows, keeping the copy with the newest `cached_at`
-(ties: the highest `id`), then runs `ALTER TABLE <table> ADD UNIQUE KEY
-uk_symbol_period_date (symbol, period, date)` and records
-`gh-1303-<table>-uk-symbol-period-date` in `schema_version`. A table that
-already has a unique key on those three columns (in any order) is accepted as
-is. Every step is safe to re-run. If the migration fails, the fetcher logs
-`history-key migration failed` and skips cache writes for that table (data is
-still returned) until a later run succeeds. Back up the database before the
-first run after the upgrade.
+`(symbol, period, date)` to `balance_sheet`, `cash_flow`, `income_statement`
+and `key_metrics` (#1303), once per table. `financial_ratios` keeps its
+existing `(symbol, date, period, currency)` key (PR #427), so rows reported in
+two currencies for the same period stay separate. The migration first removes
+duplicate key rows, keeping the copy with the newest `cached_at` (ties: the
+highest `id`), then runs `ALTER TABLE <table> ADD UNIQUE KEY <name> (<key
+columns>)`, creates `fmp_statement_fetch_state` and records
+`gh-1303-<table>-<key name>` in `schema_version`. A table that already has a
+unique key on exactly those columns (in any order) is accepted as is. Every
+step is safe to re-run. If the migration fails, the fetcher logs one ERROR
+`history-key migration failed` (exception type and code only), skips cache
+writes for that table (data is still returned) and does not retry for 10
+minutes in that process. Back up the database before the first run after the
+upgrade.
 
 Guidance:
 
