@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass, make_dataclass
 from difflib import SequenceMatcher
+from types import NoneType
 from typing import (
     Annotated,
     Any,
@@ -328,7 +329,7 @@ class ProviderInterface(metaclass=SingletonMeta):
             _origin = get_origin(_ann)
             # Unwrap Optional[Literal[...]] = Union[Literal[...], None]
             if _origin is Union:
-                _inner = [a for a in get_args(_ann) if a is not type(None)]
+                _inner = [a for a in get_args(_ann) if a is not NoneType]
                 if len(_inner) == 1:
                     _ann = _inner[0]
                     _origin = get_origin(_ann)

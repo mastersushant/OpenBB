@@ -246,3 +246,24 @@ def test_merge_fields_keeps_the_window_alias_only_when_both_declare_it():
             _window_field("fmp", first), _window_field("fmp_cached", second), query=True
         )
         assert merged.default.alias is None, (first, second)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [Literal["a", "b"], Optional[Literal["a", "b"]], Literal["a", "b"] | None],
+)
+def test_create_field_unwraps_optional_literal_choices(annotation):
+    """``Optional[Literal[...]]`` still yields the provider's choices."""
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    field = FieldInfo(annotation=annotation, default=None, description="x")
+    created = ProviderInterface._create_field("x", field, "prov", query=True)
+    assert created.default.json_schema_extra == {"prov": {"choices": ["a", "b"]}}
+
+
+def test_create_field_ignores_optional_non_literals():
+    from openbb_core.app.provider_interface import ProviderInterface
+
+    field = FieldInfo(annotation=Optional[int], default=None, description="x")
+    created = ProviderInterface._create_field("x", field, "prov", query=True)
+    assert not created.default.json_schema_extra
