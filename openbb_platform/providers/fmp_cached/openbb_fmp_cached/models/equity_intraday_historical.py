@@ -21,6 +21,7 @@ create_fallback_fetcher_class-wrapped tier-2 version).
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from typing import Any
@@ -38,6 +39,16 @@ from openbb_fmp.models.equity_intraday_historical import (
 from openbb_fmp.utils.definitions import AvailableExchanges
 
 from openbb_fmp_cached.utils.database import execute_many, execute_query, init_database
+from openbb_fmp_cached.utils.session_calendar import (
+    classify_symbol,
+    forex_is_closed,
+    forex_is_thin_day,
+    forex_last_open_bar_start,
+    forex_next_open,
+    gap_tolerances,
+    is_24h_symbol,
+    is_sparse_symbol,
+)
 
 logger = logging.getLogger(__name__)
 _NON_US_SUFFIXES = tuple(
@@ -157,7 +168,9 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     getattr(query, f"_{name}_date_only", False),
                 )
             try:
-                cached_rows, has_gap = _analyze_intraday_cache(single_query)
+                cached_rows, has_gap, tail_from = _analyze_intraday_cache_detail(
+                    single_query
+                )
             except Exception as exc:
                 logger.warning(
                     f"Intraday cache analysis failed for {symbol}: {exc}; "
@@ -176,9 +189,28 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     f"Cache MISS/PARTIAL for {symbol} intraday ({query.interval}); "
                     f"fetching from FMP"
                 )
+                fetch_query = single_query
+                if tail_from is not None:
+                    # Only the unfinished/missing tail is wrong: refetch from
+                    # the last valid bar instead of the whole window.
+                    fetch_query = _narrow_query(single_query, tail_from)
+                    logger.info(
+                        f"Tail-only refetch for {symbol} from {tail_from} "
+                        f"({query.interval})"
+                    )
                 fresh = await FMPEquityIntradayHistoricalFetcher.aextract_data(
-                    single_query, fmp_credentials, **kwargs
+                    fetch_query, fmp_credentials, **kwargs
                 )
+                if (
+                    tail_from is not None
+                    and is_sparse_symbol(symbol)
+                    # FMP returns whole days: only bars inside the window count
+                    and not any(
+                        (_row_ts(row) or tail_from) > tail_from
+                        for row in _filter_fresh_rows(fresh or [], fetch_query)
+                    )
+                ):
+                    _note_no_new_bars(symbol, query.interval, tail_from, _ny_now())
                 persisted = False
                 if fresh:
                     persisted = _safe_upsert_intraday_rows(
@@ -192,6 +224,10 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     # Re-read now-complete range from cache so
                     # tail-invalidation applies consistently to fresh writes.
                     cached_rows, _ = _analyze_intraday_cache(single_query)
+                elif tail_from is not None:
+                    cached_rows = _merge_tail(
+                        cached_rows, _filter_fresh_rows(fresh, fetch_query)
+                    )
                 else:
                     cached_rows = _filter_fresh_rows(fresh, single_query)
             else:
@@ -259,14 +295,85 @@ def _translate_credentials(
 
 def _analyze_intraday_cache(
     query: FMPCachedEquityIntradayHistoricalQueryParams,
+    *,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Return (cached_rows, has_gap).
+    """Return (cached_rows, has_gap); see ``_analyze_intraday_cache_detail``."""
+    cached, has_gap, _ = _analyze_intraday_cache_detail(query, now=now)
+    return cached, has_gap
+
+
+def _narrow_query(
+    query: FMPCachedEquityIntradayHistoricalQueryParams, start: datetime
+) -> FMPCachedEquityIntradayHistoricalQueryParams:
+    narrowed = FMPCachedEquityIntradayHistoricalQueryParams(
+        symbol=query.symbol,
+        interval=query.interval,
+        start_date=start,
+        end_date=query.end_date,
+        extended_hours=query.extended_hours,
+    )
+    object.__setattr__(narrowed, "_start_date_date_only", False)
+    object.__setattr__(
+        narrowed,
+        "_end_date_date_only",
+        getattr(query, "_end_date_date_only", False),
+    )
+    return narrowed
+
+
+def _row_ts(row: dict[str, Any]) -> datetime | None:
+    value = row.get("date") or row.get("ts")
+    if isinstance(value, str):
+        value = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    return value if isinstance(value, datetime) else None
+
+
+def _merge_tail(
+    cached: list[dict[str, Any]], tail: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Merge cached valid bars with the refetched tail (tail wins on a shared ts)."""
+    merged = {_row_ts(row): row for row in cached}
+    merged.update({_row_ts(row): row for row in tail})
+    return [merged[ts] for ts in sorted(k for k in merged if k is not None)]
+
+
+def _tail_start(
+    cached: list[dict[str, Any]],
+    invalid_ts: list[datetime],
+    head_is_clean: Callable[[datetime], bool],
+) -> datetime | None:
+    """Return where to refetch when only the tail is wrong, else ``None``.
+
+    Requires every invalid row to lie after the last valid bar and the valid
+    rows up to that bar to have no start, interior or session problem.
+    """
+    last_valid = cached[-1]["date"]
+    if any(ts <= last_valid for ts in invalid_ts):
+        return None
+    return last_valid if head_is_clean(last_valid) else None
+
+
+def _analyze_intraday_cache_detail(
+    query: FMPCachedEquityIntradayHistoricalQueryParams,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], bool, datetime | None]:
+    """Return (cached_rows, has_gap, tail_from).
+
+    ``tail_from`` is set when the only problem is an invalid/unfinished tail
+    or a tail shortfall: the caller may refetch from that timestamp instead
+    of the whole window. Any start or interior problem leaves it ``None``.
 
     Simple gap detection: any-gap-in-range triggers a refetch of the full
     range from FMP. Intraday bar counts are impractical to enumerate ahead
     of time (holidays, half-days, mid-session halts) — the equity_historical
     pattern uses the same "refetch full range on any gap" heuristic for
     non-daily intervals.
+
+    Crypto (24x7) and forex (24x5) symbols are checked against a continuous
+    bar grid instead of NYSE sessions (#1304). ``now`` only bounds that
+    check so bars that cannot exist yet are not demanded.
     """
     sql = """
     SELECT symbol, interval_type, ts,
@@ -284,7 +391,7 @@ def _analyze_intraday_cache(
     end = _local_naive(query.end_date)
     if start is None or end is None:
         # No range constraint — treat as cache miss so we fetch fresh.
-        return [], True
+        return [], True, None
     end_date_only = getattr(query, "_end_date_date_only", False)
     start_date_only = getattr(query, "_start_date_date_only", False)
     end_exclusive = (
@@ -297,17 +404,19 @@ def _analyze_intraday_cache(
             query.interval,
             start,
             end_exclusive,
-            query.extended_hours,
+            # 24h assets have no regular/extended split; legacy rows may
+            # carry is_extended=TRUE from before they were exempted.
+            query.extended_hours or is_24h_symbol(query.symbol),
         ),
     )
     if not rows:
-        return [], True
+        return [], True, None
 
     cached: list[dict[str, Any]] = []
-    has_invalid = False
+    invalid_ts: list[datetime] = []
     for row in rows:
         if not row["is_valid"]:
-            has_invalid = True
+            invalid_ts.append(row["ts"])
             continue
         cached.append(
             {
@@ -332,47 +441,83 @@ def _analyze_intraday_cache(
                 "is_extended": bool(row["is_extended"]),
             }
         )
+    has_invalid = bool(invalid_ts)
     if not cached:
-        return [], True
-    # Coverage check — earliest & latest cached bar bracket the requested range.
-    first_ts, last_ts = cached[0]["date"], cached[-1]["date"]
+        return [], True, None
     interval_delta = _interval_delta(query.interval)
+    requested_last = end_exclusive - timedelta(seconds=1)
+    if is_24h_symbol(query.symbol):
+        symbol = str(query.symbol)
+        clock = now or _ny_now()
+
+        def continuous_gap(
+            end_ts: datetime, at: datetime, check_end_edge: bool = True
+        ) -> bool:
+            return _has_continuous_gap(
+                cached,
+                start=start,
+                end=end_ts,
+                delta=interval_delta,
+                symbol=symbol,
+                now=at,
+                check_end_edge=check_end_edge,
+            )
+
+        accepted = (
+            not has_invalid
+            and is_sparse_symbol(symbol)
+            and _end_edge_accepted(symbol, query.interval, cached[-1]["date"], clock)
+        )
+        if not (has_invalid or continuous_gap(requested_last, clock, not accepted)):
+            return cached, False, None
+        tail_from = _tail_start(
+            cached, invalid_ts, lambda last: not continuous_gap(last, last)
+        )
+        return cached, True, tail_from
+
+    first_ts = cached[0]["date"]
     expected_start = _align_session_bound(
         start,
         interval_delta,
         query.extended_hours,
         ceiling=True,
     )
-    expected_end = _align_session_bound(
-        end,
-        interval_delta,
-        query.extended_hours,
-        ceiling=False,
-    )
     missing_start = not start_date_only and first_ts > expected_start
-    requested_last = end_exclusive - timedelta(seconds=1)
-    missing_end = not end_date_only and last_ts < expected_end
     has_interior_gap = any(
         current["date"].date() == following["date"].date()
         and following["date"] - current["date"] > interval_delta
         for current, following in zip(cached, cached[1:])
     )
-    has_session_gap = _has_session_gap(
-        cached,
-        start,
-        requested_last,
-        query.interval,
-        query.extended_hours,
-    )
-    if (
+
+    def edge_or_session_gap(end_ts: datetime, requested_end: datetime, end_only: bool):
+        """Return True when the tail or a session boundary is incomplete."""
+        expected_end = _align_session_bound(
+            end_ts, interval_delta, query.extended_hours, ceiling=False
+        )
+        missing_end = not end_only and cached[-1]["date"] < expected_end
+        return missing_end or _has_session_gap(
+            cached,
+            start,
+            requested_end,
+            query.interval,
+            query.extended_hours,
+        )
+
+    head_bad = missing_start or has_interior_gap
+    if not (
         has_invalid
-        or missing_start
-        or missing_end
-        or has_interior_gap
-        or has_session_gap
+        or head_bad
+        or edge_or_session_gap(end, requested_last, end_date_only)
     ):
-        return cached, True
-    return cached, False
+        return cached, False, None
+    if head_bad:
+        return cached, True, None
+    tail_from = _tail_start(
+        cached,
+        invalid_ts,
+        lambda last: not edge_or_session_gap(last, last, False),
+    )
+    return cached, True, tail_from
 
 
 def _upsert_intraday_rows(
@@ -410,7 +555,7 @@ def _upsert_intraday_rows(
         if isinstance(ts, str):
             # FMP returns "YYYY-MM-DD HH:MM:SS" for intraday.
             ts = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
-        is_extended = _is_extended_row(r, ts=ts)
+        is_extended = _is_extended_row(r, ts=ts, symbol=symbol)
         params_list.append(
             (
                 symbol,
@@ -444,7 +589,10 @@ def _is_extended_row(
     row: dict[str, Any],
     *,
     ts: datetime | None = None,
+    symbol: str | None = None,
 ) -> bool:
+    if is_24h_symbol(row.get("symbol") or symbol):
+        return False  # 24h assets have no regular/extended session split
     explicit = row.get("is_extended")
     if explicit is not None:
         return bool(explicit)
@@ -464,7 +612,9 @@ def _filter_fresh_rows(
     filtered = (
         rows
         if query.extended_hours
-        else [row for row in rows if not _is_extended_row(row)]
+        else [
+            row for row in rows if not _is_extended_row(row, symbol=str(query.symbol))
+        ]
     )
     start = _local_naive(query.start_date)
     end = _local_naive(query.end_date)
@@ -519,6 +669,128 @@ def _align_session_bound(
     if ceiling and remainder:
         steps += 1
     return origin + steps * interval
+
+
+def _floor_to_grid(value: datetime, delta: timedelta) -> datetime:
+    midnight = datetime.combine(value.date(), time())
+    return midnight + ((value - midnight) // delta) * delta
+
+
+_NEW_YORK = ZoneInfo("America/New_York")
+
+# A window that ended this long ago can no longer change.
+_HISTORICAL_WINDOW_AGE = timedelta(days=1)
+
+# (symbol, interval) -> (last cached bar, until): a refetch for that tail
+# returned nothing newer, so a sparse symbol with no recent trades is accepted
+# as current until the next interval boundary instead of refetching forever.
+_NO_NEW_BARS: dict[tuple[str, str], tuple[datetime, datetime]] = {}
+
+
+def _ny_now() -> datetime:
+    return datetime.now(_NEW_YORK).replace(tzinfo=None)
+
+
+def _note_no_new_bars(
+    symbol: str, interval: str, last_bar: datetime, now: datetime
+) -> None:
+    delta = _interval_delta(interval)
+    _NO_NEW_BARS[(symbol.upper(), interval)] = (
+        last_bar,
+        _floor_to_grid(now, delta) + delta,
+    )
+
+
+def _end_edge_accepted(
+    symbol: str, interval: str, last_bar: datetime, now: datetime
+) -> bool:
+    memo = _NO_NEW_BARS.get((symbol.upper(), interval))
+    return bool(memo and memo[0] == last_bar and now < memo[1])
+
+
+def _elapsed(earlier: datetime, later: datetime) -> timedelta:
+    """Elapsed time between naive New York labels, without the skipped hour.
+
+    The spring-forward hour does not exist in New York wall time, so bars
+    jump 01:55 -> 03:00. The fall-back repeat is not added back: duplicate
+    01:xx labels are one cache row, so the span is not a hole either.
+    """
+    zero = timedelta(0)
+    before = earlier.replace(tzinfo=_NEW_YORK).utcoffset() or zero
+    after = later.replace(tzinfo=_NEW_YORK).utcoffset() or zero
+    shift = after - before
+    return (later - earlier) - max(shift, zero)
+
+
+def _missing_open_time(
+    earlier: datetime, later: datetime, delta: timedelta
+) -> timedelta:
+    """Forex time between two bars that is open and not on a thin day."""
+    missing = timedelta(0)
+    point = earlier
+    while point < later:
+        if not forex_is_closed(point) and not forex_is_thin_day(point):
+            missing += delta
+        point += delta
+    return missing
+
+
+def _has_continuous_gap(
+    rows: list[dict[str, Any]],
+    *,
+    start: datetime,
+    end: datetime,
+    delta: timedelta,
+    symbol: str,
+    now: datetime,
+    check_end_edge: bool = True,
+) -> bool:
+    """Gap check for 24h assets: bars every ``delta`` while the market is open.
+
+    Crypto is open continuously. Forex skips its closures (weekly, plus the
+    New Year window). The grid is anchored at midnight, like the bars FMP
+    returns. Recorded data shows FMP omits some no-trade bars and publishes
+    the newest bar one to two intervals late. Holes and edge shortfalls up to
+    the tolerance (at least three intervals) are therefore accepted, which
+    also absorbs the publishing lag; forex holiday days are exempt; and bars
+    after ``now`` are not demanded. ``now`` is moved back to the last open
+    bar for forex, and bars are compared in elapsed time so the
+    spring-forward hour is not a hole. Date-only windows are checked at both
+    edges too (to end of day or ``now``), otherwise a stale cache would be a
+    HIT. Forex holes are measured as missing open time on non-thin days.
+    """
+    forex = classify_symbol(symbol) == "forex"
+    historical = now - end > _HISTORICAL_WINDOW_AGE
+    tolerances = gap_tolerances(symbol, delta, historical=historical)
+    first_start = forex_next_open(start) if forex else start
+    midnight = datetime.combine(first_start.date(), time())
+    expected_first = midnight + -(-(first_start - midnight) // delta) * delta
+    last_start = forex_last_open_bar_start(end, delta) if forex else end
+    if forex:
+        now = forex_last_open_bar_start(now, delta)
+    expected_last = min(
+        _floor_to_grid(last_start, delta),
+        _floor_to_grid(now, delta),
+    )
+    timestamps = [row["date"] for row in rows]
+
+    def shortfall(earlier: datetime, later: datetime) -> timedelta:
+        """Missing time between two instants: open, non-thin time for forex."""
+        if forex:
+            return _missing_open_time(earlier, later, delta)
+        return _elapsed(earlier, later)
+
+    if shortfall(expected_first, timestamps[0]) > tolerances.start:
+        return True
+    if check_end_edge and shortfall(timestamps[-1], expected_last) > tolerances.end:
+        return True
+    for current, following in zip(timestamps, timestamps[1:]):
+        expected_next = current + delta
+        if forex and forex_is_closed(expected_next):
+            expected_next = forex_next_open(expected_next)
+        if shortfall(expected_next, following) > tolerances.interior:
+            return True
+    return False
 
 
 def _has_session_gap(
@@ -614,15 +886,16 @@ def _invalidate_same_session_tail(
     if not isinstance(tail_ts, datetime):
         return
     current = now or datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
-    if tail_ts.date() != current.date():
-        return  # Prior-session bar; leave immutable.
-    _, market_close = _us_session_bounds(tail_ts.date())
-    session_close = time(20) if tail.get("is_extended") else market_close
-    if (
-        tail_ts.time() >= session_close
-        or tail_ts + _interval_delta(interval) <= current
-    ):
-        return
+    if tail_ts + _interval_delta(interval) <= current:
+        return  # Bar already finished.
+    if not is_24h_symbol(symbol):
+        if tail_ts.date() != current.date():
+            return  # Prior-session bar; leave immutable.
+        _, market_close = _us_session_bounds(tail_ts.date())
+        session_close = time(20) if tail.get("is_extended") else market_close
+        if tail_ts.time() >= session_close:
+            return
+    # 24h assets have no session close: any unfinished bar may still extend.
     sql = """
     UPDATE equity_intraday_historical
     SET is_valid = FALSE

@@ -81,33 +81,31 @@ def sample_query():
 @pytest.fixture
 def setup_test_tables(setup_test_database):
     """Set up test database tables before each test."""
-    import os
+    from openbb_fmp_cached.testing import SCRATCH_DATABASE
+    from openbb_fmp_cached.utils.database import database_override, execute_query
 
-    from openbb_fmp_cached.utils.database import execute_query
+    # No FMP_CACHE_TEST_MODE: it hard-codes the live openbb_fmp_cache_test DB
+    # (#1405). Scope the scratch database to this test only.
+    with database_override(SCRATCH_DATABASE):
+        # Clean up test data before each test
+        try:
+            execute_query(
+                "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
+                ("AAPL", "TEST%"),
+            )
+        except Exception:
+            pass  # Ignore cleanup errors
 
-    # Ensure test mode
-    os.environ["FMP_CACHE_TEST_MODE"] = "true"
-    os.environ["MYSQL_DATABASE"] = "openbb_fmp_cache_test"
+        yield
 
-    # Clean up test data before each test
-    try:
-        execute_query(
-            "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
-            ("AAPL", "TEST%"),
-        )
-    except Exception:
-        pass  # Ignore cleanup errors
-
-    yield
-
-    # Clean up test data after each test
-    try:
-        execute_query(
-            "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
-            ("AAPL", "TEST%"),
-        )
-    except Exception:
-        pass  # Ignore cleanup errors
+        # Clean up test data after each test (still inside the scratch scope)
+        try:
+            execute_query(
+                "DELETE FROM equity_historical WHERE symbol = %s OR symbol LIKE %s",
+                ("AAPL", "TEST%"),
+            )
+        except Exception:
+            pass  # Ignore cleanup errors
 
 
 class TestEquityHistoricalCachedFetcher:
@@ -150,6 +148,7 @@ class TestEquityHistoricalCachedFetcher:
 class TestGapDetectionLogic:
     """Test the intelligent gap detection system."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_analyze_cache_gaps_empty_cache(self, sample_query, setup_test_tables):
         """Test gap analysis with empty cache."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -165,6 +164,7 @@ class TestGapDetectionLogic:
         assert missing_ranges[0][0] >= sample_query.start_date
         assert missing_ranges[0][1] == sample_query.end_date
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_analyze_cache_gaps_complete_cache(self, sample_query, setup_test_tables):
         """Test gap analysis with complete cache coverage."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -294,6 +294,7 @@ class TestGapDetectionLogic:
         # May have minimal or no gaps (weekends/holidays excluded)
         assert len(missing_ranges) >= 0
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_analyze_cache_gaps_partial_cache(self, sample_query, setup_test_tables):
         """Test gap analysis with partial cache coverage."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -598,69 +599,37 @@ class TestMissingRangeDetection:
         in test_query_forwarding.py — catches the regression in the
         code, not just via a synthetic behavioral path.
         """
+        import ast
         import inspect
-        import re
+        import textwrap
 
         from openbb_fmp_cached.models import equity_historical
 
-        source_lines = inspect.getsource(
-            equity_historical._detect_missing_ranges
-        ).splitlines()
-
-        # Strip comments and docstring content — only look at executable
-        # lines. The buggy line was ``if start_date <= d <= end_date and
-        # _is_trading_day(d, set())`` inside the density-numerator
-        # comprehension; the fixed line uses ``... _is_trading_day(d,
-        # holidays)``. My own review comment on the fix mentions the
-        # buggy shape textually, so a naive ``substring in source``
-        # check false-positives on that comment.
-        code_lines = []
-        in_docstring = False
-        for line in source_lines:
-            stripped = line.strip()
-            # Skip line comments
-            if stripped.startswith("#"):
-                continue
-            # Toggle triple-quoted docstring blocks
-            if '"""' in stripped:
-                if in_docstring:
-                    in_docstring = False
-                    # Handle single-line docstrings too
-                    if stripped.count('"""') == 2:
-                        pass
-                    continue
-                else:
-                    in_docstring = True
-                    if stripped.count('"""') == 2:
-                        in_docstring = False
-                    continue
-            if in_docstring:
-                continue
-            code_lines.append(line)
-
-        code = "\n".join(code_lines)
-
-        # Now look for the buggy pattern in EXECUTABLE code only.
-        buggy_pattern = re.compile(r"_is_trading_day\s*\(\s*d\s*,\s*set\s*\(\s*\)\s*\)")
-        assert not buggy_pattern.search(code), (
-            "density numerator uses `_is_trading_day(d, set())` in "
-            "executable code — this is the pre-review-fix asymmetric-"
-            "holidays bug (PR #348 hunter P2). Cached bars on holidays "
-            "would inflate the numerator while the denominator excludes "
-            "those days, silently pushing density above the 0.9 threshold. "
-            "Use the same `holidays` variable both numerator and "
-            "denominator share via _get_basic_market_holidays."
+        tree = ast.parse(
+            textwrap.dedent(inspect.getsource(equity_historical._detect_missing_ranges))
         )
-
-        # Positive assertion: the source MUST reference `holidays` in the
-        # density numerator's `_is_trading_day` call.
-        good_pattern = re.compile(r"_is_trading_day\s*\(\s*d\s*,\s*holidays\s*\)")
-        assert good_pattern.search(code), (
-            "density numerator does not filter with `_is_trading_day(d, "
-            "holidays)` — the symmetric-filter fix (PR #348 review) requires "
-            "the numerator to use the same holiday set as _count_trading"
-            "_days_in_range's denominator."
-        )
+        numerator_calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_is_trading_day"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "d"
+        ]
+        assert (
+            numerator_calls
+        ), "density numerator no longer calls _is_trading_day(d, ...)"
+        for call in numerator_calls:
+            holidays_arg = call.args[1] if len(call.args) > 1 else None
+            assert (
+                isinstance(holidays_arg, ast.Name) and holidays_arg.id == "holidays"
+            ), (
+                "density numerator must pass the shared `holidays` variable "
+                "(not set() or a literal) so numerator and denominator filter "
+                "with the same holiday set (PR #348 review)."
+            )
 
 
 class TestTradingDayLogic:
@@ -707,7 +676,8 @@ class TestTradingDayLogic:
         holidays = _get_basic_market_holidays(2023, 2025)
 
         # Should have holidays for all years
-        assert date(2023, 1, 1) in holidays
+        # 2023-01-01 is a Sunday: NYSE observes New Year's Day on Monday 2023-01-02
+        assert date(2023, 1, 2) in holidays
         assert date(2024, 1, 1) in holidays
         assert date(2025, 1, 1) in holidays
 
@@ -718,6 +688,7 @@ class TestTradingDayLogic:
 class TestDatabaseOperations:
     """Test database storage and retrieval operations."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_store_in_database_cache(
         self, sample_query, sample_fmp_data, setup_test_tables
     ):
@@ -747,6 +718,7 @@ class TestDatabaseOperations:
         # Should not raise an error
         _store_in_database_cache(sample_query, [])
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_store_in_database_cache_invalid_dates(
         self, sample_query, setup_test_tables
     ):
@@ -790,6 +762,7 @@ class TestDatabaseOperations:
         # Should return dict with statistics key
         assert isinstance(stats, dict)
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_clean_old_cache(self, setup_test_tables):
         """Test cleaning old cache entries."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -836,6 +809,7 @@ class TestMultiSymbolSupport:
         assert "GOOGL" in symbols
         assert "MSFT" in symbols
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_mixed_cache_states(self, setup_test_tables):
         """Test handling symbols with different cache states."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -879,6 +853,7 @@ class TestMultiSymbolSupport:
 class TestErrorHandling:
     """Test error handling and fallback mechanisms."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_database_connection_resilience(self, setup_test_tables):
         """Test that database operations handle errors gracefully."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -894,6 +869,7 @@ class TestErrorHandling:
                 or "doesn't exist" in str(e).lower()
             )
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_cache_analysis_with_no_data(self, setup_test_tables):
         """Test cache analysis when no data exists."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -944,6 +920,7 @@ class TestErrorHandling:
 class TestPerformanceOptimizations:
     """Test performance-related optimizations."""
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_gap_detection_efficiency(self, setup_test_tables):
         """Test that gap detection efficiently identifies missing data ranges."""
         from openbb_fmp_cached.utils.database import execute_query
@@ -1159,6 +1136,7 @@ class TestHolidayGapFilling:
         assert christmas_record["_fill_source_date"] == "2024-12-26"
         assert christmas_record["close"] == 153.0
 
+    @pytest.mark.integration  # reaches the real MySQL DB; see #1405
     def test_filled_data_persists_in_database(self, setup_test_tables):
         """Test that filled data is correctly stored and retrieved from database."""
         from openbb_fmp_cached.utils.database import execute_query
