@@ -219,3 +219,11 @@ def test_every_hosted_sample_round_trips_through_the_server():
 
     assert asyncio.run(go()) == []
     assert (HOSTED / f"samples-{SNAPSHOT}").is_dir()
+
+
+def test_unrenderable_body_is_an_error_result_not_a_protocol_error():
+    deep = b"[" * 100_000 + b"]" * 100_000
+    up = RecordedUpstream({"/quote": UpstreamResponse(200, deep)})
+    result = _call(up, "quote", {"endpoint": "quote", "symbol": "AAPL"})
+    assert result.isError is True
+    assert "RecursionError" in result.content[0].text

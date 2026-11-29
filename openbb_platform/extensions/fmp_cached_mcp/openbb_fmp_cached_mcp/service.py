@@ -57,7 +57,7 @@ MAX_STORED_BODY_BYTES = 32 * 1024 * 1024
 #: Deterministic refusals: remembered briefly. Any other non-200 status
 #: (401/403/408/429/5xx/CDN 52x) is treated as transient: stale copy if held.
 _REFUSALS = {400, 402, 404}
-_EMPTY_BODIES = (b"[]", b"{}", b"")
+_EMPTY_BODIES = (b"[]", b"{}")  # b"" is caught earlier by _is_error_body
 
 
 @dataclass(frozen=True)

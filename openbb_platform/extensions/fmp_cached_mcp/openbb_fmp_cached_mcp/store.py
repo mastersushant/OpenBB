@@ -276,6 +276,16 @@ class Store:
             )
         return f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({marks}) {tail}"  # noqa: S608
 
+    def _insert_ignore_sql(
+        self, table: str, cols: list[str], keys: Iterable[str]
+    ) -> str:
+        marks = ", ".join(["%s"] * len(cols))
+        if self.db.dialect == "mysql":
+            verb, tail = "INSERT IGNORE", ""
+        else:
+            verb, tail = "INSERT", f" ON CONFLICT ({', '.join(keys)}) DO NOTHING"
+        return f"{verb} INTO {table} ({', '.join(cols)}) VALUES ({marks}){tail}"  # noqa: S608
+
     def _upsert(self, table: str, row: dict[str, Any], keys: Iterable[str]) -> None:
         sql = self._upsert_sql(table, list(row), keys)
         self.db.execute(sql, tuple(row.values()))
@@ -370,7 +380,15 @@ class Store:
                 "row_json": json.dumps(row, ensure_ascii=False),  # FMP key order
                 "fetched_at": now,
             }
-        self._upsert_many(FEED_ITEM_TABLE, list(items.values()), ("family", "item_id"))
+        # The id hashes the whole row, so a stored item can never differ: keep
+        # the first-seen fetched_at and let the driver batch the insert (#1313).
+        values = list(items.values())
+        if values:
+            cols = list(values[0])
+            self.db.executemany(
+                self._insert_ignore_sql(FEED_ITEM_TABLE, cols, ("family", "item_id")),
+                [tuple(r[c] for c in cols) for r in values],
+            )
 
     # -- maintenance ----------------------------------------------------------
 

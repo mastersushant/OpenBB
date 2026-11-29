@@ -97,6 +97,10 @@ def _build_fmp_endpoint(adjustment: str, interval: str) -> str:
         return _FMP_BASE + "historical-price-eod/non-split-adjusted"
     if adjustment == "splits_and_dividends":
         return _FMP_BASE + "historical-price-eod/dividend-adjusted"
+    if adjustment == "light":
+        # #1305: {symbol, date, price, volume}; same endpoint serves
+        # equity, commodity, crypto, forex and index symbols.
+        return _FMP_BASE + "historical-price-eod/light"
     # adjustment == "splits_only" — either daily EOD or one of the intraday
     # historical-chart endpoints.
     if interval == "1d":
@@ -108,6 +112,14 @@ def _build_fmp_endpoint(adjustment: str, interval: str) -> str:
             f"expected one of {sorted(_INTRADAY_ENDPOINTS) + ['1d']}"
         )
     return _FMP_BASE + endpoint
+
+
+def _normalize_light_row(row: dict) -> dict:
+    """Map an EOD-light row's ``price`` onto ``close`` (open/high/low stay absent)."""
+    if "price" in row:
+        price = row.pop("price")
+        row.setdefault("close", price)
+    return row
 
 
 class FMPCachedEquityHistoricalQueryParams(EquityHistoricalQueryParams):
@@ -127,12 +139,16 @@ class FMPCachedEquityHistoricalQueryParams(EquityHistoricalQueryParams):
         default="1d",
         description=QUERY_DESCRIPTIONS.get("interval", "Time interval of the data."),
     )
-    adjustment: Literal["splits_only", "splits_and_dividends", "unadjusted"] = Field(
+    adjustment: Literal[
+        "splits_only", "splits_and_dividends", "unadjusted", "light"
+    ] = Field(
         default="splits_only",
         description="The adjustment type for the data. "
         "'splits_only' is adjusted for splits only. "
         "'splits_and_dividends' is adjusted for both splits and dividends. "
-        "'unadjusted' is the raw, unadjusted data.",
+        "'unadjusted' is the raw, unadjusted data. "
+        "'light' is the daily-only EOD light variant (close and volume only; "
+        "open/high/low are null).",
     )
     include_dividends: bool = Field(
         default=True,
@@ -171,6 +187,10 @@ class FMPCachedEquityHistoricalData(EquityHistoricalData):
         "change_percent": "changePercent",
     }
 
+    # The ``light`` variant carries only price (-> close) and volume.
+    open: float | None = Field(default=None, description="The open price.")
+    high: float | None = Field(default=None, description="The high price.")
+    low: float | None = Field(default=None, description="The low price.")
     change: float | None = Field(
         default=None,
         description="Change in price.",
@@ -194,6 +214,13 @@ class FMPCachedEquityHistoricalData(EquityHistoricalData):
     def _normalize_percent(cls, v):
         """Normalize percent."""
         return v / 100 if v else None
+
+    @model_validator(mode="after")
+    def _ohlc_unless_light(self, info):
+        """open/high/low stay required unless the row comes from a light request."""
+        from openbb_fmp_cached.models.light_variant import require_ohlc_unless_light
+
+        return require_ohlc_unless_light(self, info)
 
 
 class FMPCachedEquityHistoricalFetcher(
@@ -372,7 +399,11 @@ class FMPCachedEquityHistoricalFetcher(
         logger.info(f"Returning {len(all_results)} total records for query")
 
         # Fetch and merge dividends if requested
-        if query.include_dividends and query.interval == "1d":
+        if (
+            query.include_dividends
+            and query.interval == "1d"
+            and query.adjustment != "light"
+        ):
             try:
                 dividend_map = await _fetch_dividends_from_fmp(
                     query, fmp_credentials, **kwargs
@@ -454,8 +485,9 @@ class FMPCachedEquityHistoricalFetcher(
         """Transform the raw data to FMPCachedEquityHistoricalData objects."""
         if not data:
             raise EmptyDataError("No data returned from FMP for the given query.")
+        context = {"eod_light": query.adjustment == "light"}
         return [
-            FMPCachedEquityHistoricalData.model_validate(d)
+            FMPCachedEquityHistoricalData.model_validate(d, context=context)
             for d in sorted(
                 data,
                 key=lambda x: (
@@ -1489,6 +1521,8 @@ async def _fetch_from_fmp_direct(
         elif data:
             for d in data:
                 d["symbol"] = symbol
+                if query.adjustment == "light":
+                    _normalize_light_row(d)
                 results.append(d)
 
     # Fetch data for all symbols
@@ -1631,6 +1665,9 @@ def _fetch_from_fmp_sync(
                 first,
                 last,
             )
+            if query.adjustment == "light":
+                for d in filtered:
+                    _normalize_light_row(d)
             results.extend(filtered)
 
     if not results:

@@ -203,6 +203,12 @@ class DatabaseConfig:
         return params
 
 
+def describe_db_error(exc: BaseException) -> str:
+    """Return ``"<ExceptionType> <code>"`` without the driver's message text."""
+    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+    return type(exc).__name__ + (f" {code}" if code is not None else "")
+
+
 class ConnectionPool:
     """Simple synchronous MySQL connection manager."""
 
@@ -230,7 +236,8 @@ class ConnectionPool:
         try:
             yield connection
         except Exception as e:
-            logger.error(f"MySQL connection error: {e}")
+            # The driver message can carry the DB user and host (#1313).
+            logger.error("MySQL connection error: %s", describe_db_error(e))
             raise
         finally:
             connection.close()

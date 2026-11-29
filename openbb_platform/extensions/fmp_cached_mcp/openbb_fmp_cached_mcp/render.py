@@ -56,14 +56,19 @@ class Rendered:
     is_error: bool
 
 
-def js_number(value: float | int) -> str:
+def js_number(  # noqa: PLR0911  # pylint: disable=too-many-return-statements
+    value: float | int,
+) -> str:
     """Format a number like JavaScript's ``Number.prototype.toString``."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
         if abs(value) <= MAX_SAFE_INTEGER:
             return str(value)
-        value = float(value)  # JSON.parse reads every number as a double
+        try:
+            value = float(value)  # JSON.parse reads every number as a double
+        except OverflowError:
+            return "null"  # beyond the double range -> Infinity -> "null"
     if not math.isfinite(value):
         return "null"  # JSON.stringify(NaN) === "null"
     if value == 0:
