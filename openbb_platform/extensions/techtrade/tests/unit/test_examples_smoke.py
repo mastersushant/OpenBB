@@ -23,18 +23,11 @@ specific router, add a targeted integration test that imports the real
 router and inspects its signature via ``inspect.signature`` — that lives
 outside this file's scope.
 
-Why monkeypatch the ``openbb`` module instead of the engine's ``_fetcher`` seams:
-the brief's Step 3 anticipated this gap. The live ``obb.techtrade.{scan, plan,
-export, simulate, validate}`` router signatures do NOT accept ``candidate_fetcher
-/ signal_fetcher / level_fetcher`` kwargs -- those seams live one layer deeper
-in ``engine/scan.py`` / ``engine/plan.py`` and are not plumbed through to the
-user-facing OBBject routes. Each example does ``from openbb import obb`` LAZILY
-inside ``main()``, so we monkeypatch ``sys.modules["openbb"]`` with a tiny shim
-whose ``obb.techtrade.*`` callables return fully-formed ``OBBject``-shaped
-``SimpleNamespace`` objects carrying real ``TradePlan`` / ``Order`` / ``Fill``
-instances. This mirrors the ``tests/unit/test_tune_router.py`` monkeypatch
-pattern (``_setup_tuned_dir`` swaps in fakes for ``pool_sector_ohlcv`` /
-``fit_segment`` / ``validate_plan``) and bypasses ``obb.build()`` entirely.
+Why monkeypatch the ``openbb`` module: ``from openbb import obb`` needs a built static package
+(``openbb.build()``) that unit tests avoid, so a tiny ``sys.modules["openbb"]`` shim stands in for
+``obb``. Since #73 the real ``plan`` / ``scan`` routers DO accept the engine seams, injected via
+``openbb_techtrade.engine.seams.inject_seams`` (see ``tests/unit/test_router_seams.py``), so the
+router-level wiring is tested without any shim; the shim here only replaces the ``obb`` facade.
 
 The third test additionally uses the ``builtins.__import__`` blocker pattern
 from ``tests/unit/test_backtest_bridge.py`` to force ``openbb_backtest`` absent,

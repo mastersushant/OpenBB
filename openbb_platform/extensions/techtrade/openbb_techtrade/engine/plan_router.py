@@ -83,9 +83,17 @@ def plan(
         OBBject whose ``results`` is a list[TradePlan], one per ranked signal.
     """
     from openbb_techtrade.engine.plan import build_plans
+    from openbb_techtrade.engine.seams import active_seams
 
     return OBBject(
-        results=build_plans(symbols=symbols, segment=segment, preset=preset, risk=risk, as_of=as_of)
+        results=build_plans(
+            symbols=symbols,
+            segment=segment,
+            preset=preset,
+            risk=risk,
+            as_of=as_of,
+            **active_seams("signal_fetcher", "level_fetcher"),
+        )
     )
 
 
@@ -226,8 +234,17 @@ def scan(
         actionable setup is found).
     """
     from openbb_techtrade.engine.scan import scan_segments
+    from openbb_techtrade.engine.seams import active_seams
 
-    return OBBject(results=scan_segments(
-        metric=metric, top_n=top_n, preset=preset, risk=risk,
-        as_of=as_of, simulate=simulate, limit=limit,
-    ))
+    return OBBject(
+        results=scan_segments(
+            metric=metric,
+            top_n=top_n,
+            preset=preset,
+            risk=risk,
+            as_of=as_of,
+            simulate=simulate,
+            limit=limit,
+            **active_seams(),
+        )
+    )
