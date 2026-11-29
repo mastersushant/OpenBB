@@ -158,6 +158,10 @@ CASSETTE_DIR = (
 )
 
 
+#: Cassettes not written because they would have carried the key (non-zero exit).
+SKIPPED_CASSETTES: list[str] = []
+
+
 def _load_key() -> str:
     key = os.environ.get("FMP_API_KEY", "")
     if not key:
@@ -201,7 +205,13 @@ def _scrub(text: str, key: str) -> str:
 
 
 def _cassette(
-    path: str, params: dict, status: int, raw: bytes, disposition: str, reason: str
+    path: str,
+    params: dict,
+    *,
+    status: int,
+    raw: bytes,
+    disposition: str,
+    reason: str,
 ):
     """Return a VCR (version 1) cassette for one recorded call; the key is masked."""
     query = urllib.parse.urlencode({**params, "apikey": "MOCK_API_KEY"})
@@ -242,10 +252,22 @@ def record(name: str, key: str) -> dict:
         stem = CASSETTES[name]
         CASSETTE_DIR.mkdir(parents=True, exist_ok=True)
         target = CASSETTE_DIR / f"test_fmp_cached_{stem}_fetcher_urllib3_v2.yaml"
-        text = yaml.safe_dump(_cassette(path, params, status, raw, disposition, reason))
+        text = yaml.safe_dump(
+            _cassette(
+                path,
+                params,
+                status=status,
+                raw=raw,
+                disposition=disposition,
+                reason=reason,
+            )
+        )
         # YAML keeps bodies as base64 (!!binary), so also look in the raw bytes.
         if key not in text and key.encode() not in raw:
             target.write_text(text, encoding="utf-8")
+        else:
+            SKIPPED_CASSETTES.append(target.name)
+            print(f"error: cassette {target.name} carried the key and was not written")
     body: object
     if raw.startswith(b"PK"):  # an XLSX workbook sent as a download
         body = {
@@ -298,8 +320,11 @@ def main() -> int:
         print(
             f"{name}: status={doc['status']} rows={size} truncated={doc['truncated']}"
         )
-    if leaked:
-        print(f"error: {leaked} fixture(s) contained the key and were not written")
+    if leaked or SKIPPED_CASSETTES:
+        print(
+            f"error: {leaked} fixture(s) and {len(SKIPPED_CASSETTES)} cassette(s) "
+            "contained the key and were not written"
+        )
         return 1
     return 0
 

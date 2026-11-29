@@ -203,6 +203,25 @@ class DatabaseConfig:
         return params
 
 
+_connect_timeout_override: ContextVar[float | None] = ContextVar(
+    "fmp_cached_connect_timeout", default=None
+)
+
+
+@contextmanager
+def short_connect_timeout(seconds: float):
+    """Connect with ``seconds`` as the connect timeout inside the block.
+
+    For best-effort writes (the raw store) that must not hang on a dead server;
+    every other caller keeps the driver default.
+    """
+    token = _connect_timeout_override.set(seconds)
+    try:
+        yield
+    finally:
+        _connect_timeout_override.reset(token)
+
+
 class ConnectionPool:
     """Simple synchronous MySQL connection manager."""
 
@@ -222,8 +241,10 @@ class ConnectionPool:
     @contextmanager
     def get_connection(self):
         """Get MySQL database connection (context manager)."""
+        timeout = _connect_timeout_override.get()
+        extra: dict[str, Any] = {} if timeout is None else {"connect_timeout": timeout}
         connection = pymysql.connect(
-            **self.connection_params,
+            **{**self.connection_params, **extra},
             cursorclass=pymysql.cursors.DictCursor,
             autocommit=True,
         )

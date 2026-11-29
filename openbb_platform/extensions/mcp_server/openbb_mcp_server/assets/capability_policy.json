@@ -459,6 +459,32 @@
       ]
     },
     {
+      "id": "fmp-cached-gap-routes",
+      "priority": 20,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "path_prefixes": [
+        "/api/v1/fmp_cached/employee_count",
+        "/api/v1/fmp_cached/financial_reports_xlsx",
+        "/api/v1/fmp_cached/house_trades_by_name",
+        "/api/v1/fmp_cached/insider_trading_latest",
+        "/api/v1/fmp_cached/insider_trading_reporting_name",
+        "/api/v1/fmp_cached/insider_trading_transaction_types",
+        "/api/v1/fmp_cached/press_releases_latest",
+        "/api/v1/fmp_cached/sec_company_search_cik",
+        "/api/v1/fmp_cached/sec_company_search_name",
+        "/api/v1/fmp_cached/sec_company_search_symbol",
+        "/api/v1/fmp_cached/senate_trades_by_name",
+        "/api/v1/fmp_cached/stock_news_latest"
+      ],
+      "disposition": "direct",
+      "access_class": "provider_read",
+      "admitted_profiles": [
+        "platform-standard",
+        "portfolio-read",
+        "portfolio-ops"
+      ]
+    },
+    {
       "id": "workspace-intelligence",
       "priority": 10,
       "scopes": ["live-intelligence-custom"],
@@ -622,6 +648,18 @@
         "review_triggers": ["provider registration added or removed", "command/model mapping changed", "persistence classification changed"],
         "implementation_state": "adapter_gap"
       },
+      "fmp-cached-gap-fetchers": {
+        "owner_issues": ["#1307 (12 missing fmp_cached fetchers: insider, news latest, SEC company search, congress by name, employees, 10-K xlsx)"],
+        "rationale": "Twelve read-only FMP routes that the MCP parity server already served from its raw store; they get the same provider_read grant as every other fmp_cached route, with their own fetchers, recorded fixtures and tests.",
+        "source_evidence": [
+          "openbb_platform/providers/fmp_cached/openbb_fmp_cached/models/mcp_gap_fetchers.py",
+          "openbb_platform/providers/fmp_cached/openbb_fmp_cached/utils/raw_response_store.py",
+          "openbb_platform/providers/fmp_cached/tests/test_gap_fetchers.py",
+          "openbb_platform/providers/fmp_cached/tests/test_raw_response_store.py"
+        ],
+        "review_triggers": ["gap route added or removed", "retention class changed", "raw store key or table changed"],
+        "implementation_state": "implemented_product"
+      },
       "portfolio-custom-api": {
         "owner_issues": ["#2172 Implement Portfolio adapter", "#2173 Verify Portfolio boundaries"],
         "rationale": "The reviewed adapter admits 15 sanitized analytics operations, permanently denies four raw private-data operations, and excludes six Workspace manifest, health, and selector helpers.",
@@ -718,6 +756,7 @@
       "deny-raw-portfolio-private": "portfolio-custom-api",
       "deny-portfolio-non-tools": "portfolio-custom-api",
       "core-provider-and-compute": "fmp-routing-waves",
+      "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
       "workspace-intelligence": "intelligence-widgets",
       "deny-unreviewed-core": "fmp-routing-waves",
       "deny-unreviewed-intelligence": "intelligence-widgets",

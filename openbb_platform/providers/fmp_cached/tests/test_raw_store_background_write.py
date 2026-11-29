@@ -10,8 +10,6 @@ import threading
 import pytest
 from openbb_fmp_cached.utils import raw_response_store as store
 
-pytestmark = pytest.mark.asyncio
-
 
 class BlockingWriter:
     """A writer that waits for the test before it finishes (a slow database)."""
@@ -42,6 +40,7 @@ def background(monkeypatch):
     return writer
 
 
+@pytest.mark.asyncio
 async def test_the_caller_is_not_held_by_a_slow_write(background):
     store.schedule_persist("grades", {"symbol": "AAPL"}, [{"symbol": "AAPL"}], b"[1]")
     # we get here while the write is still blocked
@@ -52,6 +51,7 @@ async def test_the_caller_is_not_held_by_a_slow_write(background):
     assert len(background.statements) == 1
 
 
+@pytest.mark.asyncio
 async def test_a_failing_background_write_is_logged_not_raised(background, caplog):
     def boom(*args, **kwargs):
         raise RuntimeError("secret-dsn-text")
@@ -65,6 +65,7 @@ async def test_a_failing_background_write_is_logged_not_raised(background, caplo
     assert [r for r in caplog.records if "not stored" in r.getMessage()]
 
 
+@pytest.mark.asyncio
 async def test_fetcher_returns_before_the_write_finishes(background, monkeypatch):
     import httpx
     from openbb_fmp_cached import fmp_cached_provider
@@ -90,4 +91,91 @@ async def test_fetcher_returns_before_the_write_finishes(background, monkeypatch
     assert background.statements == [], "the write has not finished yet"
     background.release.set()
     await store.drain()
+    assert len(background.statements) == 1
+
+
+# --- sync callers (obb.fmp_cached.* runs the coroutine in its own loop/portal) -------
+
+
+def _run_fetch_with_slow_writer(runner, background, monkeypatch):
+    import httpx
+    from openbb_fmp_cached import fmp_cached_provider
+
+    real = httpx.AsyncClient
+
+    class _Client(real):  # type: ignore[valid-type, misc]
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(
+                lambda request: httpx.Response(200, content=b'[{"symbol": "AAPL"}]')
+            )
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    fetcher = fmp_cached_provider.fetcher_dict["SearchName"]
+
+    async def call():
+        return await fetcher.aextract_data(
+            fetcher.transform_query({"query": "Apple"}), {"fmp_cached_api_key": "k"}
+        )
+
+    result: dict = {}
+
+    def target():
+        result["rows"] = runner(call)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout=3)
+    finished = not thread.is_alive()
+    background.release.set()  # let the slow write end, whatever happened
+    thread.join(timeout=5)
+    return finished, result
+
+
+def test_asyncio_run_does_not_wait_for_a_slow_write(background, monkeypatch):
+    """``asyncio.run`` joins the default executor on exit; our writer is not in it."""
+    finished, result = _run_fetch_with_slow_writer(
+        lambda call: asyncio.run(call()), background, monkeypatch
+    )
+    assert finished, "the sync caller was held by the background write"
+    assert result["rows"] == [{"symbol": "AAPL"}]
+
+
+def test_anyio_portal_does_not_wait_for_a_slow_write(background, monkeypatch):
+    anyio = pytest.importorskip("anyio")
+    from anyio.from_thread import start_blocking_portal
+
+    def runner(call):
+        with start_blocking_portal() as portal:
+            return portal.call(call)
+
+    finished, result = _run_fetch_with_slow_writer(runner, background, monkeypatch)
+    assert anyio is not None
+    assert finished, "the portal shutdown was held by the background write"
+    assert result["rows"] == [{"symbol": "AAPL"}]
+
+
+def test_the_write_still_happens_after_the_caller_returned(background, monkeypatch):
+    finished, _ = _run_fetch_with_slow_writer(
+        lambda call: asyncio.run(call()), background, monkeypatch
+    )
+    assert finished
+    deadline = 5.0
+    import time
+
+    end = time.monotonic() + deadline
+    while not background.statements and time.monotonic() < end:
+        time.sleep(0.05)
+    assert len(background.statements) == 1
+
+
+def test_drain_waits_only_for_writes_of_any_loop(background):
+    """A write scheduled from one loop can be drained from another."""
+    store.schedule_persist("grades", {"symbol": "A"}, [{"x": 1}], b"[1]")
+
+    async def later():
+        background.release.set()
+        await store.drain()
+
+    asyncio.run(later())
     assert len(background.statements) == 1

@@ -441,3 +441,14 @@ def test_table_creation_failure_backs_off_for_a_long_time(writer, clock, caplog,
 
 def test_table_backoff_is_longer_than_the_connection_backoff():
     assert store.TABLES_RETRY_S >= 10 * 60 > store.STORE_RETRY_S
+
+
+def test_an_outage_while_creating_tables_backs_off_briefly(writer, clock):
+    """An unreachable server clears by itself: 60 s, not the 10-minute DDL wait."""
+    writer.ensure_fail = OperationalError(2003)
+    row = [{"symbol": "AAPL"}]
+    assert not store.persist_raw_response("grades", {"symbol": "A"}, row, now=_NOW)
+    clock["t"] += store.STORE_RETRY_S + 1
+    writer.ensure_fail = None
+    assert store.persist_raw_response("grades", {"symbol": "B"}, row, now=_NOW)
+    assert writer.tables_ensured == 2

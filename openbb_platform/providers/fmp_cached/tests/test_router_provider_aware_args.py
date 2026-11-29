@@ -111,49 +111,53 @@ SHARED_MODEL = "IncomeStatementAsReported"
 @pytest.mark.parametrize(
     "module", [m for _, m in ROUTERS], ids=[name for name, _ in ROUTERS]
 )
-async def test_without_a_provider_the_effective_default_provider_decides(
-    module, monkeypatch
-):
-    """No ``provider``: validate like the provider the command would then use.
+async def test_without_a_provider_the_first_provider_of_the_route_decides(module):
+    """No ``provider``: validate like the route's first provider.
 
-    That is the user's configured default for the command, else the first provider
-    of the route (``fmp`` for shared models). A cached-only argument is therefore a
-    422 unless the effective provider is ``fmp_cached``.
+    A model both providers serve starts with ``fmp`` (strict), so a cached-only
+    argument is a 422; a cached-only model starts with ``fmp_cached``.
     """
     from fastapi import HTTPException
-    from openbb_fmp_cached.routers import _provider_choice
 
-    check = _dependency(module, {"symbol"}, {"symbol", "limit"}, SHARED_MODEL)
-    monkeypatch.setattr(_provider_choice, "_configured_default", lambda path: None)
-    with pytest.raises(HTTPException) as strict:
-        await check(_request(symbol="A", limit="5"))
-    assert strict.value.detail == "Unknown query arguments: limit"
-    await check(_request(symbol="A"))
-
-    monkeypatch.setattr(
-        _provider_choice, "_configured_default", lambda path: "fmp_cached"
-    )
-    await check(_request(symbol="A", limit="5"))
+    strict = _dependency(module, {"symbol"}, {"symbol", "limit"}, SHARED_MODEL)
+    with pytest.raises(HTTPException) as shared:
+        await strict(_request(symbol="A", limit="5"))
+    assert shared.value.detail == "Unknown query arguments: limit"
+    await strict(_request(symbol="A"))
     with pytest.raises(HTTPException) as unknown:
-        await check(_request(symbol="A", bogus="1"))
+        await strict(_request(symbol="A", bogus="1"))
     assert unknown.value.detail == "Unknown query arguments: bogus"
+
+    cached_only = _dependency(
+        module, {"symbol"}, {"symbol", "limit"}, "InsiderTradingLatest"
+    )
+    await cached_only(_request(symbol="A", limit="5"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "module", [m for _, m in ROUTERS], ids=[name for name, _ in ROUTERS]
 )
-async def test_an_explicit_provider_always_wins(module, monkeypatch):
+async def test_an_explicit_provider_always_wins(module):
     from fastapi import HTTPException
-    from openbb_fmp_cached.routers import _provider_choice
 
-    monkeypatch.setattr(
-        _provider_choice, "_configured_default", lambda path: "fmp_cached"
-    )
     check = _dependency(module, {"symbol"}, {"symbol", "limit"}, SHARED_MODEL)
     with pytest.raises(HTTPException):
         await check(_request(symbol="A", limit="5", provider="fmp"))
     await check(_request(symbol="A", limit="5", provider="fmp_cached"))
+
+
+def test_no_settings_file_is_read_per_request(monkeypatch):
+    """The effective provider needs no ``UserService`` lookup."""
+    from openbb_core.app.service import user_service
+    from openbb_fmp_cached.routers import _provider_choice
+
+    def boom(*args, **kwargs):
+        raise AssertionError("UserService must not be touched per request")
+
+    monkeypatch.setattr(user_service.UserService, "__init__", boom)
+    assert not hasattr(_provider_choice, "_configured_default")
+    assert _provider_choice.effective_provider(_request(), SHARED_MODEL) == "fmp"
 
 
 def test_route_provider_order_and_unresolvable_models():

@@ -22,6 +22,7 @@ the answer that was already fetched.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import datetime as dt
 import gzip
 import hashlib
@@ -40,6 +41,8 @@ FEED_ITEM_TABLE = "fmp_mcp_feed_item"
 #: Seconds without a write attempt after the database proved unreachable
 #: (the MCP server backs off the same way).
 STORE_RETRY_S = 60
+#: Connect timeout of the best-effort store writes (the driver default is 10 s).
+WRITE_CONNECT_TIMEOUT_S = 2.0
 #: Back-off after the store tables could not be created (no CREATE privilege,
 #: table missing): an operator has to act, so do not retry every request.
 TABLES_RETRY_S = 600
@@ -337,25 +340,29 @@ class _MySqlWriter:
         """Create the three store tables once per process."""
         if self._ready:
             return
-        # pylint: disable-next=import-outside-toplevel
+        # pylint: disable=import-outside-toplevel
+        from openbb_fmp_cached.utils import database
         from openbb_fmp_cached.utils.cache_schema import create_fmp_mcp_tables
 
-        create_fmp_mcp_tables()
+        with database.short_connect_timeout(WRITE_CONNECT_TIMEOUT_S):
+            create_fmp_mcp_tables()
         self._ready = True
 
     def execute(self, sql: str, params: tuple = ()) -> Any:
         """Run one statement on the pool."""
         # pylint: disable-next=import-outside-toplevel
-        from openbb_fmp_cached.utils.database import execute_query
+        from openbb_fmp_cached.utils import database
 
-        return execute_query(sql, params)
+        with database.short_connect_timeout(WRITE_CONNECT_TIMEOUT_S):
+            return database.execute_query(sql, params)
 
     def executemany(self, sql: str, rows: list[tuple]) -> Any:
         """Run one statement for many rows on the pool."""
         # pylint: disable-next=import-outside-toplevel
-        from openbb_fmp_cached.utils.database import execute_many
+        from openbb_fmp_cached.utils import database
 
-        return execute_many(sql, rows)
+        with database.short_connect_timeout(WRITE_CONNECT_TIMEOUT_S):
+            return database.execute_many(sql, rows)
 
 
 _WRITER: Writer = _MySqlWriter()
@@ -522,11 +529,13 @@ def persist_raw_response(  # pylint: disable=too-many-locals
     try:
         _WRITER.ensure_tables()
     except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
-        _BREAKER.until = _monotonic() + TABLES_RETRY_S
+        # An outage clears by itself; a privilege or DDL error needs an operator.
+        wait = STORE_RETRY_S if _is_outage(exc) else TABLES_RETRY_S
+        _BREAKER.until = _monotonic() + wait
         logger.warning(
             "fmp_cached store tables unavailable (%s); not writing for %ss",
             type(exc).__name__,
-            TABLES_RETRY_S,
+            wait,
         )
         return False
     try:
@@ -583,31 +592,38 @@ def persist_raw_response(  # pylint: disable=too-many-locals
 #: Write in the background (the answer is returned first). Tests that inspect the
 #: writer right after a fetch set this to False, or ``await drain()``.
 BACKGROUND_WRITES = True
-_PENDING: set[asyncio.Task] = set()
+#: One long-lived writer thread. It is deliberately not the event loop's default
+#: executor: ``asyncio.run`` and anyio's blocking portal join that one on exit, so
+#: a slow database would delay every synchronous ``obb`` call.
+_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="fmp-cached-store"
+)
+_PENDING: set[concurrent.futures.Future] = set()
 
 
-def _on_done(task: asyncio.Task) -> None:
-    _PENDING.discard(task)
-    if not task.cancelled() and task.exception() is not None:
+def _on_done(future: concurrent.futures.Future) -> None:
+    _PENDING.discard(future)
+    if not future.cancelled() and future.exception() is not None:
         # Only the type: driver messages can carry credentials.
         logger.warning(
             "fmp_cached store: background write not stored (%s)",
-            type(task.exception()).__name__,
+            type(future.exception()).__name__,
         )
 
 
 def schedule_persist(
     path: str, params: Mapping[str, Any], rows: list[Any], body: bytes | None
 ) -> None:
-    """Write ``rows`` in a worker thread without making the caller wait."""
-    task = asyncio.get_running_loop().create_task(
-        asyncio.to_thread(persist_raw_response, path, params, rows, body=body)
-    )
-    _PENDING.add(task)  # keep a strong reference until it finishes
-    task.add_done_callback(_on_done)
+    """Queue a write on the store thread; the caller never waits for it."""
+    future = _EXECUTOR.submit(persist_raw_response, path, params, rows, body=body)
+    _PENDING.add(future)
+    future.add_done_callback(_on_done)
 
 
 async def drain() -> None:
-    """Wait for every scheduled write (shutdown and tests)."""
-    while _PENDING:
-        await asyncio.gather(*list(_PENDING), return_exceptions=True)
+    """Wait for every queued write (tests, orderly shutdown), from any loop."""
+    pending = list(_PENDING)
+    if pending:
+        await asyncio.gather(
+            *(asyncio.wrap_future(f) for f in pending), return_exceptions=True
+        )
