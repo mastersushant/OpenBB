@@ -21,6 +21,7 @@ create_fallback_fetcher_class-wrapped tier-2 version).
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from typing import Any
@@ -166,7 +167,9 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     getattr(query, f"_{name}_date_only", False),
                 )
             try:
-                cached_rows, has_gap = _analyze_intraday_cache(single_query)
+                cached_rows, has_gap, tail_from = _analyze_intraday_cache_detail(
+                    single_query
+                )
             except Exception as exc:
                 logger.warning(
                     f"Intraday cache analysis failed for {symbol}: {exc}; "
@@ -185,8 +188,17 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     f"Cache MISS/PARTIAL for {symbol} intraday ({query.interval}); "
                     f"fetching from FMP"
                 )
+                fetch_query = single_query
+                if tail_from is not None:
+                    # Only the unfinished/missing tail is wrong: refetch from
+                    # the last valid bar instead of the whole window.
+                    fetch_query = _narrow_query(single_query, tail_from)
+                    logger.info(
+                        f"Tail-only refetch for {symbol} from {tail_from} "
+                        f"({query.interval})"
+                    )
                 fresh = await FMPEquityIntradayHistoricalFetcher.aextract_data(
-                    single_query, fmp_credentials, **kwargs
+                    fetch_query, fmp_credentials, **kwargs
                 )
                 persisted = False
                 if fresh:
@@ -201,6 +213,10 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     # Re-read now-complete range from cache so
                     # tail-invalidation applies consistently to fresh writes.
                     cached_rows, _ = _analyze_intraday_cache(single_query)
+                elif tail_from is not None:
+                    cached_rows = _merge_tail(
+                        cached_rows, _filter_fresh_rows(fresh, fetch_query)
+                    )
                 else:
                     cached_rows = _filter_fresh_rows(fresh, single_query)
             else:
@@ -271,7 +287,72 @@ def _analyze_intraday_cache(
     *,
     now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Return (cached_rows, has_gap).
+    """Return (cached_rows, has_gap); see ``_analyze_intraday_cache_detail``."""
+    cached, has_gap, _ = _analyze_intraday_cache_detail(query, now=now)
+    return cached, has_gap
+
+
+def _narrow_query(
+    query: FMPCachedEquityIntradayHistoricalQueryParams, start: datetime
+) -> FMPCachedEquityIntradayHistoricalQueryParams:
+    narrowed = FMPCachedEquityIntradayHistoricalQueryParams(
+        symbol=query.symbol,
+        interval=query.interval,
+        start_date=start,
+        end_date=query.end_date,
+        extended_hours=query.extended_hours,
+    )
+    object.__setattr__(narrowed, "_start_date_date_only", False)
+    object.__setattr__(
+        narrowed,
+        "_end_date_date_only",
+        getattr(query, "_end_date_date_only", False),
+    )
+    return narrowed
+
+
+def _row_ts(row: dict[str, Any]) -> datetime | None:
+    value = row.get("date") or row.get("ts")
+    if isinstance(value, str):
+        value = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    return value if isinstance(value, datetime) else None
+
+
+def _merge_tail(
+    cached: list[dict[str, Any]], tail: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Merge cached valid bars with the refetched tail (tail wins on a shared ts)."""
+    merged = {_row_ts(row): row for row in cached}
+    merged.update({_row_ts(row): row for row in tail})
+    return [merged[ts] for ts in sorted(k for k in merged if k is not None)]
+
+
+def _tail_start(
+    cached: list[dict[str, Any]],
+    invalid_ts: list[datetime],
+    head_is_clean: Callable[[datetime], bool],
+) -> datetime | None:
+    """Return where to refetch when only the tail is wrong, else ``None``.
+
+    Requires every invalid row to lie after the last valid bar and the valid
+    rows up to that bar to have no start, interior or session problem.
+    """
+    last_valid = cached[-1]["date"]
+    if any(ts <= last_valid for ts in invalid_ts):
+        return None
+    return last_valid if head_is_clean(last_valid) else None
+
+
+def _analyze_intraday_cache_detail(
+    query: FMPCachedEquityIntradayHistoricalQueryParams,
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], bool, datetime | None]:
+    """Return (cached_rows, has_gap, tail_from).
+
+    ``tail_from`` is set when the only problem is an invalid/unfinished tail
+    or a tail shortfall: the caller may refetch from that timestamp instead
+    of the whole window. Any start or interior problem leaves it ``None``.
 
     Simple gap detection: any-gap-in-range triggers a refetch of the full
     range from FMP. Intraday bar counts are impractical to enumerate ahead
@@ -299,7 +380,7 @@ def _analyze_intraday_cache(
     end = _local_naive(query.end_date)
     if start is None or end is None:
         # No range constraint — treat as cache miss so we fetch fresh.
-        return [], True
+        return [], True, None
     end_date_only = getattr(query, "_end_date_date_only", False)
     start_date_only = getattr(query, "_start_date_date_only", False)
     end_exclusive = (
@@ -318,13 +399,13 @@ def _analyze_intraday_cache(
         ),
     )
     if not rows:
-        return [], True
+        return [], True, None
 
     cached: list[dict[str, Any]] = []
-    has_invalid = False
+    invalid_ts: list[datetime] = []
     for row in rows:
         if not row["is_valid"]:
-            has_invalid = True
+            invalid_ts.append(row["ts"])
             continue
         cached.append(
             {
@@ -349,56 +430,75 @@ def _analyze_intraday_cache(
                 "is_extended": bool(row["is_extended"]),
             }
         )
+    has_invalid = bool(invalid_ts)
     if not cached:
-        return [], True
+        return [], True, None
     interval_delta = _interval_delta(query.interval)
+    requested_last = end_exclusive - timedelta(seconds=1)
     if is_24h_symbol(query.symbol):
-        return cached, has_invalid or _has_continuous_gap(
-            cached,
-            start=start,
-            end=end_exclusive - timedelta(seconds=1),
-            delta=interval_delta,
-            symbol=str(query.symbol),
-            now=now or datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None),
+        symbol = str(query.symbol)
+        clock = now or datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
+
+        def continuous_gap(end_ts: datetime, at: datetime) -> bool:
+            return _has_continuous_gap(
+                cached,
+                start=start,
+                end=end_ts,
+                delta=interval_delta,
+                symbol=symbol,
+                now=at,
+            )
+
+        if not (has_invalid or continuous_gap(requested_last, clock)):
+            return cached, False, None
+        tail_from = _tail_start(
+            cached, invalid_ts, lambda last: not continuous_gap(last, last)
         )
-    # Coverage check — earliest & latest cached bar bracket the requested range.
-    first_ts, last_ts = cached[0]["date"], cached[-1]["date"]
+        return cached, True, tail_from
+
+    first_ts = cached[0]["date"]
     expected_start = _align_session_bound(
         start,
         interval_delta,
         query.extended_hours,
         ceiling=True,
     )
-    expected_end = _align_session_bound(
-        end,
-        interval_delta,
-        query.extended_hours,
-        ceiling=False,
-    )
     missing_start = not start_date_only and first_ts > expected_start
-    requested_last = end_exclusive - timedelta(seconds=1)
-    missing_end = not end_date_only and last_ts < expected_end
     has_interior_gap = any(
         current["date"].date() == following["date"].date()
         and following["date"] - current["date"] > interval_delta
         for current, following in zip(cached, cached[1:])
     )
-    has_session_gap = _has_session_gap(
-        cached,
-        start,
-        requested_last,
-        query.interval,
-        query.extended_hours,
-    )
-    if (
+
+    def edge_or_session_gap(end_ts: datetime, requested_end: datetime, end_only: bool):
+        """Return True when the tail or a session boundary is incomplete."""
+        expected_end = _align_session_bound(
+            end_ts, interval_delta, query.extended_hours, ceiling=False
+        )
+        missing_end = not end_only and cached[-1]["date"] < expected_end
+        return missing_end or _has_session_gap(
+            cached,
+            start,
+            requested_end,
+            query.interval,
+            query.extended_hours,
+        )
+
+    head_bad = missing_start or has_interior_gap
+    if not (
         has_invalid
-        or missing_start
-        or missing_end
-        or has_interior_gap
-        or has_session_gap
+        or head_bad
+        or edge_or_session_gap(end, requested_last, end_date_only)
     ):
-        return cached, True
-    return cached, False
+        return cached, False, None
+    if head_bad:
+        return cached, True, None
+    tail_from = _tail_start(
+        cached,
+        invalid_ts,
+        lambda last: not edge_or_session_gap(last, last, False),
+    )
+    return cached, True, tail_from
 
 
 def _upsert_intraday_rows(

@@ -754,3 +754,179 @@ def test_spring_forward_does_not_create_an_edge_shortfall():
         )[1]
         is False
     )
+
+
+# --------------------------------------------------------------------------
+# tail-only refetch (item 7)
+# --------------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+from unittest.mock import AsyncMock  # noqa: E402
+
+FETCH = "FMPEquityIntradayHistoricalFetcher"
+
+
+def _query(symbol, interval, start, end):
+    q = ei.FMPCachedEquityIntradayHistoricalQueryParams(
+        symbol=symbol,
+        interval=interval,
+        start_date=start,
+        end_date=end,
+        extended_hours=False,
+    )
+    for name in ("start_date", "end_date"):
+        object.__setattr__(q, f"_{name}_date_only", False)
+    return q
+
+
+def _detail(symbol, interval, start, end, rows, now):
+    q = _query(symbol, interval, start, end)
+    with patch(EXEC, return_value=rows):
+        return ei._analyze_intraday_cache_detail(q, now=now)
+
+
+def _fresh(symbol, start, end, step=timedelta(minutes=1)):
+    out, ts = [], start
+    while ts <= end:
+        out.append(
+            {
+                "symbol": symbol,
+                "date": ts.strftime("%Y-%m-%d %H:%M:%S"),
+                "open": 1.0,
+                "high": 1.0,
+                "low": 1.0,
+                "close": 1.0,
+                "volume": 1,
+            }
+        )
+        ts += step
+    return out
+
+
+def _run_extract(symbol, interval, start, end, db_rows, fresh, *, persisted=False):
+    """Run aextract_data against a fake DB; return (rows, fetch_queries)."""
+    q = _query(symbol, interval, start, end)
+    fetch = AsyncMock(return_value=fresh)
+    reads = (
+        db_rows
+        if isinstance(db_rows, list) and db_rows and isinstance(db_rows[0], list)
+        else [db_rows]
+    )
+    with (
+        patch(EXEC, side_effect=reads + [reads[-1]] * 3),
+        patch.object(ei, "init_database"),
+        patch.object(getattr(ei, FETCH), "aextract_data", fetch),
+        patch.object(ei, "_safe_upsert_intraday_rows", return_value=persisted),
+        patch.object(ei, "_invalidate_same_session_tail"),
+    ):
+        rows = asyncio.run(
+            ei.FMPCachedEquityIntradayHistoricalFetcher.aextract_data(q, None)
+        )
+    return rows, [c.args[0] for c in fetch.call_args_list]
+
+
+def _invalidate_last(rows):
+    rows = [dict(r) for r in rows]
+    rows[-1]["is_valid"] = False
+    return rows
+
+
+def test_unfinished_tail_btc_1min_30_day_window_refetches_only_the_tail():
+    start, end = D(2025, 1, 1, 0, 0), D(2025, 1, 30, 12, 0)
+    now = D(2025, 1, 30, 12, 0, 30)
+    cached = _invalidate_last(_bars("BTCUSD", "1min", start, end))
+    _, gap, tail = _detail("BTCUSD", "1min", start, end, cached, now)
+    assert gap is True and tail == D(2025, 1, 30, 11, 59)
+    fresh = _fresh("BTCUSD", D(2025, 1, 30, 11, 59), end)
+    rows, fetches = _run_extract("BTCUSD", "1min", start, end, cached, fresh)
+    assert len(fetches) == 1
+    assert fetches[0].start_date == D(2025, 1, 30, 11, 59)  # not Jan 1
+    assert fetches[0].end_date == end
+    stamps = [str(r["date"]) for r in rows]
+    assert len(rows) == len(cached)  # merged: old valid bars + refetched tail
+    assert stamps[-1].endswith("12:00:00") and len(set(stamps)) == len(stamps)
+
+
+def test_tail_refetch_rereads_the_cache_when_the_write_persisted():
+    start, end = D(2025, 1, 29, 0, 0), D(2025, 1, 30, 12, 0)
+    full = _bars("BTCUSD", "1min", start, end)
+    stale = _invalidate_last(full)
+    rows, fetches = _run_extract(
+        "BTCUSD",
+        "1min",
+        start,
+        end,
+        [stale, full],
+        _fresh("BTCUSD", end, end),
+        persisted=True,
+    )
+    assert fetches[0].start_date == D(2025, 1, 30, 11, 59)
+    assert len(rows) == len(full)
+
+
+def test_tail_shortfall_without_invalid_rows_also_narrows():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 23, 55)
+    rows = _synthetic("BTCUSD", start, D(2025, 1, 6, 9, 55))
+    _, gap, tail = _detail("BTCUSD", "5min", start, end, rows, D(2025, 1, 6, 15, 0))
+    assert gap is True and tail == D(2025, 1, 6, 9, 55)
+
+
+def test_interior_gap_keeps_the_full_range_refetch():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0)
+    rows = _invalidate_last(
+        _synthetic(
+            "BTCUSD",
+            start,
+            end,
+            skip=lambda t: D(2025, 1, 6, 4, 0) <= t < D(2025, 1, 6, 6, 0),
+        )
+    )
+    _, gap, tail = _detail("BTCUSD", "5min", start, end, rows, D(2025, 1, 6, 12, 1))
+    assert gap is True and tail is None
+    _, fetches = _run_extract(
+        "BTCUSD", "5min", start, end, rows, _fresh("BTCUSD", start, end)
+    )
+    assert fetches[0].start_date == start
+
+
+def test_invalid_row_before_the_last_valid_bar_keeps_the_full_range_refetch():
+    # sparse symbol: interior holes are invisible, so the invalid row decides
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0)
+    rows = _synthetic("ADAUSD", start, end)
+    rows[10]["is_valid"] = False
+    _, gap, tail = _detail("ADAUSD", "5min", start, end, rows, D(2025, 1, 6, 12, 1))
+    assert gap is True and tail is None
+
+
+def test_missing_start_keeps_the_full_range_refetch():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0)
+    rows = _invalidate_last(_synthetic("BTCUSD", D(2025, 1, 6, 3, 0), end))
+    _, gap, tail = _detail("BTCUSD", "5min", start, end, rows, D(2025, 1, 6, 12, 1))
+    assert gap is True and tail is None
+
+
+def test_all_rows_invalid_or_empty_cache_is_a_full_refetch():
+    start, end = D(2025, 1, 6, 0, 0), D(2025, 1, 6, 1, 0)
+    rows = [dict(r, is_valid=False) for r in _synthetic("BTCUSD", start, end)]
+    assert _detail("BTCUSD", "5min", start, end, rows, FAR)[1:] == (True, None)
+    assert _detail("BTCUSD", "5min", start, end, [], FAR)[1:] == (True, None)
+
+
+def test_equity_unfinished_tail_narrows_and_equity_interior_gap_does_not():
+    start, end = D(2026, 7, 8, 9, 30), D(2026, 7, 8, 15, 55)
+    rows = _invalidate_last(_bars("AAPL", "5min", start, end))
+    _, gap, tail = _detail("AAPL", "5min", start, end, rows, FAR)
+    assert gap is True and tail == D(2026, 7, 8, 15, 50)
+    holed = _invalidate_last(
+        _bars(
+            "AAPL",
+            "5min",
+            start,
+            end,
+            skip=lambda t: D(2026, 7, 8, 11, 0) <= t < D(2026, 7, 8, 12, 0),
+        )
+    )
+    _, gap, tail = _detail("AAPL", "5min", start, end, holed, FAR)
+    assert gap is True and tail is None
+    clean = _bars("AAPL", "5min", start, end)
+    assert _detail("AAPL", "5min", start, end, clean, FAR)[1:] == (False, None)
