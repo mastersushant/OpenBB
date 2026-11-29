@@ -60,9 +60,7 @@ def _tools(seen=None):
         (seen if seen is not None else []).append(kw)
         return {"movers": ["MSFT"]}
 
-    mk = lambda n, d=None: ToolSchema(  # noqa: E731
-        name=n, description=n, input_schema={"type": "object"}, dispatch=d
-    )
+    mk = lambda n, d=None: ToolSchema(name=n, description=n, input_schema={"type": "object"}, dispatch=d)  # noqa: E731
     return [
         mk("get_movers", movers),
         mk("submit_daily_plan"),
@@ -119,9 +117,7 @@ def test_model_id_configurable(monkeypatch):
     _run(client)
     assert client.calls[0]["model"] == "claude-haiku-5-5"
     client = FakeClient(_resp([_tu("t", "submit_daily_plan")]))
-    ClaudeAgentBackend(client=client, model="claude-x").run_turn(
-        "s", "u", _tools(), "submit_daily_plan"
-    )
+    ClaudeAgentBackend(client=client, model="claude-x").run_turn("s", "u", _tools(), "submit_daily_plan")
     assert client.calls[0]["model"] == "claude-x"
 
 
@@ -165,9 +161,7 @@ def test_never_submits_exhausts_iterations():
 
 
 def test_over_cap_usage_falls_back_via_caps():
-    client = FakeClient(
-        _resp([_tu("t", "submit_daily_plan")], tin=PRE_OPEN_CAPS.max_input + 1)
-    )
+    client = FakeClient(_resp([_tu("t", "submit_daily_plan")], tin=PRE_OPEN_CAPS.max_input + 1))
     tc = _run(client)
     with pytest.raises(AgentUnavailable):
         enforce_token_caps(tc, PRE_OPEN_CAPS)
@@ -176,9 +170,7 @@ def test_over_cap_usage_falls_back_via_caps():
 def test_request_max_tokens_not_lowered_to_caps():
     """F1: per-request max_tokens >= cap; cap enforced on summed usage."""
     for caps in (PRE_OPEN_CAPS, POST_CLOSE_CAPS):
-        client = FakeClient(
-            _resp([_tu("t", "submit_daily_plan")], tout=caps.max_output)
-        )
+        client = FakeClient(_resp([_tu("t", "submit_daily_plan")], tout=caps.max_output))
         _run(client, max_tokens=caps.max_output)
         sent = client.calls[0]["max_tokens"]
         assert sent >= caps.max_output
@@ -320,15 +312,38 @@ def test_base_url_env_reaches_client(spy_sdk, monkeypatch):
 
 
 def test_base_url_arg_beats_env(spy_sdk, monkeypatch):
-    monkeypatch.setenv("OPENBB_FMP_TRADING_AGENT_BASE_URL", "http://env.invalid")
-    ClaudeAgentBackend(base_url="http://arg.invalid")
-    assert spy_sdk.last_kwargs["base_url"] == "http://arg.invalid"
+    monkeypatch.setenv("OPENBB_FMP_TRADING_AGENT_BASE_URL", "https://env.invalid")
+    ClaudeAgentBackend(base_url="https://arg.invalid")
+    assert spy_sdk.last_kwargs["base_url"] == "https://arg.invalid"
 
 
 @pytest.mark.parametrize("bad", ["ftp://x", "127.0.0.1:4000", "file:///etc/x"])
 def test_base_url_must_be_http(spy_sdk, bad):
     with pytest.raises(AgentUnavailable):
         ClaudeAgentBackend(base_url=bad)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["https://user:SECRETPW@proxy.example/v1", "http://user:SECRETPW@127.0.0.1:4000", "https://tok@proxy.example"],
+)
+def test_base_url_rejects_userinfo_without_echo(spy_sdk, bad):
+    with pytest.raises(AgentUnavailable) as exc:
+        ClaudeAgentBackend(base_url=bad)
+    assert "SECRETPW" not in str(exc.value)
+    assert "tok@" not in str(exc.value)
+
+
+@pytest.mark.parametrize("bad", ["http://proxy.example:4000", "http://10.0.0.5", "http://localhost.evil.example"])
+def test_base_url_requires_https_for_non_loopback(spy_sdk, bad):
+    with pytest.raises(AgentUnavailable):
+        ClaudeAgentBackend(base_url=bad)
+
+
+@pytest.mark.parametrize("ok", ["http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000", "https://proxy.example/v1"])
+def test_base_url_allows_loopback_http_and_https(spy_sdk, ok):
+    ClaudeAgentBackend(base_url=ok)
+    assert spy_sdk.last_kwargs["base_url"] == ok
 
 
 def test_base_url_log_is_host_only(spy_sdk, caplog):

@@ -83,7 +83,7 @@ Full per-subcommand reference: [`docs/cli_reference.md`](docs/cli_reference.md).
 | `FMP_TRADING_REPORTS_ROOT` | Jail root for `report()` output. `output_dir` outside this path is rejected. | `Analysis/exports/` (relative to cwd) |
 | `ANTHROPIC_API_KEY` | Credential for `[agent]` extra's `ClaudeAgentBackend`. `ANTHROPIC_AUTH_TOKEN` is accepted as well (used if the API key is unset). When routing through a proxy, put the proxy's key here. | — |
 | `OPENBB_FMP_TRADING_AGENT_MODEL` | Claude model ID for `ClaudeAgentBackend`. Any failure falls back to the deterministic path. Use e.g. `claude-opus-5.5` to override the Sonnet default. | `claude-sonnet-5.5` |
-| `OPENBB_FMP_TRADING_AGENT_BASE_URL` | Messages-API endpoint for `ClaudeAgentBackend` (must be `http(s)`; only the host is logged). Unset: the Anthropic SDK default, including its own `ANTHROPIC_BASE_URL` handling. | — |
+| `OPENBB_FMP_TRADING_AGENT_BASE_URL` | Messages-API endpoint for `ClaudeAgentBackend` (must be `https`, or `http` only for `127.0.0.1`/`::1`/`localhost`; URLs with `user:pass@` are rejected; only the host is logged). Unset: the Anthropic SDK default, including its own `ANTHROPIC_BASE_URL` handling. | — |
 | `OPENBB_FMP_TRADING_AGENT_MAX_TOKENS` | Per-request `max_tokens` sent to the model (invalid values fall back to the default). Per-turn input/output caps still apply on top. | `8192` |
 
 **Routing through a local LiteLLM proxy.** The agent speaks the Anthropic
