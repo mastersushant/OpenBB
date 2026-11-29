@@ -18,6 +18,11 @@ import openpyxl
 import pytest
 
 
+def _no_sectors(symbols):
+    """Hermetic sector_lookup stub: never touches the DB."""
+    return {}
+
+
 def _build_ssga_fixture_workbook(path: Path) -> None:
     """Build a tiny SSGA-shaped XLSX. Mirrors live XLK layout from T1 spike.
 
@@ -233,7 +238,9 @@ def test_fetch_issuer_holdings_unknown_ticker_returns_empty_no_http():
 
     fake_http = MagicMock()
     fake_http.get.side_effect = AssertionError("must NOT be called for unknown")
-    assert fetch_issuer_holdings("BOGUS", http=fake_http) == []
+    assert (
+        fetch_issuer_holdings("BOGUS", http=fake_http, sector_lookup=_no_sectors) == []
+    )
     fake_http.get.assert_not_called()
 
 
@@ -243,7 +250,7 @@ def test_fetch_issuer_holdings_http_error_returns_empty():
 
     fake_http = MagicMock()
     fake_http.get.side_effect = ConnectionError("DNS down")
-    assert fetch_issuer_holdings("XLK", http=fake_http) == []
+    assert fetch_issuer_holdings("XLK", http=fake_http, sector_lookup=_no_sectors) == []
 
 
 def test_fetch_issuer_holdings_404_returns_empty():
@@ -254,7 +261,7 @@ def test_fetch_issuer_holdings_404_returns_empty():
     response.raise_for_status.side_effect = Exception("404 Not Found")
     fake_http = MagicMock()
     fake_http.get.return_value = response
-    assert fetch_issuer_holdings("XLK", http=fake_http) == []
+    assert fetch_issuer_holdings("XLK", http=fake_http, sector_lookup=_no_sectors) == []
 
 
 def test_fetch_issuer_holdings_happy_path_returns_rows(ssga_fixture_path):
@@ -266,7 +273,7 @@ def test_fetch_issuer_holdings_happy_path_returns_rows(ssga_fixture_path):
     response.content = ssga_fixture_path.read_bytes()
     response.raise_for_status.return_value = None
     fake_http.get.return_value = response
-    rows = fetch_issuer_holdings("XLK", http=fake_http)
+    rows = fetch_issuer_holdings("XLK", http=fake_http, sector_lookup=_no_sectors)
     assert len(rows) == 3
     assert all(r["data_source"] == "issuer_ssga" for r in rows)
     # URL hit was the SPDR XLK template
@@ -283,5 +290,107 @@ def test_fetch_issuer_holdings_uppercases_input(ssga_fixture_path):
     response.content = ssga_fixture_path.read_bytes()
     response.raise_for_status.return_value = None
     fake_http.get.return_value = response
-    rows = fetch_issuer_holdings("xlk", http=fake_http)
+    rows = fetch_issuer_holdings("xlk", http=fake_http, sector_lookup=_no_sectors)
     assert len(rows) == 3
+
+
+# ---------------------------------------------------------------------------
+# #183: SPDR trust products (SPY/DIA) ship '-' sectors -> profile lookup fill
+# ---------------------------------------------------------------------------
+
+_LOGGER = "openbb_fmp_cached.models.etf_holdings_issuer"
+
+_SPY_ROWS = [
+    ("APPLE INC", "AAPL", "037833100", 7.1, "Information Technology"),
+    ("MICROSOFT CORP", "MSFT", "594918104", 6.5, "Information Technology"),
+    ("AMAZON.COM INC", "AMZN", "023135106", 3.9, "Consumer Discretionary"),
+    ("JPMORGAN CHASE & CO", "JPM", "46625H100", 1.5, "Financials"),
+    ("EXXON MOBIL CORP", "XOM", "30231G102", 1.1, "Energy"),
+    ("UNKNOWN CO", "ZZZZ", "000000000", 0.1, None),
+]
+_SPY_SECTORS = {r[1]: r[4] for r in _SPY_ROWS}
+
+
+def _spy_http(tmp_path: Path) -> MagicMock:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Fund Name:", "SPDR S&P 500 ETF Trust"])
+    ws.append(["Ticker Symbol:", "SPY"])
+    ws.append(["Holdings:", "As of 25-Jun-2026"])
+    ws.append([])
+    ws.append(
+        ["Name", "Ticker", "Identifier", "SEDOL", "Weight", "Sector", "Shares Held"]
+    )
+    for name, tk, cusip, w, _sec in _SPY_ROWS:
+        ws.append([name, tk, cusip, "0000000", w, "-", 1000.0])
+    p = tmp_path / "spy.xlsx"
+    wb.save(p)
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.content = p.read_bytes()
+    resp.raise_for_status.return_value = None
+    http = MagicMock()
+    http.get.return_value = resp
+    return http
+
+
+def _fake_lookup(symbols):
+    return {s: _SPY_SECTORS.get(s) for s in symbols}
+
+
+def test_spy_sectors_filled_and_country_us(tmp_path):
+    from openbb_fmp_cached.models.etf_holdings_issuer import fetch_issuer_holdings
+
+    calls = []
+
+    def lookup(symbols):
+        calls.append(list(symbols))
+        return _fake_lookup(symbols)
+
+    rows = fetch_issuer_holdings("SPY", http=_spy_http(tmp_path), sector_lookup=lookup)
+    assert len(calls) == 1, "lookup must be one batched call"
+    by_sym = {r["symbol"]: r for r in rows}
+    assert by_sym["AAPL"]["sector"] == "Information Technology"
+    assert by_sym["ZZZZ"]["sector"] is None
+    assert all(r["country"] == "US" for r in rows)
+
+
+def test_spy_sector_coverage_at_least_80_percent(tmp_path):
+    from openbb_fmp_cached.models.etf_holdings_issuer import fetch_issuer_holdings
+
+    rows = fetch_issuer_holdings(
+        "SPY", http=_spy_http(tmp_path), sector_lookup=_fake_lookup
+    )
+    covered = sum(1 for r in rows if r["sector"]) / len(rows)
+    assert covered >= 0.8, f"sector coverage {covered:.0%} below 80%"
+
+
+def test_sector_lookup_failure_leaves_none_one_warning(tmp_path, caplog):
+    import logging
+
+    from openbb_fmp_cached.models.etf_holdings_issuer import fetch_issuer_holdings
+
+    def boom(symbols):
+        raise RuntimeError("db down")
+
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        rows = fetch_issuer_holdings(
+            "SPY", http=_spy_http(tmp_path), sector_lookup=boom
+        )
+    assert rows and all(r["sector"] is None for r in rows)
+    assert all(r["country"] == "US" for r in rows)
+    failed = [r for r in caplog.records if "sector lookup failed" in r.getMessage()]
+    assert len(failed) == 1
+    assert "db down" not in failed[0].getMessage()
+
+
+def test_all_sectors_none_warns_loud_empty(tmp_path, caplog):
+    import logging
+
+    from openbb_fmp_cached.models.etf_holdings_issuer import fetch_issuer_holdings
+
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        fetch_issuer_holdings(
+            "SPY", http=_spy_http(tmp_path), sector_lookup=_no_sectors
+        )
+    assert any("0 of" in r.getMessage() for r in caplog.records)

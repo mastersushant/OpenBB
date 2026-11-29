@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_USER_AGENT = "OpenBBTechnical/etf-holdings/0.1"
 DEFAULT_TIMEOUT_SECS = 30
 
+SectorLookup = Callable[[list[str]], dict[str, str | None]]
+
 
 class IssuerSpec(NamedTuple):
     """Per-issuer (URL template, parser callable, data_source tag).
@@ -51,7 +53,8 @@ def _parse_ssga_xlsx(content: bytes, *, ticker: str) -> list[dict]:
     """Parse an SSGA holdings .xlsx (spike-confirmed layout) into dict rows.
 
     Returns rows with keys: ``symbol, name, weight (fraction), shares, sector,
-    value (None for SSGA), cusip, isin (None for SSGA), data_source``.
+    value (None for SSGA), cusip, isin (None for SSGA), country ("US": every
+    SSGA product here is US-listed, #183), data_source``.
     Skips USD CASH and dash-only rows. Never raises -- returns ``[]`` on any
     error (workbook open failure, missing header, missing columns).
     """
@@ -160,6 +163,7 @@ def _parse_ssga_xlsx(content: bytes, *, ticker: str) -> list[dict]:
                 "sector": sector,
                 "cusip": cusip,
                 "isin": str(_g(row, idx_isin)).strip() if _g(row, idx_isin) else None,
+                "country": "US",
                 "data_source": "issuer_ssga",
             }
         )
@@ -209,7 +213,67 @@ ISSUER_REGISTRY: dict[str, IssuerSpec] = {
 }
 
 
-def fetch_issuer_holdings(symbol: str, *, http=requests) -> list[dict]:
+def _default_sector_lookup(symbols: list[str]) -> dict[str, str | None]:
+    """Read per-holding sectors from the cached ``equity_profile`` table.
+
+    One batched ``SELECT ... IN (...)`` (no per-symbol loop, no network).
+    Sectors are persistent reference data, so no TTL filter is applied.
+    """
+    # pylint: disable=import-outside-toplevel
+    from openbb_fmp_cached.utils.database import execute_query
+
+    if not symbols:
+        return {}
+    placeholders = ", ".join(["%s"] * len(symbols))
+    query = (
+        "SELECT symbol, sector FROM equity_profile "  # noqa: S608  # nosec B608
+        f"WHERE is_valid = TRUE AND symbol IN ({placeholders})"
+    )
+    rows = execute_query(query, tuple(symbols)) or []
+    return {
+        str(r["symbol"]).upper(): (r.get("sector") or None)
+        for r in rows
+        if r.get("symbol")
+    }
+
+
+def _fill_missing_sectors(
+    rows: list[dict], sector_lookup: SectorLookup, ticker: str
+) -> None:
+    """Fill ``sector`` in place for rows lacking one (one batched lookup).
+
+    Never raises. Failures leave sectors None and log one aggregate
+    warning (counts only). Warns loudly if no row ends up with a sector.
+    """
+    missing = sorted({r["symbol"] for r in rows if not r.get("sector")})
+    if missing:
+        try:
+            found = sector_lookup(missing) or {}
+            for r in rows:
+                if not r.get("sector"):
+                    r["sector"] = found.get(r["symbol"]) or None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "issuer-tier %s: sector lookup failed for %d symbols (%s)",
+                ticker,
+                len(missing),
+                type(exc).__name__,
+            )
+    if rows and not any(r.get("sector") for r in rows):
+        logger.warning(
+            "issuer-tier %s: 0 of %d holdings have a sector; "
+            "X-Ray sector rollup will be '(unknown)'",
+            ticker,
+            len(rows),
+        )
+
+
+def fetch_issuer_holdings(
+    symbol: str,
+    *,
+    http=requests,
+    sector_lookup: SectorLookup | None = None,
+) -> list[dict]:
     """Fetch + parse an ETF's holdings from its issuer's file.
 
     Returns ``[]`` for unknown ticker, HTTP error, or empty workbook -- never
@@ -217,6 +281,8 @@ def fetch_issuer_holdings(symbol: str, *, http=requests) -> list[dict]:
     ``[]`` as "fall through to next tier".
 
     ``http`` is the HTTP client (``requests`` by default; patched in tests).
+    ``sector_lookup`` maps symbols -> sector for rows the issuer file left
+    blank (SPY/DIA carry '-'); defaults to a batched equity_profile read.
     """
     if not symbol:
         return []
@@ -245,5 +311,6 @@ def fetch_issuer_holdings(symbol: str, *, http=requests) -> list[dict]:
         logger.warning("issuer-tier %s fetch failed: %s", key, exc)
         return []
     rows = spec.parser(r.content, ticker=key)
+    _fill_missing_sectors(rows, sector_lookup or _default_sector_lookup, key)
     logger.info("issuer-tier %s [%s]: %d holdings", key, spec.issuer_id, len(rows))
     return rows
