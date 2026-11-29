@@ -1060,13 +1060,24 @@ def _get_basic_market_holidays(start_year: int, end_year: int) -> set[date]:
         results = execute_query(holiday_query, (start_year, end_year))
         if results:
             holidays = {row["holiday_date"] for row in results}
+            covered_years = {getattr(d, "year", None) for d in holidays}
+            missing_years = [
+                y for y in range(start_year, end_year + 1) if y not in covered_years
+            ]
+            if not missing_years:
+                logger.debug(
+                    "Loaded %d market holidays from database for %d-%d",
+                    len(holidays),
+                    start_year,
+                    end_year,
+                )
+                return holidays
+            # Partial-year coverage: a missing year would be treated as having
+            # no holidays, so reject the DB answer and compute instead.
             logger.debug(
-                "Loaded %d market holidays from database for %d-%d",
-                len(holidays),
-                start_year,
-                end_year,
+                "market_holidays table lacks years %s; using computed holidays",
+                missing_years,
             )
-            return holidays
     except Exception as e:
         logger.debug(
             "market_holidays table unavailable (%s); using computed holidays", e

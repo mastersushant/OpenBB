@@ -52,3 +52,26 @@ def test_matches_exchange_calendars_when_available():
     for d in holidays:
         if d.weekday() < 5 and d != date(2025, 1, 9) and d != date(2018, 12, 5):
             assert not cal.is_session(d.isoformat()), d
+
+
+def _db_rows(*dates: date) -> list[dict]:
+    return [{"holiday_date": d, "holiday_name": "x"} for d in dates]
+
+
+def test_db_rows_covering_every_year_are_used():
+    rows = _db_rows(date(2024, 12, 25), date(2025, 12, 25))
+    with patch.object(eh, "execute_query", return_value=rows):
+        assert eh._get_basic_market_holidays(2024, 2025) == {
+            date(2024, 12, 25),
+            date(2025, 12, 25),
+        }
+
+
+def test_db_partial_year_coverage_is_rejected_and_computed():
+    # DB only knows 2024; 2025 is missing, so the DB answer is incomplete.
+    rows = _db_rows(date(2024, 12, 25))
+    with patch.object(eh, "execute_query", return_value=rows):
+        result = eh._get_basic_market_holidays(2024, 2025)
+    assert date(2025, 12, 25) in result
+    assert date(2025, 1, 1) in result
+    assert date(2024, 7, 4) in result
