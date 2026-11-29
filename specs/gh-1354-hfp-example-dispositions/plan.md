@@ -52,3 +52,14 @@ plans of #1348 and #1351. No notebook is modified, run or imported. No live prov
 
 New test plus `agents` package suite (`-m "not integration and not requires_agents and not requires_mysql and not nightly"`).
 Reverse verification and results are appended below.
+
+## Results (2026-11-28)
+
+- New `agents/tests/hermes_integration/test_example_dispositions.py`: 18 tests pass.
+- Reverse verification (inject, observe failure, restore): `import papermill` in `story_adapters/scenario_evidence.py`
+  fails the notebook-import scan; `("fmp_cached", "yfinance")` appended to `hermes_integration/models.py` fails the
+  yfinance allowlist scan; removing an example, or pointing one at `story_nope`, fails the inventory test. Detector
+  self-tests (`*_guard_detects_violations`) also cover duplicates, bad vocabulary, missing evidence, off-policy providers.
+- Evidence for `excluded`/`explanation`/`setup_only`/`template` rows is the guard test itself (static notebook symbol
+  check); only `financialStatements` (analytics) cites a service-level test.
+- Open question: `portfolio_intel` legacy provider tracks still list yfinance (pinned exception, unchanged).
