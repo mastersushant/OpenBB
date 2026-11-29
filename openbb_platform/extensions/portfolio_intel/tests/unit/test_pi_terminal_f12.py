@@ -85,7 +85,7 @@ def test_provider_health_endpoint_returns_shape() -> None:
         assert set(row) >= {"tier", "role", "status", "latency_ms", "serving", "note"}
 
 
-def test_provider_health_never_blocks_on_cold_cache() -> None:
+def test_provider_health_never_blocks_on_cold_cache(monkeypatch) -> None:
     """P0-1 fix: endpoint returns immediately on cold cache with unknown tiers.
 
     Reset any module-level cache before the call so we're on cold cache,
@@ -93,8 +93,14 @@ def test_provider_health_never_blocks_on_cold_cache() -> None:
     reflects the cold-cache state — 'unknown' or similar hedged status,
     not a lie about tier health.
     """
+    from openbb_portfolio_intel.providers import probe as probe_mod
     from openbb_portfolio_intel.widget_backend import widgets_endpoints as we
 
+    # Cold means cold: no ambient network probers either. Earlier tests that
+    # run the app lifespan register real HTTP probers into this module-level
+    # registry and never remove them, so without this the endpoint probes
+    # live tiers (1-2.5s) and the test only passes in isolation.
+    monkeypatch.setattr(probe_mod, "_PROBER_REGISTRY", {})
     if hasattr(we, "_PROVIDER_HEALTH_CACHE"):
         we._PROVIDER_HEALTH_CACHE.clear()
     import time

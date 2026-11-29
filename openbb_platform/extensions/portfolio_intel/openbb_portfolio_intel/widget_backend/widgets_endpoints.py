@@ -3878,7 +3878,7 @@ def tt_execute_paper_status_markdown(request: Request) -> str:
         return _paper_engine_unreachable(exc)
     finally:
         try:
-            engine.close()
+            engine.close()  # type: ignore[attr-defined]  # PaperEngine is a typed facade; close() lives on the concrete engine (same as the existing close() calls below)
         except Exception:  # noqa: BLE001 - closing a broken engine  # nosec B110
             logger.debug("paper-status: engine close failed")
 
