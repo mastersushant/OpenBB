@@ -35,6 +35,7 @@ from decimal import Decimal
 from typing import Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from openbb_techtrade.engine.journaling import emit
 from openbb_techtrade.models import Fill, Order
 
 #: Order sides that buy (fill at an *adverse-higher* price); the rest sell (adverse-lower).
@@ -230,6 +231,24 @@ class PaperBroker:
 
 
 def simulate(
+    orders: list[Order],
+    bars: list,
+    *,
+    broker: BrokerInterface | None = None,
+    cancellations: list[dict] | None = None,
+) -> list[Fill]:
+    """Paper-fill ``orders`` across ``bars`` (see :func:`_simulate`), journaling each fill.
+
+    Emits one ``fill_simulated`` event per realized fill when a journal context is active
+    (:mod:`openbb_techtrade.engine.journaling`); otherwise identical to :func:`_simulate`.
+    """
+    fills = _simulate(orders, bars, broker=broker, cancellations=cancellations)
+    for fill in fills:
+        emit("fill_simulated", symbol=fill.symbol, fill=fill)
+    return fills
+
+
+def _simulate(
     orders: list[Order],
     bars: list,
     *,

@@ -38,6 +38,7 @@ from decimal import Decimal
 from typing import Literal
 
 from openbb_techtrade.engine.execution import build_recommendation
+from openbb_techtrade.engine.journaling import emit
 from openbb_techtrade.engine.orders import build_trade_plan
 from openbb_techtrade.engine.rules import position_size
 from openbb_techtrade.models import MoverSignal, Order, Recommendation, TradePlan
@@ -234,7 +235,49 @@ def build_plans(
             build_recommendation(plan), ema_fast, risk=risk, preset=preset
         )
         plans.append(plan.model_copy(update={"recommendation": recommendation}))
+        _journal_plan(signal, plan, recommendation, entry, atr, risk, preset)
     return plans
+
+
+def _journal_plan(
+    signal: MoverSignal,
+    plan: TradePlan,
+    recommendation: Recommendation,
+    entry: Decimal,
+    atr: float,
+    risk: float,
+    preset: str,
+) -> None:
+    """Emit the per-signal journal events (no-op when journaling is off)."""
+    indicators = sorted({f"{v.family}:{v.name}" for v in signal.votes})
+    emit(
+        "indicator_computed",
+        symbol=signal.symbol,
+        as_of=signal.as_of,
+        indicators=indicators,
+    )
+    for vote in signal.votes:
+        emit("vote_cast", symbol=signal.symbol, as_of=signal.as_of, vote=vote)
+    emit("signal_ranked", signal=signal)
+    emit(
+        "plan_sized",
+        symbol=plan.symbol,
+        as_of=plan.as_of,
+        preset=preset,
+        risk=risk,
+        entry=entry,
+        atr=atr,
+        position_size=plan.position_size,
+        rule=plan.rule,
+    )
+    for order in plan.orders:
+        emit("order_generated", symbol=plan.symbol, order=order)
+    emit(
+        "recommendation_built",
+        symbol=plan.symbol,
+        filled=False,
+        recommendation=recommendation,
+    )
 
 
 def materialize_orders(
