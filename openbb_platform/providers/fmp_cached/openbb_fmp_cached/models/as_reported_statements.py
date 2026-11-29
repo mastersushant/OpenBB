@@ -238,6 +238,20 @@ class FMPCachedFinancialStatementFullAsReportedFetcher(
         return FMPCachedFinancialStatementFullAsReportedFetcher._transform(data)
 
 
+_REPORT_METADATA = {"symbol", "period", "year"}
+
+
+def _has_sections(payload: Any) -> bool:
+    """Return True when a financial-reports-json answer holds report sections."""
+    if not isinstance(payload, dict):
+        return bool(payload)
+    return any(
+        isinstance(value, list) and value
+        for key, value in payload.items()
+        if key not in _REPORT_METADATA
+    )
+
+
 class FMPCachedFinancialReportsJsonFetcher(
     Fetcher[_SymbolYearPeriodQueryParams, list[FMPCachedFinancialReportsJsonData]],
     _SearchFetcherBase,
@@ -289,9 +303,12 @@ class FMPCachedFinancialReportsJsonFetcher(
         rows = [payload] if isinstance(payload, dict) else payload
         if isinstance(rows, list):
             sent = {k: v for k, v in params.items() if k != "apikey"}
-            await FMPCachedFinancialReportsJsonFetcher._store_answer(
-                sent, rows, resp.content
-            )
+            if _has_sections(payload):
+                await FMPCachedFinancialReportsJsonFetcher._store_answer(
+                    sent, rows, resp.content
+                )
+            else:  # nothing to keep: never an immutable-doc of an empty report
+                logger.debug("financial-reports-json: report without sections")
             return rows
         raise RuntimeError(
             f"financial-reports-json: unexpected response shape: "

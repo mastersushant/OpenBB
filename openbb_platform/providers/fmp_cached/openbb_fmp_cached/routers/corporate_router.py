@@ -17,6 +17,8 @@ from openbb_core.app.provider_interface import (
 from openbb_core.app.query import Query
 from openbb_core.app.router import Router
 
+from openbb_fmp_cached.routers._provider_choice import effective_provider
+
 router = Router(prefix="", description="FMP corporate and SEC reference data.")
 
 
@@ -39,15 +41,15 @@ async def _dispatch(
 def _reject_unknown(
     arguments: set[str],
     cached_arguments: set[str] | None = None,
+    model: str = "",
 ) -> Callable:
     async def dependency(request: Request) -> None:
-        provider = request.query_params.get("provider")
-        if cached_arguments is None or provider not in (None, "fmp_cached"):
-            allowed = arguments
-        elif provider == "fmp_cached":
-            allowed = cached_arguments
-        else:  # no provider given: either provider may be chosen later
-            allowed = arguments | cached_arguments
+        provider = effective_provider(request, model)
+        allowed = (
+            cached_arguments
+            if provider == "fmp_cached" and cached_arguments is not None
+            else arguments
+        )
         unknown = set(request.query_params) - {"provider"} - allowed
         if unknown:
             raise HTTPException(
@@ -71,13 +73,14 @@ def _command(
             ("symbol", "AAPL"),
             ("cik", "0000320193"),
             ("name", "Alpha Holdings"),
+            ("company", "Apple"),
         ):
             if argument in (cached_arguments or arguments):
                 parameters[argument] = value
         return router.command(
             model=model,
             operation_id=f"fmp_cached_{func.__name__}",
-            dependencies=[Depends(_reject_unknown(arguments, cached_arguments))],
+            dependencies=[Depends(_reject_unknown(arguments, cached_arguments, model))],
             examples=[APIEx(parameters=parameters)],
             widget_config={
                 "name": func.__name__.replace("_", " ").title(),

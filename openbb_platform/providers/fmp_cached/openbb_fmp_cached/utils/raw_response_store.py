@@ -40,6 +40,9 @@ FEED_ITEM_TABLE = "fmp_mcp_feed_item"
 #: Seconds without a write attempt after the database proved unreachable
 #: (the MCP server backs off the same way).
 STORE_RETRY_S = 60
+#: Back-off after the store tables could not be created (no CREATE privilege,
+#: table missing): an operator has to act, so do not retry every request.
+TABLES_RETRY_S = 600
 #: MySQL client/server codes that mean "cannot reach the server".
 _UNREACHABLE_CODES = {1040, 1045, 1049, 2002, 2003, 2005, 2006, 2013, 2055}
 _ERROR_KEYS = ("Error Message", "error")
@@ -518,6 +521,15 @@ def persist_raw_response(  # pylint: disable=too-many-locals
     )
     try:
         _WRITER.ensure_tables()
+    except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
+        _BREAKER.until = _monotonic() + TABLES_RETRY_S
+        logger.warning(
+            "fmp_cached store tables unavailable (%s); not writing for %ss",
+            type(exc).__name__,
+            TABLES_RETRY_S,
+        )
+        return False
+    try:
         if retention in ("ephemeral", "feed"):
             ttl = FEED_LISTING_TTL_S if retention == "feed" else _ephemeral_ttl(bare)
             expires = _fmt(moment + dt.timedelta(seconds=ttl))

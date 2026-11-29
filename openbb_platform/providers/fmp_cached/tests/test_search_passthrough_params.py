@@ -378,7 +378,7 @@ async def test_financial_reports_json_is_stored_with_all_three_parameters(http, 
     """The 3-parameter fetcher overrides ``_fetch`` and must store as well."""
     seen, state = http
     state["body"] = json.dumps(
-        {"symbol": "AAPL", "year": "2024", "fiscalYear": 1}
+        {"symbol": "AAPL", "year": "2024", "Cover Page": [{"a": 1}]}
     ).encode()
     fetcher = fmp_cached_provider.fetcher_dict["FinancialReportsJson"]
     query = fetcher.transform_query({"symbol": "AAPL", "year": 2024, "period": "FY"})
@@ -414,3 +414,38 @@ async def test_financial_reports_json_error_object_is_never_stored(http, writer)
     query = fetcher.transform_query({"symbol": "AAPL", "year": 2024, "period": "FY"})
     await fetcher.aextract_data(query, _CREDS)
     assert writer.statements == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"{}",
+        b'{"symbol": "AAPL", "period": "FY", "year": "2024"}',
+        b'{"symbol": "AAPL", "period": "FY", "year": "2024", "Cover Page": []}',
+    ],
+    ids=["empty-dict", "metadata-only", "empty-sections"],
+)
+async def test_financial_reports_json_without_sections_is_not_stored(
+    body, http, writer
+):
+    """A 10-K with no sections is an empty answer, never an immutable document."""
+    seen, state = http
+    state["body"] = body
+    fetcher = fmp_cached_provider.fetcher_dict["FinancialReportsJson"]
+    query = fetcher.transform_query({"symbol": "AAPL", "year": 2024, "period": "FY"})
+    await fetcher.aextract_data(query, _CREDS)
+    assert writer.statements == []
+
+
+@pytest.mark.asyncio
+async def test_financial_reports_json_with_sections_is_stored(http, writer):
+    seen, state = http
+    state["body"] = (
+        b'{"symbol": "AAPL", "period": "FY", "year": "2024",'
+        b' "Cover Page": [{"a": 1}]}'
+    )
+    fetcher = fmp_cached_provider.fetcher_dict["FinancialReportsJson"]
+    query = fetcher.transform_query({"symbol": "AAPL", "year": 2024, "period": "FY"})
+    await fetcher.aextract_data(query, _CREDS)
+    assert len(writer.statements) == 1

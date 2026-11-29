@@ -369,3 +369,37 @@ def test_every_new_model_has_a_provider_owned_route_in_the_manifest():
         assert row["canonical_route"] == f"/fmp_cached/{command}"
         assert set(row["arguments"]) == arguments
         assert row["providers"] == ["fmp_cached"]
+
+
+def _example_params(router, model: str) -> dict:
+    route = next(
+        r
+        for r in router.router.api_router.routes
+        if r.openapi_extra and r.openapi_extra.get("model") == model
+    )
+    (example,) = route.openapi_extra["examples"]
+    return dict(example.parameters)
+
+
+@pytest.mark.parametrize(
+    ("model", "required"),
+    [
+        ("HouseTradesByName", "name"),
+        ("SenateTradesByName", "name"),
+        ("SecCompanySearchName", "company"),
+        ("SecCompanySearchCik", "cik"),
+        ("SecCompanySearchSymbol", "symbol"),
+        ("InsiderTradingReportingName", "name"),
+        ("EmployeeCount", "symbol"),
+    ],
+)
+def test_published_examples_carry_the_required_parameter(model, required):
+    from openbb_fmp_cached.routers import corporate_router, government_news_router
+
+    router = (
+        government_news_router
+        if model in ("HouseTradesByName", "SenateTradesByName")
+        else corporate_router
+    )
+    example = _example_params(router, model)
+    assert example.get(required), (model, example)

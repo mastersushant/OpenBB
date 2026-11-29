@@ -38,9 +38,12 @@ class FakeWriter:
         self.many: list[tuple[str, list[tuple]]] = []
         self.tables_ensured = 0
         self.fail = fail
+        self.ensure_fail: Exception | None = None
 
     def ensure_tables(self) -> None:
         self.tables_ensured += 1
+        if self.ensure_fail:
+            raise self.ensure_fail
 
     def execute(self, sql: str, params: tuple = ()) -> int:
         if self.fail:
@@ -409,3 +412,32 @@ def test_a_workbook_is_stored_although_it_is_not_json(writer):
     )
     ((_, params),) = writer.statements
     assert _row(params)["retention"] == "immutable-doc"
+
+
+class ProgrammingError(Exception):
+    """Same name as the driver's privilege/missing-table error (1142 / 1146)."""
+
+
+@pytest.mark.parametrize("code", [1142, 1146])
+def test_table_creation_failure_backs_off_for_a_long_time(writer, clock, caplog, code):
+    """No CREATE privilege or a missing table is not fixed in a minute: 10 min."""
+    writer.ensure_fail = ProgrammingError(code)
+    row = [{"symbol": "AAPL"}]
+    with caplog.at_level(logging.WARNING, logger=store.logger.name):
+        for symbol in "ABC":
+            assert not store.persist_raw_response(
+                "grades", {"symbol": symbol}, row, now=_NOW
+            )
+    assert writer.tables_ensured == 1
+    assert len([r for r in caplog.records if "tables" in r.getMessage()]) == 1
+    clock["t"] += store.TABLES_RETRY_S - 1
+    store.persist_raw_response("grades", {"symbol": "D"}, row, now=_NOW)
+    assert writer.tables_ensured == 1
+    clock["t"] += 2
+    writer.ensure_fail = None
+    assert store.persist_raw_response("grades", {"symbol": "E"}, row, now=_NOW)
+    assert writer.tables_ensured == 2
+
+
+def test_table_backoff_is_longer_than_the_connection_backoff():
+    assert store.TABLES_RETRY_S >= 10 * 60 > store.STORE_RETRY_S

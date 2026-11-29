@@ -96,7 +96,7 @@ async def test_8k_with_explicit_page_keys_like_mcp(mcp, stored):
 
 @pytest.mark.asyncio
 async def test_xlsx_keys_like_mcp(mcp, stored):
-    stored.body = b"PK" + b"x" * 10
+    stored.body = b"PK\x03\x04" + b"x" * 10
     args = {"symbol": "AAPL", "year": 2024, "period": "FY"}
     ours = await _key_stored("FinancialReportsXlsx", args, stored)
     assert ours == mcp("/financial-reports-xlsx", args)
