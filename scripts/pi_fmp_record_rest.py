@@ -104,12 +104,18 @@ SPECS: dict[str, tuple[str, dict]] = {
     ),
     # cassette-only: the paged feeds now send FMP's page/limit defaults (page=0, limit=10),
     # so their record_http cassettes carry the same request.
-    "cassette-crowdfunding_offerings_latest": ("crowdfunding-offerings-latest", {"page": 0, "limit": 10}),
+    "cassette-crowdfunding_offerings_latest": (
+        "crowdfunding-offerings-latest",
+        {"page": 0, "limit": 10},
+    ),
     "cassette-delisted_companies": ("delisted-companies", {"page": 0, "limit": 10}),
     "cassette-fmp_articles": ("fmp-articles", {"page": 0, "limit": 10}),
     "cassette-fundraising_latest": ("fundraising-latest", {"page": 0, "limit": 10}),
     "cassette-house_latest": ("house-latest", {"page": 0, "limit": 10}),
-    "cassette-mergers_acquisitions_latest": ("mergers-acquisitions-latest", {"page": 0, "limit": 10}),
+    "cassette-mergers_acquisitions_latest": (
+        "mergers-acquisitions-latest",
+        {"page": 0, "limit": 10},
+    ),
     "cassette-news_crypto_latest": ("news/crypto-latest", {"page": 0, "limit": 10}),
     "cassette-news_forex_latest": ("news/forex-latest", {"page": 0, "limit": 10}),
     "cassette-sec_filings_8k": ("sec-filings-8k", {"page": 0, "limit": 10}),
