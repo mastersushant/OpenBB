@@ -582,13 +582,33 @@ def test_recorded_dense_crypto_solusd_still_detects_holes():
     assert _analyze("SOLUSD", "5min", start, end, holed)[1] is True
 
 
-def test_date_only_range_before_first_bar_is_exempt_at_the_edges():
-    rows = _fx(
-        "btcusd_5min_weekend", "BTCUSD", lo=D(2025, 1, 4, 3, 0), hi=D(2025, 1, 4, 20, 0)
+def test_date_only_window_still_requires_coverage_at_both_edges():
+    day = D(2025, 1, 6)
+    full = _synthetic("BTCUSD", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 23, 55))
+    assert (
+        _analyze("BTCUSD", "5min", day, day, full, date_only=True, now=FAR)[1] is False
     )
-    day = D(2025, 1, 4)
-    assert _analyze("BTCUSD", "5min", day, day, rows, date_only=True)[1] is False
-    assert _analyze("BTCUSD", "5min", day, D(2025, 1, 4, 20, 0), rows)[1] is True
+    # cached through 09:55 only, queried later the same day: stale, not a HIT
+    stale = [r for r in full if r["ts"] <= D(2025, 1, 6, 9, 55)]
+    now = D(2025, 1, 6, 15, 0)
+    assert (
+        _analyze("BTCUSD", "5min", day, day, stale, date_only=True, now=now)[1] is True
+    )
+    # but a window whose end is still in the future is complete up to now
+    assert (
+        _analyze(
+            "BTCUSD", "5min", day, day, stale, date_only=True, now=D(2025, 1, 6, 10, 2)
+        )[1]
+        is False
+    )
+    late_start = [r for r in full if r["ts"] >= D(2025, 1, 6, 3, 0)]
+    assert _analyze("BTCUSD", "5min", day, day, late_start, date_only=True)[1] is True
+
+
+def test_sparse_symbol_with_one_old_bar_is_not_a_hit_for_a_long_window():
+    rows = _fx("adausd_5min", "ADAUSD", lo=D(2025, 1, 6), hi=D(2025, 1, 6, 0, 5))
+    start, end = D(2025, 1, 6), D(2025, 2, 5)
+    assert _analyze("ADAUSD", "5min", start, end, rows, date_only=True)[1] is True
 
 
 def test_intraday_range_ending_on_saturday_is_not_missing():
@@ -637,4 +657,100 @@ def test_intraday_range_entirely_inside_closures_has_nothing_missing():
             saturday, saturday, mon_fri, "1hour", asset_class="forex"
         )
         == []
+    )
+
+
+# --------------------------------------------------------------------------
+# review round 3
+# --------------------------------------------------------------------------
+
+
+def _read_flag(symbol):
+    q = ei.FMPCachedEquityIntradayHistoricalQueryParams(
+        symbol=symbol,
+        interval="5min",
+        start_date=D(2025, 1, 6),
+        end_date=D(2025, 1, 6, 1, 0),
+        extended_hours=False,
+    )
+    with patch(EXEC, return_value=[]) as ex:
+        ei._analyze_intraday_cache(q)
+    return ex.call_args.args[1][-1]
+
+
+def test_legacy_extended_flag_rows_are_read_for_24h_symbols():
+    assert _read_flag("BTCUSD") is True  # is_extended ignored for 24h assets
+    assert _read_flag("EURUSD") is True
+    assert _read_flag("AAPL") is False
+
+
+@pytest.mark.parametrize(
+    "value",
+    [D(2028, 12, 31, 18, 0), D(2023, 1, 1, 10, 0), D(2025, 1, 1, 10, 0)],
+)
+def test_forex_last_open_bar_start_is_always_open(value):
+    delta = timedelta(minutes=5)
+    assert sc.forex_is_closed(value)
+    last = sc.forex_last_open_bar_start(value, delta)
+    assert not sc.forex_is_closed(last) and last <= value
+
+
+def test_forex_last_open_bar_start_spot_values():
+    delta = timedelta(minutes=5)
+    # Sunday 2028-12-31 18:00 is inside the New Year closure on a weekend
+    assert sc.forex_last_open_bar_start(D(2028, 12, 31, 18, 0), delta) == D(
+        2028, 12, 29, 16, 55
+    )
+    # Sunday 2023-01-01 10:00: Friday close, not the Dec 31 (Saturday) window
+    assert sc.forex_last_open_bar_start(D(2023, 1, 1, 10, 0), delta) == D(
+        2022, 12, 30, 16, 55
+    )
+
+
+def test_thin_day_exemption_only_covers_the_thin_part_of_a_hole():
+    start, end = D(2024, 12, 23, 0, 0), D(2025, 1, 6, 12, 0)
+    rows = _synthetic(
+        "EURUSD",
+        start,
+        end,
+        skip=lambda t: sc.forex_is_closed(t)
+        or D(2024, 12, 24, 12, 0) <= t < D(2025, 1, 3, 0, 0),
+    )
+    # Dec 24 -> Jan 3 hole: mostly normal days, so it is a gap
+    assert _analyze("EURUSD", "5min", start, end, rows)[1] is True
+    thin_only = _synthetic(
+        "EURUSD",
+        start,
+        end,
+        skip=lambda t: sc.forex_is_closed(t)
+        or D(2024, 12, 25, 4, 15) <= t < D(2024, 12, 25, 11, 15),
+    )
+    assert _analyze("EURUSD", "5min", start, end, thin_only)[1] is False
+
+
+def test_intraday_open_day_requires_open_time_inside_the_day():
+    sunday_closed = date(2023, 12, 31)  # Sunday inside the Dec 31 17:00 closure
+    assert sunday_closed.weekday() == 6
+    assert not sc.is_calendar_day_open(sunday_closed, "forex", intraday=True)
+    assert sc.is_calendar_day_open(date(2025, 1, 5), "forex", intraday=True)  # Sunday
+    assert not sc.is_calendar_day_open(date(2025, 1, 4), "forex", intraday=True)
+    assert sc.is_calendar_day_open(date(2024, 12, 31), "forex", intraday=True)
+
+
+def test_spring_forward_does_not_create_an_edge_shortfall():
+    # request starts 01:55 before the transition; first cached bar is 03:00
+    start, end = D(2026, 3, 8, 1, 30), D(2026, 3, 8, 5, 55)
+    rows = _synthetic("BTCUSD", D(2026, 3, 8, 3, 0), end)
+    # real shortfall is 30 min of bars (01:30..01:55) -> still a gap
+    assert _analyze("BTCUSD", "5min", start, end, rows)[1] is True
+    start = D(2026, 3, 8, 1, 55)
+    rows = _synthetic("BTCUSD", D(2026, 3, 8, 3, 0), end)
+    assert _analyze("BTCUSD", "5min", start, end, rows)[1] is False
+    # same on the end side
+    late = _synthetic("BTCUSD", D(2026, 3, 8, 0, 0), D(2026, 3, 8, 1, 55))
+    assert (
+        _analyze(
+            "BTCUSD", "5min", D(2026, 3, 8, 0, 0), D(2026, 3, 8, 3, 5), late, now=FAR
+        )[1]
+        is False
     )

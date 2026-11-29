@@ -151,7 +151,9 @@ def is_calendar_day_open(
     if (check_date.month, check_date.day) in _FOREX_HOLIDAYS:
         return False
     if intraday:
-        return check_date.weekday() != 5
+        # open only if some open time falls inside this calendar day
+        midnight = datetime.combine(check_date, time())
+        return forex_next_open(midnight) < midnight + timedelta(days=1)
     return check_date.weekday() < 5
 
 
@@ -202,13 +204,14 @@ def forex_next_open(value: datetime) -> datetime:
 
 def forex_last_open_bar_start(value: datetime, interval: timedelta) -> datetime:
     """Latest bar start at or before ``value`` that lies in an open window."""
-    if not forex_is_closed(value):
-        return value
-    window = _new_year_window(value)
-    if window:
-        return window[0] - interval
-    days_back = (value.weekday() - _FOREX_CLOSE_WEEKDAY) % 7
-    close = datetime.combine(
-        value.date() - timedelta(days=days_back), _FOREX_SESSION_TIME
-    )
-    return close - interval
+    while forex_is_closed(value):
+        window = _new_year_window(value)
+        if window:
+            value = window[0] - interval
+            continue
+        days_back = (value.weekday() - _FOREX_CLOSE_WEEKDAY) % 7
+        close = datetime.combine(
+            value.date() - timedelta(days=days_back), _FOREX_SESSION_TIME
+        )
+        value = close - interval
+    return value
