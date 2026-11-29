@@ -325,6 +325,30 @@ class TestPostCloseExtraSubmitTools:
         assert report.preset_review is None
         assert report.next_day_hints == []
 
+    def test_invalid_extras_log_no_model_text(self, monkeypatch, caplog):
+        """#138: logs carry schema paths + error types, never model text."""
+        import logging
+
+        from openbb_fmp_trading.agent.backend import ToolCall
+
+        _no_state_store(monkeypatch)
+        caplog.set_level(logging.DEBUG)
+        key, val = "INJECTED_KEY_zz", "INJECTED_VALUE_zz"
+        calls = [
+            ToolCall(
+                name="submit_preset_review",
+                args={"preset": val, "verdict": val, "rationale": "r", key: val},
+            ),
+            ToolCall(
+                name="submit_next_day_hints",
+                args={"hints": [{"kind": val, "detail": val, key: val}]},
+            ),
+        ]
+        self._run(calls, MagicMock())
+        assert "failed validation" in caplog.text
+        assert key not in caplog.text
+        assert val not in caplog.text
+
     def test_tools_registered(self):
         from openbb_fmp_trading.agent.tool_registry import POST_CLOSE_TOOLS
 

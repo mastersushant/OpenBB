@@ -154,3 +154,50 @@ class TestAgentUnavailableAtBackendConstruction:
         plan = turn.run(as_of=datetime(2026, 7, 13, 13, 30, tzinfo=timezone.utc))
         # Fallback fired — arbitrary exception did NOT propagate
         assert plan.is_deterministic_fallback is True
+
+
+class TestNoModelTextEcho:
+    """#138: retry feedback and logs carry schema paths + types only."""
+
+    EXTRA_KEY = "INJECTED_KEY_ignore_previous"
+    BAD_VALUE = "INJECTED_VALUE_exfiltrate_secrets"
+
+    def _run(self, monkeypatch):
+        from openbb_fmp_trading.agent.backend import ToolCall
+        from openbb_fmp_trading.agent.pre_open import PreOpenAgentTurn
+
+        for name in ("load_last_watchlist", "load_last_session_summary"):
+            monkeypatch.setattr(
+                f"openbb_fmp_trading.core.state_store.{name}",
+                lambda scope="default": None,
+            )
+        backend = MagicMock()
+        backend.run_turn.return_value = ToolCall(
+            name="submit_daily_plan",
+            args={
+                "as_of": self.BAD_VALUE,
+                "date": "2026-07-13",
+                "watchlist": self.BAD_VALUE,
+                "session_risk": {},
+                "agent_backend": "claude",
+                self.EXTRA_KEY: self.BAD_VALUE,
+            },
+        )
+        turn = PreOpenAgentTurn(
+            config=_cfg(), backend=backend,
+            bandwidth=MagicMock(), journal=MagicMock(),
+        )
+        turn.run(as_of=datetime(2026, 7, 13, 13, 30, tzinfo=timezone.utc))
+        return backend
+
+    def test_retry_message_and_logs_do_not_echo(self, monkeypatch, caplog):
+        import logging
+
+        caplog.set_level(logging.DEBUG)
+        backend = self._run(monkeypatch)
+        assert backend.run_turn.call_count == 2
+        retry = backend.run_turn.call_args_list[1].kwargs["user_prompt"]
+        assert "rejected" in retry
+        for text in (retry, caplog.text):
+            assert self.EXTRA_KEY not in text
+            assert self.BAD_VALUE not in text

@@ -81,8 +81,15 @@ Full per-subcommand reference: [`docs/cli_reference.md`](docs/cli_reference.md).
 | Variable | Purpose | Default |
 |---|---|---|
 | `FMP_TRADING_REPORTS_ROOT` | Jail root for `report()` output. `output_dir` outside this path is rejected. | `Analysis/exports/` (relative to cwd) |
-| `ANTHROPIC_API_KEY` | Required for `[agent]` extra's `ClaudeAgentBackend`. | — |
-| `OPENBB_FMP_TRADING_AGENT_MODEL` | Claude model ID for `ClaudeAgentBackend` (default `claude-opus-5-5`). Any failure falls back to the deterministic path. | `claude-opus-5-5` |
+| `ANTHROPIC_API_KEY` | Credential for `[agent]` extra's `ClaudeAgentBackend`. `ANTHROPIC_AUTH_TOKEN` is accepted as well (used if the API key is unset). | — |
+| `OPENBB_FMP_TRADING_AGENT_MODEL` | Claude model ID for `ClaudeAgentBackend`. Any failure falls back to the deterministic path. | `claude-opus-5-5` |
+| `OPENBB_FMP_TRADING_AGENT_MAX_TOKENS` | Per-request `max_tokens` sent to the model (invalid values fall back to the default). Per-turn input/output caps still apply on top. | `8192` |
+
+**Data flow warning.** When the `[agent]` extra is enabled and a credential is
+set, session data is sent to Anthropic's API: paper fills, realised/unrealised
+P&L, risk-veto counts, and the news and quotes the agent's tools fetch. Leave
+the extra uninstalled or the credential unset to keep everything local; the
+deterministic fallback then runs with no external calls.
 
 ## Config Examples
 

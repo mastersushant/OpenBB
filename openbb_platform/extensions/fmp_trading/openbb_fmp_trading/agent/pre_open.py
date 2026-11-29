@@ -59,6 +59,7 @@ from openbb_fmp_trading.agent.errors import (
     InjectionRejected,
     RiskOverrideLoosening,
 )
+from openbb_fmp_trading.agent.validation_feedback import safe_error_summary
 from openbb_fmp_trading.models.config import DailyConfig
 from openbb_fmp_trading.models.journal_events import (
     AgentFallbackEvent,
@@ -292,7 +293,7 @@ class PreOpenAgentTurn:
                     "(attempt %d, %s: %s)",
                     attempt,
                     type(exc).__name__,
-                    exc,
+                    self._error_summary(exc),
                 )
                 user_prompt = (
                     f"{self._build_user_prompt(as_of)}\n\nYour previous "
@@ -328,22 +329,18 @@ class PreOpenAgentTurn:
             max_iterations=8,  # A4: cap tool-call round-trips
             max_tokens=PRE_OPEN_CAPS.max_output,
         )
-        enforce_token_caps(tool_call, PRE_OPEN_CAPS)
+        # Reconcile BEFORE caps: a breach raises, but the spend happened (#137).
         if getattr(tool_call, "output_tokens", None) is not None:
             actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
             if hasattr(self.bandwidth, "reconcile"):
                 self.bandwidth.reconcile(estimated=8000, actual=actual)
+        enforce_token_caps(tool_call, PRE_OPEN_CAPS)
         return tool_call
 
     @staticmethod
     def _error_summary(exc: Exception) -> str:
-        """Short, model-safe description: field locations + types, no echoed input."""
-        if isinstance(exc, ValidationError):
-            return "; ".join(
-                f"{'.'.join(str(x) for x in e['loc'])}: {e['type']}"
-                for e in exc.errors()
-            )[:500]
-        return type(exc).__name__
+        """Short, model-safe description: schema field paths + types only."""
+        return safe_error_summary(exc, DailyPlan)
 
     # ------------------------------------------------------------------
     # LLM output validation + P0 defense stack

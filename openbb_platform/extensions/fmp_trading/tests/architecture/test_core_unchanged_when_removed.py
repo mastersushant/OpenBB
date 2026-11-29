@@ -40,6 +40,10 @@ import pytest
 pytestmark = [pytest.mark.nightly, pytest.mark.requires_agents]
 
 
+# Exact pins for the unpinned PyPI deps installed below (supply-chain, S3).
+_CONSTRAINTS = Path(__file__).resolve().parent / "constraints-core-unchanged.txt"
+
+
 def _repo_root() -> Path:
     """Walk up from this test file to find the project root."""
     # This file lives at .../openbb_platform/extensions/fmp_trading/tests/architecture/
@@ -102,6 +106,7 @@ def test_core_unchanged_when_agent_extra_removed(tmp_path):
     preinstall = subprocess.run(
         [
             str(venv_python), "-m", "pip", "install",
+            "-c", str(_CONSTRAINTS),
             "-e", str(core_dir),
             "exchange-calendars", "pandas", "numpy", "pandas-ta-classic",
         ],

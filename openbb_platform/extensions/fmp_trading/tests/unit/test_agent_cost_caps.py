@@ -141,3 +141,34 @@ def test_post_close_over_cap_falls_back(tin, tout, monkeypatch):
     report = _run_post(backend, monkeypatch)
     assert report == "NARRATOR"
     assert backend.max_tokens_seen >= POST_CLOSE_CAPS.max_output
+
+
+def test_pre_open_over_cap_turn_still_reconciles_usage():
+    """#137: a cap breach must not under-count spend."""
+    bandwidth = MagicMock()
+    turn = PreOpenAgentTurn(
+        config=_cfg(),
+        backend=FakeBackend(50_001, 100, PLAN_ARGS),
+        bandwidth=bandwidth,
+        journal=MagicMock(),
+    )
+    plan = turn.run(as_of=AS_OF)
+    assert plan.agent_backend != "claude"
+    bandwidth.reconcile.assert_called_with(estimated=8000, actual=50_101)
+
+
+def test_post_close_over_cap_turn_still_reconciles_usage(monkeypatch):
+    backend = FakeBackend(30_001, 100, {"markdown": "x"})
+    bandwidth = MagicMock()
+    turn = _post(backend)
+    turn.bandwidth = bandwidth
+    monkeypatch.setattr(
+        turn, "_deterministic_narrator", lambda *a, **k: "NARRATOR", raising=True
+    )
+    monkeypatch.setattr(turn, "_persist_state", lambda *a, **k: None)
+    monkeypatch.setattr(turn, "_journal_commit", lambda *a, **k: None)
+    turn.run(
+        session_id="s20260713",
+        as_of=datetime(2026, 7, 13, 20, 15, tzinfo=timezone.utc),
+    )
+    bandwidth.reconcile.assert_called_with(estimated=12000, actual=30_101)

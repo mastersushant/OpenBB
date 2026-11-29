@@ -39,6 +39,7 @@ from openbb_fmp_trading.agent.backend import (
     enforce_token_caps,
 )
 from openbb_fmp_trading.agent.errors import AgentUnavailable
+from openbb_fmp_trading.agent.validation_feedback import safe_error_summary
 from openbb_fmp_trading.models.config import DailyConfig
 from openbb_fmp_trading.models.journal_events import (
     AgentFallbackEvent,
@@ -175,11 +176,12 @@ class PostCloseAgentTurn:
                 max_iterations=8,
                 max_tokens=POST_CLOSE_CAPS.max_output,
             )
-            enforce_token_caps(tool_call, POST_CLOSE_CAPS)
+            # Reconcile BEFORE caps: a breach raises, but the spend happened.
             if getattr(tool_call, "output_tokens", None) is not None:
                 actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
                 if hasattr(self.bandwidth, "reconcile"):
                     self.bandwidth.reconcile(estimated=12000, actual=actual)
+            enforce_token_caps(tool_call, POST_CLOSE_CAPS)
         except AgentUnavailable as exc:
             tool_call = None  # cap-rejected output must not be used (#140)
             source_error = exc
@@ -203,7 +205,7 @@ class PostCloseAgentTurn:
                 logger.warning(
                     "PostCloseAgentTurn: LLM output failed validation "
                     "(%s); falling through to narrator",
-                    exc,
+                    safe_error_summary(exc, EndOfDayReport),
                 )
 
         # --- Fallback path (delivers #84 narrator) ---
@@ -239,7 +241,7 @@ class PostCloseAgentTurn:
                 logger.warning(
                     "PostCloseAgentTurn: %s failed validation (%s); dropped",
                     call.name,
-                    exc,
+                    safe_error_summary(exc, PresetReview, NextDayHint),
                 )
 
     # ------------------------------------------------------------------
