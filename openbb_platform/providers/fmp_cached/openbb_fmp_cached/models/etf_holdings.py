@@ -36,6 +36,7 @@ from openbb_fmp_cached.utils.database import (
 )
 from openbb_fmp_cached.utils.durable_cache import (
     STALE_OK_SECONDS,
+    fmp_rejection,
     serve_stored_rows,
 )
 
@@ -204,10 +205,14 @@ async def _try_fmp(
 ) -> list[dict]:
     """FMP API tier. Returns [] on 402 / any error (never raises).
 
+    A key or plan rejection is recorded in the optional ``_rejections`` list
+    (kwarg) so the caller can surface it if no other tier answers (#1416).
+
     bd-3ka: per-tier failures are logged at DEBUG here (never WARNING).
     The aggregate ALL-tiers-failed WARNING lives in aextract_data so
     a benign 402-then-rescue doesn't produce user-facing noise.
     """
+    rejections = kwargs.pop("_rejections", None)
     try:
         fetch_query = query.model_copy(update={"symbol": symbol})
         raw = await FMPEtfHoldingsFetcher.aextract_data(
@@ -221,6 +226,9 @@ async def _try_fmp(
         # The aggregate WARNING at aextract_data fires only when EVERY
         # tier fails, so ops still sees real breakage.
         logger.debug("FMP etf_holdings %s failed: %s", symbol, exc)
+        rejection = fmp_rejection(exc, "etf_holdings", [symbol])
+        if rejection is not None and rejections is not None:
+            rejections.append(rejection)
         return []
 
 
@@ -419,7 +427,10 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
             return []
 
         # Tier 1: FMP
-        fmp_rows = await _try_fmp(query, symbol, credentials, **kwargs)
+        rejections: list[BaseException] = []
+        fmp_rows = await _try_fmp(
+            query, symbol, credentials, _rejections=rejections, **kwargs
+        )
         if fmp_rows:
             for r in fmp_rows:
                 r.setdefault("data_source", "fmp")
@@ -438,6 +449,16 @@ class FMPCachedEtfHoldingsFetcher(FMPEtfHoldingsFetcher):
         if nport_rows:
             _store_etf_holdings(symbol, nport_rows, data_source="sec_nport")
             return nport_rows
+
+        # #1416: FMP rejected the key or plan and no other tier answered.
+        # Stored rows are not an answering source; surface the rejection.
+        if rejections:
+            logger.warning(
+                "etf_holdings %s: FMP rejected the API key or plan and no "
+                "other tier answered",
+                symbol,
+            )
+            raise rejections[0]
 
         # #1302: every tier failed; the last good copy wins.
         stored = serve_stored_rows(

@@ -189,6 +189,26 @@ def is_auth_error(exc: BaseException) -> bool:
     return match is None or int(match.group(1)) in _AUTH_STATUS_CODES
 
 
+def fmp_rejection(
+    exc: BaseException, label: str, symbols: Iterable[str]
+) -> UnauthorizedError | None:
+    """Return a sanitized error for an FMP key or plan rejection, else None.
+
+    The upstream message (response body, possibly a request URL) is dropped:
+    the new error names only the status, the endpoint label and the symbols.
+    """
+    if not is_auth_error(exc):
+        return None
+    match = _STATUS_IN_MESSAGE.search(str(exc))
+    status = f"status {match.group(1)}" if match else "plan or key rejection"
+    names = ", ".join(s for s in symbols if s)
+    return UnauthorizedError(
+        f"FMP rejected the API key or plan for {label} ({status}); "
+        f"requested: {names or 'n/a'}. Check the key and subscription tier.",
+        provider_name="FMP",
+    )
+
+
 def _db_error(exc: BaseException) -> str:
     """``"<ExceptionType> <code>"`` without the driver's message text."""
     code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
