@@ -730,8 +730,9 @@ def test_default_inventory_accounts_for_every_fmp_cached_registration(
         Path(__file__).parents[1] / "fixtures" / "capability_audit" / "manifest.json"
     )
     baseline = json.loads(manifest_path.read_text(encoding="utf-8"))["counts"]
-    assert len(fmp_rows) == baseline["fmp_models"]
-    assert Counter(row["status"] for row in fmp_rows) == {"routed": 181}
+    # The audited baseline (181) is historical; #1307 added 12 provider-owned routes.
+    assert len(fmp_rows) == baseline["fmp_models"] + 12 == 193
+    assert Counter(row["status"] for row in fmp_rows) == {"routed": 193}
     # Persistence comes from the reviewed descriptor that cache_coverage also
     # reads, so a TTL fetcher generated in base_cached stays dedicated (#2298).
     descriptor = json.loads(
@@ -748,7 +749,7 @@ def test_default_inventory_accounts_for_every_fmp_cached_registration(
     reviewed = set(descriptor["non_persistent_fallbacks"])
     persistence = {row["model"]: row["persistence"] for row in fmp_rows}
     assert {m for m, p in persistence.items() if p == "fallback_none"} == reviewed
-    assert Counter(persistence.values()) == {"dedicated": 123, "fallback_none": 58}
+    assert Counter(persistence.values()) == {"dedicated": 135, "fallback_none": 58}
     assert persistence["ExchangeMarketHours"] == "dedicated"
     assert baseline["fmp_models"] == 181
     assert baseline["fmp_routed_models"] == 70

@@ -61,7 +61,7 @@ async def run(symbol: str, max_requests: int) -> dict:
                 }
             )
     return {
-        "contract_models": 181,
+        "contract_models": 193,
         "contract_verification": "not_run",
         "requests_used": len(requests),
         "spot_checks": evidence,

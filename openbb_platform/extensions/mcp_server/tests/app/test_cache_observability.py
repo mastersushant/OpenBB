@@ -137,11 +137,11 @@ def test_database_failures_are_explicit_and_redacted(error, availability):
 
 
 def test_coverage_accounts_for_persistent_and_non_persistent_fetchers():
-    """Coverage keeps the full 181 denominator and explicit persistence split."""
+    """Coverage keeps the full 193 denominator and the persistence split."""
     result = build_cache_coverage()
-    assert result.registered_models == 181
-    assert result.routed_models == 181
-    assert result.persistent_models == 123
+    assert result.registered_models == 193
+    assert result.routed_models == 193
+    assert result.persistent_models == 135
     assert result.non_persistent_models == 58
     assert result.availability == "available"
     assert result.implementation_type == "provider_registration_metadata"
@@ -166,7 +166,7 @@ async def test_portfolio_profiles_expose_only_sanitized_cache_tools(profile):
     assert {"cache_health", "cache_coverage"} <= names
     result = await mcp.call_tool("cache_coverage", {})
     text = str(result)
-    assert "181" in text
+    assert "193" in text
     assert "password" not in text.lower()
     assert "connection" not in text.lower()
 
