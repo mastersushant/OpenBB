@@ -1,6 +1,9 @@
 """Pytest configuration for FMP Cached provider tests."""
 
 import asyncio
+import importlib.util
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -43,12 +46,24 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.api)
 
 
+def _load_db_guard():
+    """Load the guard from this checkout by path (a stale install cannot win)."""
+    name = "openbb_fmp_cached.testing"
+    path = Path(__file__).resolve().parents[1] / "openbb_fmp_cached" / "testing.py"
+    loaded = sys.modules.get(name)
+    if loaded is not None and Path(loaded.__file__).resolve() == path:
+        return loaded
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # tests import it by this name and patch it
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_real_mysql():
     """Refuse real MySQL connections unless FMP_CACHED_TESTS_ALLOW_REAL_DB=1 (#1405)."""
-    from openbb_fmp_cached.testing import install_db_guard
-
-    restore = install_db_guard()
+    restore = _load_db_guard().install_db_guard()
     yield
     restore()
 
@@ -171,7 +186,11 @@ def pytest_addoption(parser):
 @pytest.fixture(scope="session")
 def setup_test_database():
     """Set up test database once for the entire test session."""
-    from openbb_fmp_cached.testing import SCRATCH_DATABASE
+    from openbb_fmp_cached.testing import (
+        SCRATCH_DATABASE,
+        allow_scratch_database_creation,
+        real_db_allowed,
+    )
     from openbb_fmp_cached.utils.database import database_override, init_database
 
     # Never force FMP_CACHE_TEST_MODE: it hard-codes the LIVE openbb_fmp_cache_test
@@ -179,8 +198,13 @@ def setup_test_database():
     # the context-local override (it beats user_settings.json); the guard refuses
     # the live names even when opted in.
     with database_override(SCRATCH_DATABASE):
-        # Initialize database and tables
-        init_database()
+        # Create the scratch database and tables. Only this call may open a
+        # database-less connection (CREATE DATABASE IF NOT EXISTS ...scratch).
+        if real_db_allowed():
+            with allow_scratch_database_creation():
+                init_database(auto_create=True)
+        else:
+            init_database()  # honours FMP_CACHE_AUTO_CREATE_DB; no connection by default
 
         yield
 

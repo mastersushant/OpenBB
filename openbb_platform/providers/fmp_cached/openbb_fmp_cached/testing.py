@@ -31,7 +31,8 @@ attempt) and only against a throwaway database, never the owner's cache.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pymysql.connections  # type: ignore[import-untyped]
@@ -83,16 +84,45 @@ def _configured_database() -> str | None:
     return database if isinstance(database, str) else None
 
 
-def _refusal_for_opted_in(kwargs: dict[str, Any]) -> str | None:
+_scratch_creation_depth = 0  # pylint: disable=invalid-name
+
+
+@contextmanager
+def allow_scratch_database_creation() -> Iterator[None]:
+    """Permit database-less connections while a fixture creates the scratch DB.
+
+    Only meaningful when opted in; it never allows a connection to a live or
+    configured database, and the caller must create ``SCRATCH_DATABASE`` only.
+    """
+    global _scratch_creation_depth  # noqa: PLW0603  # pylint: disable=global-statement
+    _scratch_creation_depth += 1
+    try:
+        yield
+    finally:
+        _scratch_creation_depth -= 1
+
+
+def _refusal_for_opted_in(  # pylint: disable=too-many-return-statements
+    kwargs: dict[str, Any],
+) -> str | None:
     """Return why an opted-in connection must still be refused, else None."""
     if kwargs.get("read_default_file") or kwargs.get("read_default_group"):
         return "connections configured from an option file are refused"
     database = kwargs.get("database", kwargs.get("db"))
     if not isinstance(database, str) or not database:
+        if _scratch_creation_depth > 0:
+            return None  # a fixture is creating SCRATCH_DATABASE
         return "a connection without an explicit database name is refused"
     name = database.lower()
-    configured = (_configured_database() or "").lower()
-    if name in LIVE_DATABASES or (name == configured and name != SCRATCH_DATABASE):
+    if name == SCRATCH_DATABASE:
+        return None
+    configured = _configured_database()
+    if configured is None:
+        return (
+            f"cannot tell whether {database!r} is live; "
+            "only the scratch DB is allowed"
+        )
+    if name in LIVE_DATABASES or name == configured.lower():
         return f"refusing to connect to live database {database!r}"
     return None
 

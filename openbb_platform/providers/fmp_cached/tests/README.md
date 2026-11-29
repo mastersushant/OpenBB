@@ -159,3 +159,9 @@ The guard is a dependency-free module (`openbb_fmp_cached/testing.py`); the
 path, so a stale editable install cannot silently disable it. The blocked-connection
 error, `RealDatabaseBlockedError`, subclasses `pymysql.err.OperationalError` and `RuntimeError`, so code that degrades on a
 down database keeps degrading. `scripts/pi_fmp_record.py` no longer touches MySQL.
+
+Opted-in runs use only the scratch database `openbb_fmp_cache_scratch`; any other
+target is refused. `setup_test_database` creates it (and its tables) when opted in
+-- the only place a database-less connection is allowed, via
+`allow_scratch_database_creation()`. The guard is also installed for every suite
+by `openbb_platform/conftest.py` (`pytest_configure`).

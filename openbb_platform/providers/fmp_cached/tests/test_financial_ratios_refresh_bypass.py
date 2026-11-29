@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from openbb_fmp.models.financial_ratios import FMPFinancialRatiosQueryParams
+
 from openbb_fmp_cached.models import financial_ratios
 
 
