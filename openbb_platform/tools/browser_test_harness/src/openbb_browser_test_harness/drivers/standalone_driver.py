@@ -167,6 +167,7 @@ class StandaloneDriver:
             base_url=self.base_url, timeout=self.step_timeout_s
         )
         last_error: Exception | None = None
+        last_status: int | None = None
         while time.monotonic() < deadline:
             # Did the subprocess die mid-startup?
             rc = self.proc.poll()
@@ -181,15 +182,20 @@ class StandaloneDriver:
                 resp = await self.client.get("/widgets.json")
                 if resp.status_code == 200:
                     return
+                # Server answered but is not healthy: a real failure, not a
+                # connection problem (callers distinguish the two).
+                last_status = resp.status_code
+                last_error = None
             except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
                 last_error = exc
+                last_status = None
             await asyncio.sleep(interval_s)
 
         # Deadline exceeded.
         await self.teardown()
         raise HarnessSetupError(
             f"Backend did not become ready in {self.readiness_timeout_s}s "
-            f"(last error: {last_error!r})"
+            f"(last error: {last_error!r}, last status: {last_status})"
         )
 
     async def teardown(self) -> None:

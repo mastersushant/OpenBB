@@ -441,14 +441,36 @@ def test_pr_description(body: str | None, status: str) -> None:
 
 
 def test_exit_code_fails_only_on_reproducible_failures() -> None:
-    """NOT-REPRODUCIBLE and SKIPPED never fail the gate; FAIL does."""
+    """SKIPPED never fails the gate; FAIL is 1 and beats NOT-REPRODUCIBLE."""
     ok = [
         local_ci.Result("a", local_ci.PASS),
         local_ci.Result("b", local_ci.SKIPPED),
-        local_ci.Result("c", local_ci.NOT_REPRODUCIBLE, "docker"),
     ]
+    nr = local_ci.Result("c", local_ci.NOT_REPRODUCIBLE, "docker")
     assert local_ci.exit_code(ok) == 0
     assert local_ci.exit_code([*ok, local_ci.Result("d", local_ci.FAIL)]) == 1
+    assert local_ci.exit_code([*ok, nr, local_ci.Result("d", local_ci.FAIL)]) == 1
+
+
+def test_exit_code_not_reproducible_is_2_unless_allowed() -> None:
+    """A triggered NOT-REPRODUCIBLE job is not a pass: exit 2 unless allowed."""
+    ok = local_ci.Result("a", local_ci.PASS)
+    nr = local_ci.Result("markdown", local_ci.NOT_REPRODUCIBLE, "docker")
+    nr2 = local_ci.Result("labels", local_ci.NOT_REPRODUCIBLE, "gh")
+    assert local_ci.exit_code([ok, nr]) == 2
+    assert local_ci.exit_code([ok, nr], allow_not_reproducible=["markdown"]) == 0
+    assert local_ci.exit_code([ok, nr], allow_not_reproducible=["mark*"]) == 0
+    assert local_ci.exit_code([ok, nr, nr2], allow_not_reproducible=["markdown"]) == 2
+    both = ["markdown", "labels"]
+    assert local_ci.exit_code([ok, nr, nr2], allow_not_reproducible=both) == 0
+
+
+def test_not_reproducible_summary_names_jobs() -> None:
+    """The summary line names every job that could not be reproduced."""
+    results = [local_ci.Result("markdown", local_ci.NOT_REPRODUCIBLE, "docker")]
+    line = local_ci.not_reproducible_summary(results, [])
+    assert "markdown" in line and "NOT-REPRODUCIBLE" in line
+    assert local_ci.not_reproducible_summary(results, ["markdown"]) == ""
 
 
 def test_redact_hides_secret_env_values(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,13 +583,33 @@ def test_docker_run_args_are_read_only_and_networkless_by_default() -> None:
 
 
 def test_host_readiness_timeout_is_not_reproducible() -> None:
-    """On the Windows host a readiness-only failure is NOT-REPRODUCIBLE."""
+    """Only a connection-level readiness failure is environmental."""
     ready = local_ci.Result(
-        "k", local_ci.FAIL, "Backend did not become ready in 10.0s (last error: x)"
+        "k",
+        local_ci.FAIL,
+        "Backend did not become ready in 10.0s "
+        "(last error: ConnectError('refused'), last status: None)",
     )
     assert local_ci.host_harness_verdict(ready).status == local_ci.NOT_REPRODUCIBLE
     other = local_ci.Result("k", local_ci.FAIL, "AssertionError: shape")
     assert local_ci.host_harness_verdict(other).status == local_ci.FAIL
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        # Server alive but /widgets.json answered non-200.
+        "Backend did not become ready in 10.0s (last error: None, last status: 500)",
+        # No signal at all (e.g. a hang with an erroring server).
+        "Backend did not become ready in 10.0s (last error: None, last status: None)",
+        # Process died during setup.
+        "uvicorn exited with code 1 during setup. stderr: boom",
+    ],
+)
+def test_host_readiness_real_failures_stay_fail(detail: str) -> None:
+    """A non-200, a dead process or a bare hang is a genuine FAIL."""
+    res = local_ci.Result("k", local_ci.FAIL, detail)
+    assert local_ci.host_harness_verdict(res).status == local_ci.FAIL
 
 
 METADATA_STEP = """\

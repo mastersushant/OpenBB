@@ -53,8 +53,10 @@ still edits the widget backend).
   free 127.0.0.1 port, profile tests, optional FinancialToolkit), inventory compare
   (base + head venvs, evidence tests, both profiles), Workspace contract
   (submodule at its pinned commit), harness stories and fixture staleness.
-- Report: PASS / FAIL / SKIPPED(reason) / NOT-REPRODUCIBLE(reason); exit 1 only on
-  a reproducible FAIL. Job env is scrubbed (provider, DB, token, proxy,
+- Report: PASS / FAIL / SKIPPED(reason) / NOT-REPRODUCIBLE(reason); exit 1 on a
+  reproducible FAIL (precedence), exit 2 when a triggered job is NOT-REPRODUCIBLE
+  and not named in `--allow-not-reproducible KEY`, exit 0 only when the gate
+  passed. Job env is scrubbed (provider, DB, token, proxy,
   PYTHONPATH), HOME is a temp dir, output is redacted.
 
 ### Benchmark (`--cold-runs 3 --warm 10`, fake failing tiers, ASGI in-process)
@@ -101,8 +103,9 @@ green: test_local_ci + test_benchmark + test_workspace_performance_1274
        + test_workspace_endpoint_contracts -> 267 passed, 2 xfailed in 40.7s
 lint (devtools py3.10 venv, CI flags): black, ruff, mypy --platform linux, pylint 10.00, codespell -> clean
 local_ci branch (--include-worktree): code-linting PASS (diff_files=0), json-yaml PASS (972 files),
-  closes-syntax PASS, pr-description PASS, markdown NOT-REPRODUCIBLE (docker), labels NOT-REPRODUCIBLE; exit 0
-local_ci base (head=origin/portfolio): same, closes-syntax out of scope; exit 0
+  closes-syntax PASS, pr-description PASS, markdown NOT-REPRODUCIBLE (docker), labels NOT-REPRODUCIBLE; exit 2 (0 with
+  --allow-not-reproducible markdown --allow-not-reproducible labels)
+local_ci base (head=origin/portfolio): same, closes-syntax out of scope; exit 2 (0 when the two are allowed)
 local_ci --merged-with origin/feat/pi-techtrade-native-gh-1271: 14 jobs triggered;
   code-linting PASS (diff_files=3, black/mypy/pylint/ruff ran), json-yaml PASS,
   reject-unsupported-interpreter PASS; temp worktrees removed
@@ -132,8 +135,9 @@ The `/code-review` and `/security-review` gates were not run in Part 1.
   `python:<setup-python version>` when docker is up. The tree is mounted read-only
   and copied to `/work`. The container starts with `--network none`, joins `bridge`
   only for the leading install steps, has 4 GB of memory, and is always removed.
-  Without docker, a host harness failure caused only by the readiness timeout is
-  reported as NOT-REPRODUCIBLE.
+  Without docker, a host harness failure caused only by a connection-level readiness
+  timeout (server alive, no HTTP answer) is reported as NOT-REPRODUCIBLE; a
+  non-200 /widgets.json or a crash stays FAIL.
 - `third_party/workspace` is populated at the pinned commit with
   `git clone --shared --no-checkout` from the main checkout's `.git/modules`.
   No network is used and the main checkout is not written. The previous FAIL was

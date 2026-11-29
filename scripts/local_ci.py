@@ -15,7 +15,11 @@ Usage::
     python scripts/local_ci.py --merged-with origin/feat/other --include-worktree
 
 Every job reports PASS, FAIL, SKIPPED (not triggered) or NOT-REPRODUCIBLE
-(with the reason). The exit code is 1 when any reproducible job fails.
+(with the reason). Exit codes: 1 when any reproducible job fails (takes
+precedence); 2 when a triggered job is NOT-REPRODUCIBLE and not named in
+``--allow-not-reproducible``; 0 only when every triggered job passed (or was
+explicitly allowed to be not reproducible). Exit 0 therefore means the gate
+passed.
 
 Safety: job subprocesses get a scrubbed environment (no provider, database,
 token or proxy variables; HOME points at a temp dir), servers bind only to
@@ -1314,7 +1318,20 @@ def run_in_container(
 
 def host_harness_verdict(result: Result) -> Result:
     """Turn a host-only backend readiness timeout into NOT-REPRODUCIBLE."""
-    if result.status == FAIL and "did not become ready" in result.detail:
+    # Environmental only when the server process was alive but unreachable:
+    # the driver reports ``last error: ConnectError``/``RemoteProtocolError``
+    # with no HTTP status. A non-200 answer, a crash or an unknown cause stays
+    # a FAIL.
+    environmental = re.search(
+        r"last error: (ConnectError|RemoteProtocolError)\(.*last status: None\)",
+        result.detail,
+        re.S,
+    )
+    if (
+        result.status == FAIL
+        and "did not become ready" in result.detail
+        and environmental
+    ):
         reason = "backend readiness timeout on this host (CI runs Linux); start docker"
         return Result(result.key, NOT_REPRODUCIBLE, f"{reason}\n{result.detail}")
     return result
@@ -1649,9 +1666,38 @@ def run_job(ctx: Context, sel: Selected) -> Result:
     return result
 
 
-def exit_code(results: list[Result]) -> int:
-    """Return 1 when any reproducible job failed, else 0."""
-    return 1 if any(r.status == FAIL for r in results) else 0
+def _unallowed_not_reproducible(
+    results: list[Result], allow: list[str] | None
+) -> list[str]:
+    patterns = allow or []
+    return [
+        r.key
+        for r in results
+        if r.status == NOT_REPRODUCIBLE
+        and not any(fnmatch.fnmatchcase(r.key, p) for p in patterns)
+    ]
+
+
+def exit_code(
+    results: list[Result], allow_not_reproducible: list[str] | None = None
+) -> int:
+    """Return 1 on any FAIL, 2 on un-allowed NOT-REPRODUCIBLE, else 0."""
+    if any(r.status == FAIL for r in results):
+        return 1
+    return 2 if _unallowed_not_reproducible(results, allow_not_reproducible) else 0
+
+
+def not_reproducible_summary(
+    results: list[Result], allow_not_reproducible: list[str] | None = None
+) -> str:
+    """Return a summary line naming un-allowed NOT-REPRODUCIBLE jobs, or ''."""
+    keys = _unallowed_not_reproducible(results, allow_not_reproducible)
+    if not keys:
+        return ""
+    return (
+        f"NOT-REPRODUCIBLE (gate NOT passed, exit 2): {', '.join(keys)}. "
+        "Run them in CI/docker, or pass --allow-not-reproducible KEY to accept."
+    )
 
 
 def render_table(results: list[Result]) -> str:
@@ -1689,6 +1735,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--pr-body-file", type=Path)
     parser.add_argument(
         "--jobs", action="append", default=[], help="comma-separated job keys/globs"
+    )
+    parser.add_argument(
+        "--allow-not-reproducible",
+        action="append",
+        default=[],
+        metavar="KEY",
+        help="job key/glob allowed to be NOT-REPRODUCIBLE (repeatable)",
     )
     parser.add_argument(
         "--list", action="store_true", help="only show the job selection"
@@ -1760,7 +1813,11 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
             for r in results:
                 if r.status == FAIL:
                     sys.stdout.write(f"\n--- {r.key} ---\n{r.detail}\n")
-            return exit_code(results)
+            allow = list(args.allow_not_reproducible)
+            summary = not_reproducible_summary(results, allow)
+            if summary:
+                sys.stdout.write("\n" + summary + "\n")
+            return exit_code(results, allow)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
