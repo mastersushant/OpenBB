@@ -23,6 +23,8 @@ def _install_fmp_cached_db_guard():
         return
     path = ROOT_DIR / "providers" / "fmp_cached" / "openbb_fmp_cached" / "testing.py"
     spec = importlib.util.spec_from_file_location("_fmp_cached_db_guard_root", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load the test DB guard from {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.install_db_guard()
