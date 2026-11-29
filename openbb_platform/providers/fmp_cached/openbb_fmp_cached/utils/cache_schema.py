@@ -3,9 +3,12 @@ Complete Flattened Database Schema for FMP Cached Provider
 
 Database tables with actual columns mapped from OpenBB model fields.
 This enables proper relational queries and consistent DataFrame mapping.
-Simple database-backed response persistence. Tables whose readers apply a
-TTL are listed in ``CACHE_EXPIRY_RULES`` and pruned by ``prune_expired_cache``;
-every other table is non-expiring.
+Simple database-backed response persistence. Only truly ephemeral tables
+(quotes, market hours, MCP ephemeral rows, complementary yields) are listed in
+``CACHE_EXPIRY_RULES`` and pruned by ``prune_expired_cache``; every other table
+is non-expiring. Durable tables (statements, ETF holdings, profile, peers,
+institutional ownership) keep their rows for good: their reader TTL is a
+refresh-after interval, not an expiry (#1302).
 """
 
 # pylint: disable=too-many-lines
@@ -289,7 +292,8 @@ def create_balance_sheet_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        UNIQUE KEY unique_symbol_date_period (symbol, date, period)
+        -- #1303: the statement history key (rows upsert on it).
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -835,7 +839,8 @@ def create_cash_flow_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        UNIQUE KEY unique_symbol_date_period (symbol, date, period)
+        -- #1303: the statement history key (rows upsert on it).
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -3943,7 +3948,8 @@ def create_income_statement_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        UNIQUE KEY unique_symbol_date_period (symbol, date, period)
+        -- #1303: the statement history key (rows upsert on it).
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -4489,7 +4495,7 @@ def create_key_metrics_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        INDEX idx_composite (symbol, date, period)
+        UNIQUE KEY uk_symbol_period_date (symbol, period, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -6086,21 +6092,17 @@ class CacheExpiryRule:
 
 
 # Explicit allowlist. A table must be named here, independently of the rules
-# below, before ``prune_expired_cache`` will issue any SQL against it.
+# below, before ``prune_expired_cache`` will issue any SQL against it. Only
+# truly ephemeral tables belong here. The durable tables (balance_sheet,
+# cash_flow, income_statement, key_metrics, financial_ratios, etf_holdings,
+# equity_profile, equity_peers, institutional_ownership) are never pruned:
+# their readers refetch after the refresh interval and keep the last good copy
+# when FMP fails (#1302).
 EXPIRABLE_CACHE_TABLES: frozenset[str] = frozenset(
     {
         "aftermarket_quote",
         "ttl_cache",
         "complementary_market_yields",
-        "balance_sheet",
-        "cash_flow",
-        "income_statement",
-        "key_metrics",
-        "financial_ratios",
-        "etf_holdings",
-        "equity_profile",
-        "equity_peers",
-        "institutional_ownership",
         "equity_quote",
         # fmp_cached MCP server (#1300): the only prunable MCP table. Its
         # persistent tables (fmp_mcp_document, fmp_mcp_feed_item) are never
@@ -6129,15 +6131,6 @@ CACHE_EXPIRY_RULES: tuple[CacheExpiryRule, ...] = (
         partition_value="ExchangeMarketHours",
     ),
     CacheExpiryRule("complementary_market_yields", _DAY_SECONDS, test_prefixed=True),
-    CacheExpiryRule("balance_sheet", _DAY_SECONDS),
-    CacheExpiryRule("cash_flow", _DAY_SECONDS),
-    CacheExpiryRule("income_statement", _DAY_SECONDS),
-    CacheExpiryRule("key_metrics", _DAY_SECONDS),
-    CacheExpiryRule("financial_ratios", _DAY_SECONDS),
-    CacheExpiryRule("etf_holdings", _DAY_SECONDS),
-    CacheExpiryRule("equity_profile", 7 * _DAY_SECONDS),
-    CacheExpiryRule("equity_peers", 7 * _DAY_SECONDS),
-    CacheExpiryRule("institutional_ownership", 7 * _DAY_SECONDS),
     CacheExpiryRule("equity_quote", 300),
     # Each fmp_mcp_ephemeral row carries its own expiry; its reader serves a
     # row only while now < expires_at, so the rule's TTL is 0 on that column.

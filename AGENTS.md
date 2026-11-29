@@ -3,6 +3,9 @@
 Instructions for every coding agent in `rashmijain02/OpenBB` (GitHub Copilot CLI, Claude Code,
 Codex and others). `CLAUDE.md` holds the full, binding rules; this file is the short version.
 
+Pine Script / PyneCore is abandoned (2026-11-28); do not install or resume it.
+See `CLAUDE.md` for the retired scope and owner-approval boundary.
+
 ## Development strategy
 
 Development follows **Dev Strategy v4**: `docs/dev-strategy.md` (approved 2026-11-20).

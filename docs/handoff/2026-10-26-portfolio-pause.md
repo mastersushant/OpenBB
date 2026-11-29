@@ -1,5 +1,7 @@
 # Portfolio work: pause handoff (2026-10-26)
 
+> Abandoned 2026-11-28: the Pine work described in this historical handoff is no longer pending; do not resume it.
+
 > **Updated 2026-10-27:** §3, §4 and §6 are superseded by the
 > [2026-10-27 resume state](./2026-10-27-portfolio-resume-state.md). The MCP
 > parity program is closed, the stash documents have landed, and rule 4 below
