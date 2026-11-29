@@ -245,61 +245,55 @@ class PreOpenAgentTurn:
 
         tool_call: ToolCall | None = None
         source_error: Exception | None = None
-
-        # --- Attempt LLM call ---
-        try:
-            self.bandwidth.charge_agent_turn_budget(estimated_tokens=8000)
-            tool_call = self.backend.run_turn(
-                system_prompt=self._system_prompt,
-                user_prompt=self._build_user_prompt(as_of),
-                tools=self._tools(),
-                required_final_tool="submit_daily_plan",
-                budget=self.bandwidth,
-                temperature=0.0,  # A6: reproducibility + audit
-                max_iterations=8,  # A4: cap tool-call round-trips
-                max_tokens=PRE_OPEN_CAPS.max_output,
-            )
-            enforce_token_caps(tool_call, PRE_OPEN_CAPS)
-            # A4: reconcile bandwidth against actual usage
-            if getattr(tool_call, "output_tokens", None) is not None:
-                actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
-                if hasattr(self.bandwidth, "reconcile"):
-                    self.bandwidth.reconcile(estimated=8000, actual=actual)
-        except AgentUnavailable as exc:
-            tool_call = None  # cap-rejected output must not be used (#140)
-            source_error = exc
-            logger.info("PreOpenAgentTurn: agent unavailable (%s); using fallback", exc)
-        except Exception as exc:  # noqa: BLE001 — security-review #3
-            # Any backend failure (network, SDK bug, transient) must fall
-            # through to the deterministic fallback rather than crash the
-            # turn. Market open doesn't wait for a stack trace.
-            source_error = exc
-            logger.error(
-                "PreOpenAgentTurn: unexpected backend failure (%s: %s); "
-                "using fallback",
-                type(exc).__name__,
-                exc,
-            )
-
-        # --- Validate + apply P0/P1 defenses ---
         plan: DailyPlan | None = None
-        if tool_call is not None:
+        user_prompt = self._build_user_prompt(as_of)
+
+        # A2: one attempt plus ONE validation retry. Only schema /
+        # defense failures are retried (with the field errors fed back);
+        # backend unavailability and cap breaches go straight to fallback.
+        for attempt in (1, 2):
+            tool_call = None
+            try:
+                tool_call = self._call_backend(user_prompt)
+            except AgentUnavailable as exc:
+                source_error = exc
+                logger.info(
+                    "PreOpenAgentTurn: agent unavailable (%s); using fallback", exc
+                )
+                break
+            except Exception as exc:  # noqa: BLE001 — security-review #3
+                # Any backend failure (network, SDK bug, transient) must fall
+                # through to the deterministic fallback rather than crash the
+                # turn. Market open doesn't wait for a stack trace.
+                source_error = exc
+                logger.error(
+                    "PreOpenAgentTurn: unexpected backend failure (%s: %s); "
+                    "using fallback",
+                    type(exc).__name__,
+                    exc,
+                )
+                break
             try:
                 plan = self._validate_and_defend(tool_call, as_of)
+                break
             except (
                 ValidationError,
                 RiskOverrideLoosening,
                 InjectionRejected,
             ) as exc:
-                # A2: retry once. Real retry-with-model-context lands in
-                # P3.3 alongside the live SDK loop; for now we log and
-                # fall through so the invariant (never crash) holds today.
                 source_error = exc
                 logger.warning(
                     "PreOpenAgentTurn: LLM output failed defense/validation "
-                    "(%s: %s); falling through to deterministic fallback",
+                    "(attempt %d, %s: %s)",
+                    attempt,
                     type(exc).__name__,
                     exc,
+                )
+                user_prompt = (
+                    f"{self._build_user_prompt(as_of)}\n\nYour previous "
+                    "submit_daily_plan was rejected: "
+                    f"{self._error_summary(exc)}. Call submit_daily_plan "
+                    "again with a corrected plan."
                 )
 
         # --- Fallback path ---
@@ -314,6 +308,36 @@ class PreOpenAgentTurn:
         # --- Commit + journal ---
         self._journal_commit(plan, tool_call)
         return plan
+
+    def _call_backend(self, user_prompt: str) -> ToolCall:
+        """One backend turn: bandwidth pre-charge, caps, reconcile (A4, #140)."""
+        self.bandwidth.charge_agent_turn_budget(estimated_tokens=8000)
+        tool_call = self.backend.run_turn(
+            system_prompt=self._system_prompt,
+            user_prompt=user_prompt,
+            tools=self._tools(),
+            required_final_tool="submit_daily_plan",
+            budget=self.bandwidth,
+            temperature=0.0,  # A6: reproducibility + audit
+            max_iterations=8,  # A4: cap tool-call round-trips
+            max_tokens=PRE_OPEN_CAPS.max_output,
+        )
+        enforce_token_caps(tool_call, PRE_OPEN_CAPS)
+        if getattr(tool_call, "output_tokens", None) is not None:
+            actual = (tool_call.input_tokens or 0) + (tool_call.output_tokens or 0)
+            if hasattr(self.bandwidth, "reconcile"):
+                self.bandwidth.reconcile(estimated=8000, actual=actual)
+        return tool_call
+
+    @staticmethod
+    def _error_summary(exc: Exception) -> str:
+        """Short, model-safe description: field locations + types, no echoed input."""
+        if isinstance(exc, ValidationError):
+            return "; ".join(
+                f"{'.'.join(str(x) for x in e['loc'])}: {e['type']}"
+                for e in exc.errors()
+            )[:500]
+        return type(exc).__name__
 
     # ------------------------------------------------------------------
     # LLM output validation + P0 defense stack
