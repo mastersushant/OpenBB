@@ -248,3 +248,34 @@ def scan(
             **active_seams(),
         )
     )
+
+
+@router.command(
+    methods=["GET"],
+    examples=[
+        APIEx(
+            description="Rebuild the trade plans recorded in a journal file.",
+            parameters={"journal_path": "run-1.ndjson"},
+        ),
+    ],
+)
+def replay(journal_path: str) -> OBBject:
+    """Rebuild trade plans from a recorded journal (PRD J5, issue #157 part B).
+
+    READ-ONLY: parses typed journal events into plans; nothing in the journal is executed and no
+    file is written.
+
+    Parameters
+    ----------
+    journal_path : str
+        Journal file name, relative to ``~/.openbb_platform/journals`` (``.ndjson`` / ``.jsonl``).
+        Absolute paths, ``..`` traversal and symlink escapes are rejected.
+
+    Returns
+    -------
+    OBBject
+        OBBject whose ``results`` is a list[TradePlan] in journal order.
+    """
+    from openbb_techtrade.engine.replay import replay_plans
+
+    return OBBject(results=replay_plans(journal_path))
