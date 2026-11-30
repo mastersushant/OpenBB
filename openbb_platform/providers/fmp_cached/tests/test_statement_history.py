@@ -1331,3 +1331,50 @@ def test_statement_ttm_history_survives_a_moving_window(seam, monkeypatch, recor
 
     dates = seam.rows("SELECT date FROM balance_sheet WHERE period = 'TTM'")
     assert len(dates) == 6, "the 2024-09-28 TTM row is history, not superseded"
+
+
+# ---------------------------------------------------------------------------
+# #1415: corrected periods are de-duplicated on read, never deleted.
+# ---------------------------------------------------------------------------
+
+
+def test_corrected_period_is_served_once_and_both_rows_stay(seam, fetcher):
+    _bs("annual", 3)
+    seam.age_fetches(_ago(days=2))
+    fetcher.annual[1] = dict(fetcher.annual[1], date="2024-09-28", totalAssets=99.0)
+    _bs("annual", 3)
+
+    served = _bs("annual", 3)
+
+    # One row per fiscal period, the corrected (newest fetched) one, and the
+    # limit window is filled with distinct periods rather than the duplicate.
+    assert [r["date"] for r in served] == ["2025-09-27", "2024-09-28", "2023-09-27"]
+    assert [r["totalAssets"] for r in served][1] == 99.0
+    assert len(seam.rows("SELECT id FROM balance_sheet")) == 4
+
+
+def test_dual_fiscal_year_rows_far_apart_are_both_served(seam):
+    """A fiscal-year-end change gives one fiscalYear two real FY rows."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    for date, stamp in (("2023-06-30", "2026-01-01"), ("2023-12-31", "2026-01-02")):
+        seam.conn.execute(
+            "INSERT INTO balance_sheet (symbol, date, period, data_json, cached_at) "
+            "VALUES (?, ?, 'FY', ?, ?)",
+            (
+                "AAPL",
+                date,
+                json.dumps({"symbol": "AAPL", "date": date, "fiscalYear": "2023"}),
+                stamp + " 00:00:00",
+            ),
+        )
+    seam.conn.commit()
+
+    rows = durable_cache.read_statement_cache(
+        "balance_sheet",
+        "AAPL",
+        [(("FY",), 5)],
+        timedelta(days=1),
+        allow_stale=True,
+    )
+
+    assert [r["date"] for r in rows] == ["2023-12-31", "2023-06-30"]

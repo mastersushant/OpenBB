@@ -29,7 +29,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Sequence
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from openbb_core.app.model.abstract.warning import OpenBBWarning
@@ -604,6 +604,69 @@ def _segment_status(
     return _HIT if need <= stored else _MISS
 
 
+# Two rows of one (period, fiscalYear, currency) whose dates are closer than
+# this are one corrected period; further apart they are real dual-FY rows
+# (a fiscal-year-end change).
+_CORRECTION_WINDOW_DAYS = 14
+
+
+def _day(value: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def dedupe_corrected_periods(
+    entries: list[tuple[dict[str, Any], Any]],
+) -> list[dict[str, Any]]:
+    """Collapse corrected/restated periods on read; nothing is deleted (#1415).
+
+    ``entries`` are ``(payload, cached_at)`` newest date first. Rows with the
+    same period, ``fiscalYear`` and reported currency whose dates lie within
+    ``_CORRECTION_WINDOW_DAYS`` are one fiscal period: the latest filing wins
+    (``acceptedDate``, ``filingDate``, then fetch time). Rows without a
+    ``fiscalYear`` or a parsable date are never merged. Output is newest date
+    first.
+    """
+    groups: dict[tuple, list[list[tuple[dict[str, Any], Any]]]] = {}
+    for entry in entries:
+        payload = entry[0]
+        day = _day(payload.get("date"))
+        fiscal_year = payload.get("fiscalYear")
+        if fiscal_year in (None, "") or day is None:
+            groups.setdefault(("solo", id(payload)), []).append([entry])
+            continue
+        key = (
+            payload.get("period"),
+            str(fiscal_year),
+            payload.get("reportedCurrency") or payload.get("currency") or "",
+        )
+        for cluster in groups.setdefault(key, []):
+            if any(
+                abs((day - (_day(m[0].get("date")) or day)).days)
+                < _CORRECTION_WINDOW_DAYS
+                for m in cluster
+            ):
+                cluster.append(entry)
+                break
+        else:
+            groups[key].append([entry])
+
+    def _rank(entry: tuple[dict[str, Any], Any]) -> tuple[str, str, str]:
+        payload, cached_at = entry
+        return (
+            str(payload.get("acceptedDate") or ""),
+            str(payload.get("filingDate") or ""),
+            str(cached_at or ""),
+        )
+
+    winners = [
+        max(cluster, key=_rank)[0] for clusters in groups.values() for cluster in clusters
+    ]
+    return sorted(winners, key=lambda p: str(p.get("date") or ""), reverse=True)
+
+
 def read_statement_cache(
     table: str,
     symbol: str,
@@ -627,13 +690,21 @@ def read_statement_cache(
     out: list[dict[str, Any]] = []
     for periods, limit in segments:
         marks = ", ".join(["%s"] * len(periods))
+        # No SQL LIMIT: corrected periods are collapsed first (#1415), so
+        # the window must count distinct fiscal periods, not stored rows.
         rows = execute_query(
             f"SELECT data_json, cached_at FROM {table} "  # noqa: S608
             f"WHERE symbol = %s AND period IN ({marks}) AND is_valid = TRUE "
-            "ORDER BY date DESC LIMIT %s",
-            (symbol, *periods, int(limit)),
+            "ORDER BY date DESC",
+            (symbol, *periods),
         )
-        payloads = [p for p in (_decode(r.get("data_json")) for r in rows or []) if p]
+        payloads = dedupe_corrected_periods(
+            [
+                (p, r.get("cached_at"))
+                for r in rows or []
+                if (p := _decode(r.get("data_json")))
+            ]
+        )[: int(limit)]
         if not allow_stale:
             status = _segment_status(
                 table,
