@@ -12,12 +12,13 @@ Recommendation, plus ExportConfig.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Literal
 
 from openbb_core.provider.abstract.data import Data
-from pydantic import Field
+from pydantic import Field, WithJsonSchema
 
 
 class Mover(Data):
@@ -267,6 +268,73 @@ class TradePlan(Data):
     )
 
 
+# NOTE (#77): IndicatorConfig lives here (a leaf module) so TuningReport can type
+# ``candidate`` with it; engine.indicators re-exports it for existing importers.
+@dataclass(frozen=True)
+class IndicatorConfig:  # pylint: disable=too-many-instance-attributes
+    """Indicator periods for the panel builder (PRD §11 defaults).
+
+    A frozen, hashable bundle of the lookback periods / multipliers each
+    ``df.ta.*`` call is parameterised with. The defaults are the PRD §11 set;
+    pass a customised instance to :func:`build_indicator_panel` to override them.
+
+    Parameters
+    ----------
+    macd_fast : int
+        MACD fast EMA length (default ``12``).
+    macd_slow : int
+        MACD slow EMA length (default ``26``).
+    macd_signal : int
+        MACD signal EMA length (default ``9``).
+    adx_length : int
+        ADX smoothing length (default ``14``).
+    ema_fast : int
+        Fast trend-EMA length (default ``20``).
+    ema_slow : int
+        Slow trend-EMA length (default ``50``).
+    rsi_length : int
+        RSI length (default ``14``).
+    stoch_k : int
+        Stochastic ``%K`` length (default ``14``).
+    stoch_d : int
+        Stochastic ``%D`` smoothing length (default ``3``).
+    stoch_smooth_k : int
+        Stochastic ``%K`` smoothing length (default ``3``).
+    bb_length : int
+        Bollinger Bands length (default ``20``).
+    bb_std : float
+        Bollinger Bands standard-deviation multiple (default ``2.0``).
+    atr_length : int
+        Average True Range length (default ``14``).
+    kc_length : int
+        Keltner Channel length (default ``20``).
+    kc_scalar : float
+        Keltner Channel ATR multiple (default ``2.0``).
+    obv_slope_length : int
+        Look-back over which the OBV slope is measured (default ``10``).
+    cmf_length : int
+        Chaikin Money Flow length (default ``20``).
+    """
+
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+    adx_length: int = 14
+    ema_fast: int = 20
+    ema_slow: int = 50
+    rsi_length: int = 14
+    stoch_k: int = 14
+    stoch_d: int = 3
+    stoch_smooth_k: int = 3
+    bb_length: int = 20
+    bb_std: float = 2.0
+    atr_length: int = 14
+    kc_length: int = 20
+    kc_scalar: float = 2.0
+    obv_slope_length: int = 10
+    cmf_length: int = 20
+
+
 class TuningReport(Data):
     """Outcome of one ``obb.techtrade.tune(segment)`` call (PRD §12.4, issue #83).
 
@@ -284,16 +352,21 @@ class TuningReport(Data):
 
     segment: str = Field(description="GICS sector name the tune ran for.")
     as_of: date = Field(description="Session date the tune was anchored to.")
-    candidate: Any = Field(
-        description=(
-            "The IndicatorConfig tuneta proposed (8 tuned period knobs + 7 "
-            "PRD-default knobs). Always populated, even when not persisted. "
-            "Carries an ``IndicatorConfig`` when populated; typed as ``Any`` so "
-            "models.py stays a leaf module (no engine import). Same spirit as the "
-            "``TradePlan.validation: Data | None`` trick that keeps techtrade "
-            "installable without openbb-backtest -- the engine-layer dataclass "
-            "is not a Pydantic ``Data`` subclass, so ``Any`` is the loosest "
-            "annotation that lets Pydantic accept the dataclass instance."
+    # Typed IndicatorConfig (#77). The explicit WithJsonSchema and the unchanged
+    # description keep the generated OpenAPI / reference.json schema byte-identical
+    # to the former ``Any`` annotation (description text intentionally left as-is).
+    candidate: Annotated[IndicatorConfig, WithJsonSchema({"title": "Candidate"})] = (
+        Field(
+            description=(
+                "The IndicatorConfig tuneta proposed (8 tuned period knobs + 7 "
+                "PRD-default knobs). Always populated, even when not persisted. "
+                "Carries an ``IndicatorConfig`` when populated; typed as ``Any`` so "
+                "models.py stays a leaf module (no engine import). Same spirit as the "
+                "``TradePlan.validation: Data | None`` trick that keeps techtrade "
+                "installable without openbb-backtest -- the engine-layer dataclass "
+                "is not a Pydantic ``Data`` subclass, so ``Any`` is the loosest "
+                "annotation that lets Pydantic accept the dataclass instance."
+            )
         )
     )
     validation: Data | None = Field(

@@ -14,10 +14,14 @@ import pytest
 import requests
 from openbb_sec.utils.openfigi import (
     OPENFIGI_CACHE_TTL_DAYS,
+    OpenFIGIError,
     cache_get,
     cache_put,
     init_openfigi_cache,
     map_cusips,
+    map_identifiers,
+    map_isins,
+    map_sedols,
     resolve_credentials,
     select_match,
 )
@@ -68,13 +72,19 @@ def test_select_match_multi_match_us_composite_plus_foreign_keeps_us():
     job = {
         "data": [
             {
-                "ticker": "AAPL", "figi": "BBG000B9XRY4", "exchCode": "US",
-                "compositeFIGI": "BBG000B9XRY4", "securityType2": "Common Stock",
+                "ticker": "AAPL",
+                "figi": "BBG000B9XRY4",
+                "exchCode": "US",
+                "compositeFIGI": "BBG000B9XRY4",
+                "securityType2": "Common Stock",
                 "marketSector": "Equity",
             },
             {
-                "ticker": "APC", "figi": "BBG000BLPDP5", "exchCode": "GR",
-                "compositeFIGI": "BBG000B9XRY4", "securityType2": "Common Stock",
+                "ticker": "APC",
+                "figi": "BBG000BLPDP5",
+                "exchCode": "GR",
+                "compositeFIGI": "BBG000B9XRY4",
+                "securityType2": "Common Stock",
                 "marketSector": "Equity",
             },
         ]
@@ -88,8 +98,11 @@ def test_select_match_adr_via_us_composite():
     job = {
         "data": [
             {
-                "ticker": "BABA", "figi": "BBG006G2JVL2", "exchCode": "US",
-                "compositeFIGI": "BBG006G2JVL2", "securityType2": "Common Stock",
+                "ticker": "BABA",
+                "figi": "BBG006G2JVL2",
+                "exchCode": "US",
+                "compositeFIGI": "BBG006G2JVL2",
+                "securityType2": "Common Stock",
                 "marketSector": "Equity",
             },
         ]
@@ -102,8 +115,11 @@ def test_select_match_preferred_only_returns_preferred():
     job = {
         "data": [
             {
-                "ticker": "BAC-PB", "figi": "BBG004NLQHS5", "exchCode": "US",
-                "compositeFIGI": "BBG004NLQHS5", "securityType2": "Preferred Stock",
+                "ticker": "BAC-PB",
+                "figi": "BBG004NLQHS5",
+                "exchCode": "US",
+                "compositeFIGI": "BBG004NLQHS5",
+                "securityType2": "Preferred Stock",
                 "marketSector": "Equity",
             },
         ]
@@ -127,13 +143,19 @@ def test_select_match_truly_ambiguous_two_us_commons_returns_none():
     job = {
         "data": [
             {
-                "ticker": "FOO", "figi": "BBG000000001", "exchCode": "US",
-                "compositeFIGI": "BBG000000001", "securityType2": "Common Stock",
+                "ticker": "FOO",
+                "figi": "BBG000000001",
+                "exchCode": "US",
+                "compositeFIGI": "BBG000000001",
+                "securityType2": "Common Stock",
                 "marketSector": "Equity",
             },
             {
-                "ticker": "BAR", "figi": "BBG000000002", "exchCode": "US",
-                "compositeFIGI": "BBG000000002", "securityType2": "Common Stock",
+                "ticker": "BAR",
+                "figi": "BBG000000002",
+                "exchCode": "US",
+                "compositeFIGI": "BBG000000002",
+                "securityType2": "Common Stock",
                 "marketSector": "Equity",
             },
         ]
@@ -146,13 +168,19 @@ def test_select_match_prefers_common_over_preferred_when_tied():
     job = {
         "data": [
             {
-                "ticker": "FOO", "figi": "BBG000000001", "exchCode": "US",
-                "compositeFIGI": "BBG000000001", "securityType2": "Common Stock",
+                "ticker": "FOO",
+                "figi": "BBG000000001",
+                "exchCode": "US",
+                "compositeFIGI": "BBG000000001",
+                "securityType2": "Common Stock",
                 "marketSector": "Equity",
             },
             {
-                "ticker": "FOO-PA", "figi": "BBG000000002", "exchCode": "US",
-                "compositeFIGI": "BBG000000002", "securityType2": "Preferred Stock",
+                "ticker": "FOO-PA",
+                "figi": "BBG000000002",
+                "exchCode": "US",
+                "compositeFIGI": "BBG000000002",
+                "securityType2": "Preferred Stock",
                 "marketSector": "Equity",
             },
         ]
@@ -222,21 +250,29 @@ def fake_db(monkeypatch):
         for tup in batch:
             # Remove any pre-existing PK match (simulate ON DUPLICATE KEY UPDATE)
             for idx, existing in enumerate(rows):
-                if (existing["id_type"], existing["id_value"], existing["exch_code"]) == (
-                    tup[0], tup[1], tup[2],
+                if (
+                    existing["id_type"],
+                    existing["id_value"],
+                    existing["exch_code"],
+                ) == (
+                    tup[0],
+                    tup[1],
+                    tup[2],
                 ):
                     rows.pop(idx)
                     break
-            rows.append({
-                "id_type": tup[0],
-                "id_value": tup[1],
-                "exch_code": tup[2],
-                "response_json": tup[3],
-                "status": tup[4],
-                "match_count": tup[5],
-                "fetched_at": tup[6],
-                "is_valid": 1,
-            })
+            rows.append(
+                {
+                    "id_type": tup[0],
+                    "id_value": tup[1],
+                    "exch_code": tup[2],
+                    "response_json": tup[3],
+                    "status": tup[4],
+                    "match_count": tup[5],
+                    "fetched_at": tup[6],
+                    "is_valid": 1,
+                }
+            )
         return len(batch)
 
     def execute_query(sql, params=()):
@@ -248,7 +284,9 @@ def fake_db(monkeypatch):
             id_type, id_value, exch_code = params[0], params[1], params[2]
             for r in rows:
                 if (r["id_type"], r["id_value"], r["exch_code"]) == (
-                    id_type, id_value, exch_code,
+                    id_type,
+                    id_value,
+                    exch_code,
                 ):
                     return [r]
             return []
@@ -290,16 +328,18 @@ def test_cache_get_stale_row_returns_none(fake_db):
     stale_dt = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
         days=OPENFIGI_CACHE_TTL_DAYS + 1
     )
-    fake_db.append({
-        "id_type": "ID_CUSIP",
-        "id_value": "111111111",
-        "exch_code": "",
-        "response_json": json.dumps(AAPL_JOB_RESULT),
-        "status": "ok",
-        "match_count": 1,
-        "fetched_at": stale_dt,
-        "is_valid": 1,
-    })
+    fake_db.append(
+        {
+            "id_type": "ID_CUSIP",
+            "id_value": "111111111",
+            "exch_code": "",
+            "response_json": json.dumps(AAPL_JOB_RESULT),
+            "status": "ok",
+            "match_count": 1,
+            "fetched_at": stale_dt,
+            "is_valid": 1,
+        }
+    )
     assert cache_get("111111111") is None
 
 
@@ -370,3 +410,174 @@ def test_map_cusips_refresh_bypasses_cache(fake_db):
     ), patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
         result = map_cusips(["037833100"], api_key=None, refresh=True)
     assert result["037833100"] == AAPL_JOB_RESULT
+
+
+# ---------------------------------------------------------------------------
+# #67 — ID_ISIN / ID_SEDOL mapping (map_identifiers / map_isins / map_sedols)
+# ---------------------------------------------------------------------------
+
+# Realistic v3 shape: one ISIN fans out to several listings (venue/currency).
+_ISIN_US = "US0378331005"
+_ISIN_MULTI_JOB: dict = {
+    "data": [
+        {
+            "figi": "BBG000B9Y5X2",
+            "name": "APPLE INC",
+            "ticker": "AAPL",
+            "exchCode": "UN",
+            "compositeFIGI": "BBG000B9XRY4",
+            "securityType": "Common Stock",
+            "securityType2": "Common Stock",
+            "marketSector": "Equity",
+        },
+        {
+            "figi": "BBG000B9XRY4",
+            "name": "APPLE INC",
+            "ticker": "AAPL",
+            "exchCode": "US",
+            "compositeFIGI": "BBG000B9XRY4",
+            "securityType": "Common Stock",
+            "securityType2": "Common Stock",
+            "marketSector": "Equity",
+        },
+    ]
+}
+
+
+def _ok_response(payload):
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = payload
+    resp.raise_for_status.return_value = None
+    return resp
+
+
+def test_map_isins_posts_id_isin_jobs_and_caches_under_id_isin(fake_db):
+    with patch(
+        "openbb_sec.utils.openfigi.requests.post",
+        return_value=_ok_response([AAPL_JOB_RESULT]),
+    ) as p, patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
+        result = map_isins([_ISIN_US], api_key=None)
+    assert p.call_args.kwargs["json"] == [{"idType": "ID_ISIN", "idValue": _ISIN_US}]
+    assert result[_ISIN_US]["data"][0]["ticker"] == "AAPL"
+    assert cache_get(_ISIN_US, id_type="ID_ISIN") is not None
+    assert cache_get(_ISIN_US) is None  # not stored under the CUSIP type
+
+
+def test_map_sedols_posts_id_sedol_jobs(fake_db):
+    with patch(
+        "openbb_sec.utils.openfigi.requests.post",
+        return_value=_ok_response([AAPL_JOB_RESULT]),
+    ) as p, patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
+        map_sedols(["2046251"], api_key=None)
+    assert p.call_args.kwargs["json"] == [{"idType": "ID_SEDOL", "idValue": "2046251"}]
+    assert cache_get("2046251", id_type="ID_SEDOL") is not None
+
+
+def test_map_isins_cache_hit_skips_http(fake_db):
+    cache_put(_ISIN_US, AAPL_JOB_RESULT, id_type="ID_ISIN")
+    with patch(
+        "openbb_sec.utils.openfigi.requests.post",
+        side_effect=AssertionError("cache is fresh"),
+    ):
+        result = map_isins([_ISIN_US], api_key=None)
+    assert result[_ISIN_US]["data"][0]["ticker"] == "AAPL"
+
+
+def test_map_isins_refresh_bypasses_cache(fake_db):
+    cache_put(_ISIN_US, NO_MATCH_JOB_RESULT, id_type="ID_ISIN")
+    with patch(
+        "openbb_sec.utils.openfigi.requests.post",
+        return_value=_ok_response([AAPL_JOB_RESULT]),
+    ), patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
+        result = map_isins([_ISIN_US], api_key=None, refresh=True)
+    assert result[_ISIN_US] == AAPL_JOB_RESULT
+
+
+def test_map_isins_batches_by_keyless_policy_size(fake_db):
+    isins = [f"US{i:010d}" for i in range(25)]  # keyless batch_size == 10
+    with patch(
+        "openbb_sec.utils.openfigi.requests.post",
+        side_effect=lambda *a, **k: _ok_response(
+            [NO_MATCH_JOB_RESULT] * len(k["json"])
+        ),
+    ) as p, patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
+        map_isins(isins, api_key=None)
+    assert [len(c.kwargs["json"]) for c in p.call_args_list] == [10, 10, 5]
+
+
+def test_map_identifiers_rejects_unsupported_id_type(fake_db):
+    with pytest.raises(OpenFIGIError):
+        map_identifiers(["X"], id_type="ID_BOGUS")
+
+
+def test_map_identifiers_defaults_to_cusip_and_map_cusips_unchanged(fake_db):
+    with patch(
+        "openbb_sec.utils.openfigi.requests.post",
+        return_value=_ok_response([AAPL_JOB_RESULT]),
+    ) as p, patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
+        map_identifiers(["037833100"], api_key=None)
+    assert p.call_args.kwargs["json"] == [
+        {"idType": "ID_CUSIP", "idValue": "037833100"}
+    ]
+
+
+def test_select_match_one_isin_many_figi_prefers_us_composite():
+    m = select_match(_ISIN_MULTI_JOB)
+    assert m is not None
+    assert m["figi"] == "BBG000B9XRY4"  # US composite, not the UN listing
+
+
+def test_select_match_currency_tiebreak_prefers_usd():
+    """Two distinct US-composite commons: USD listing wins over non-USD."""
+    base = {
+        "name": "DUAL CO",
+        "exchCode": "US",
+        "securityType2": "Common Stock",
+        "marketSector": "Equity",
+    }
+    job = {
+        "data": [
+            {
+                **base,
+                "figi": "BBG0000000A1",
+                "ticker": "DUAL",
+                "compositeFIGI": "BBG0000000C1",
+                "currency": "CAD",
+            },
+            {
+                **base,
+                "figi": "BBG0000000A2",
+                "ticker": "DUAL",
+                "compositeFIGI": "BBG0000000C2",
+                "currency": "USD",
+            },
+        ]
+    }
+    m = select_match(job)
+    assert m is not None and m["figi"] == "BBG0000000A2"
+
+
+def test_select_match_currency_tiebreak_still_ambiguous_when_both_usd():
+    base = {
+        "exchCode": "US",
+        "securityType2": "Common Stock",
+        "marketSector": "Equity",
+        "currency": "USD",
+    }
+    job = {
+        "data": [
+            {
+                **base,
+                "figi": "BBG0000000A1",
+                "ticker": "A",
+                "compositeFIGI": "BBG0000000C1",
+            },
+            {
+                **base,
+                "figi": "BBG0000000A2",
+                "ticker": "B",
+                "compositeFIGI": "BBG0000000C2",
+            },
+        ]
+    }
+    assert select_match(job) is None

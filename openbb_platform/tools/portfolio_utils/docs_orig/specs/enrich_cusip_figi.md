@@ -146,3 +146,7 @@ The picked `securityType2` is persisted in the existing `title_class` column
   amortizes network cost; adding threads only makes the rate-limiter harder.
 - CUSIP identifiers are **licensed** (CUSIP Global Services / S&P) — local
   use only; never redistribute the table.
+
+## FIGI staleness refresh (#12)
+
+See [refresh_cusip_figi.md](refresh_cusip_figi.md); `--refresh-stale` here is the same code path.

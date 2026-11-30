@@ -30,6 +30,8 @@ so cross-table CUSIP joins from N-PORT holdings to 13F resolver tables
 work without cross-database plumbing).
 """
 
+# pylint: disable=import-outside-toplevel
+
 from __future__ import annotations
 
 import logging
@@ -139,16 +141,31 @@ ALL_DDL = (DDL_FILINGS, DDL_HOLDINGS, DDL_FUND_MAP, DDL_INGEST_RUNS)
 # (ticker: (cik, series_id, fund_name, is_etf))
 SPDR_FUND_MAP: dict[str, tuple[str, str, str, bool]] = {
     "XLB": ("0000884394", "S000004305", "Materials Select Sector SPDR Fund", True),
-    "XLC": ("0000884394", "S000058281", "Communication Services Select Sector SPDR Fund", True),
+    "XLC": (
+        "0000884394",
+        "S000058281",
+        "Communication Services Select Sector SPDR Fund",
+        True,
+    ),
     "XLE": ("0000884394", "S000004307", "Energy Select Sector SPDR Fund", True),
     "XLF": ("0000884394", "S000004308", "Financial Select Sector SPDR Fund", True),
     "XLI": ("0000884394", "S000004309", "Industrial Select Sector SPDR Fund", True),
     "XLK": ("0000884394", "S000004310", "Technology Select Sector SPDR Fund", True),
-    "XLP": ("0000884394", "S000004311", "Consumer Staples Select Sector SPDR Fund", True),
+    "XLP": (
+        "0000884394",
+        "S000004311",
+        "Consumer Staples Select Sector SPDR Fund",
+        True,
+    ),
     "XLRE": ("0000884394", "S000050817", "Real Estate Select Sector SPDR Fund", True),
     "XLU": ("0000884394", "S000004312", "Utilities Select Sector SPDR Fund", True),
     "XLV": ("0000884394", "S000004313", "Health Care Select Sector SPDR Fund", True),
-    "XLY": ("0000884394", "S000004314", "Consumer Discretionary Select Sector SPDR Fund", True),
+    "XLY": (
+        "0000884394",
+        "S000004314",
+        "Consumer Discretionary Select Sector SPDR Fund",
+        True,
+    ),
 }
 
 
@@ -163,7 +180,9 @@ def _db():
     Raises ``ImportError`` if fmp_cached is not installed; read-helper callers
     catch that as "index unavailable → graceful empty".
     """
-    from openbb_fmp_cached.utils import database  # noqa: PLC0415
+    from openbb_fmp_cached.utils import (
+        database,
+    )  # noqa: PLC0415
 
     return database
 
@@ -216,23 +235,7 @@ def seed_fund_map(seed: dict[str, tuple[str, str, str, bool]] | None = None) -> 
     return upsert_fund_map(rows)
 
 
-def upsert_filing(rows: Iterable[tuple]) -> int:
-    """Upsert ``sec_nport_filings`` rows.
-
-    Each row is a 12-tuple: ``(accession_number, cik, series_id, class_id,
-    report_date, filing_date, is_amendment, source, ingested_at,
-    raw_xml_url, raw_xml_sha256, raw_xml_blob)``.
-
-    Idempotent via PK ``accession_number``: re-ingesting the same filing
-    updates the existing row without creating duplicates (L5).
-    """
-    rows = list(rows)
-    if not rows:
-        return 0
-    for r in rows:
-        if len(r) != 12:
-            raise ValueError(f"upsert_filing row must be 12-tuple, got {len(r)}")
-    sql = """
+UPSERT_FILING_SQL = """
     INSERT INTO sec_nport_filings
         (accession_number, cik, series_id, class_id,
          report_date, filing_date, is_amendment, source, ingested_at,
@@ -251,7 +254,45 @@ def upsert_filing(rows: Iterable[tuple]) -> int:
         raw_xml_sha256  = COALESCE(VALUES(raw_xml_sha256), raw_xml_sha256),
         raw_xml_blob    = COALESCE(VALUES(raw_xml_blob), raw_xml_blob)
     """
-    return _db().execute_many(sql, rows)
+
+UPSERT_HOLDINGS_SQL = """
+    INSERT INTO sec_nport_holdings
+        (accession_number, holding_key, issuer_name,
+         ticker, cusip, isin, lei, asset_category,
+         units, value_usd, pct_nav, payoff_direction, derivative_flag)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON DUPLICATE KEY UPDATE
+        issuer_name      = VALUES(issuer_name),
+        ticker           = COALESCE(VALUES(ticker), ticker),
+        cusip            = COALESCE(VALUES(cusip), cusip),
+        isin             = COALESCE(VALUES(isin), isin),
+        lei              = COALESCE(VALUES(lei), lei),
+        asset_category   = COALESCE(VALUES(asset_category), asset_category),
+        units            = VALUES(units),
+        value_usd        = VALUES(value_usd),
+        pct_nav          = VALUES(pct_nav),
+        payoff_direction = COALESCE(VALUES(payoff_direction), payoff_direction),
+        derivative_flag  = VALUES(derivative_flag)
+    """
+
+
+def upsert_filing(rows: Iterable[tuple]) -> int:
+    """Upsert ``sec_nport_filings`` rows.
+
+    Each row is a 12-tuple: ``(accession_number, cik, series_id, class_id,
+    report_date, filing_date, is_amendment, source, ingested_at,
+    raw_xml_url, raw_xml_sha256, raw_xml_blob)``.
+
+    Idempotent via PK ``accession_number``: re-ingesting the same filing
+    updates the existing row without creating duplicates (L5).
+    """
+    rows = list(rows)
+    if not rows:
+        return 0
+    for r in rows:
+        if len(r) != 12:
+            raise ValueError(f"upsert_filing row must be 12-tuple, got {len(r)}")
+    return _db().execute_many(UPSERT_FILING_SQL, rows)
 
 
 def upsert_holdings(rows: Iterable[tuple]) -> int:
@@ -272,26 +313,7 @@ def upsert_holdings(rows: Iterable[tuple]) -> int:
     for r in rows:
         if len(r) != 13:
             raise ValueError(f"upsert_holdings row must be 13-tuple, got {len(r)}")
-    sql = """
-    INSERT INTO sec_nport_holdings
-        (accession_number, holding_key, issuer_name,
-         ticker, cusip, isin, lei, asset_category,
-         units, value_usd, pct_nav, payoff_direction, derivative_flag)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-    ON DUPLICATE KEY UPDATE
-        issuer_name      = VALUES(issuer_name),
-        ticker           = COALESCE(VALUES(ticker), ticker),
-        cusip            = COALESCE(VALUES(cusip), cusip),
-        isin             = COALESCE(VALUES(isin), isin),
-        lei              = COALESCE(VALUES(lei), lei),
-        asset_category   = COALESCE(VALUES(asset_category), asset_category),
-        units            = VALUES(units),
-        value_usd        = VALUES(value_usd),
-        pct_nav          = VALUES(pct_nav),
-        payoff_direction = COALESCE(VALUES(payoff_direction), payoff_direction),
-        derivative_flag  = VALUES(derivative_flag)
-    """
-    return _db().execute_many(sql, rows)
+    return _db().execute_many(UPSERT_HOLDINGS_SQL, rows)
 
 
 def upsert_fund_map(rows: Iterable[tuple]) -> int:
@@ -340,7 +362,8 @@ def record_ingest_run(
     """
     try:
         _db().execute_query(
-            sql, (quarter, mode, now, source_zip_sha256, fund_count, holding_count),
+            sql,
+            (quarter, mode, now, source_zip_sha256, fund_count, holding_count),
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("record_ingest_run(%s) failed: %s", quarter, exc)
@@ -360,7 +383,9 @@ def record_resume_cursor(quarter: str, member: str, last_accession_seen: str) ->
     VALUES (%s, %s, %s, %s, %s)
     """
     try:
-        _db().execute_query(sql, (quarter, "bulk-cursor", now, member, last_accession_seen))
+        _db().execute_query(
+            sql, (quarter, "bulk-cursor", now, member, last_accession_seen)
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("record_resume_cursor(%s, %s) failed: %s", quarter, member, exc)
 
@@ -514,7 +539,10 @@ def holdings_for_fund(
         holding_rows = _db().execute_query(holdings_sql, (accession_number,))
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "holdings_for_fund(%s, asof=%s) failed: %s", ticker_or_cik, asof, exc,
+            "holdings_for_fund(%s, asof=%s) failed: %s",
+            ticker_or_cik,
+            asof,
+            exc,
         )
         return []
 

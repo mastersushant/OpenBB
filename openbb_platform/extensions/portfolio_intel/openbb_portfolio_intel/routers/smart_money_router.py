@@ -72,6 +72,12 @@ router = Router(
 _SOURCE_KINDS = ("insider", "form_13f", "senate")
 
 
+def _in_window(row: Any, start_date: date) -> bool:
+    """Return True if the row is dated on/after start_date (or undated)."""
+    when = getattr(row, "transaction_date", None) or getattr(row, "date", None)
+    return when is None or when >= start_date
+
+
 def _fetch_signals(
     kind: str, *, symbols: list[str], start_date: date, provider: str | None = None
 ):
@@ -85,9 +91,20 @@ def _fetch_signals(
     elif kind == "form_13f":
         endpoint = obb.equity.ownership.institutional
     elif kind == "senate":
-        # OpenBB core may or may not have a `senate` endpoint under
-        # regulators.sec; caller catches AttributeError.
-        endpoint = obb.regulators.sec.senate_trades  # type: ignore[attr-defined]
+        # Congressional (Senate + House) disclosures live under
+        # equity.ownership.government_trades; it has no start_date param, so
+        # the window is applied client-side. fmp_cached per the provider rule.
+        response = obb.equity.ownership.government_trades(
+            symbol=",".join(symbols),
+            chamber="senate",
+            provider=provider or "fmp_cached",
+        )
+        response.results = [
+            r
+            for r in (getattr(response, "results", None) or [])
+            if _in_window(r, start_date)
+        ]
+        return response
     else:
         raise ValueError(f"unknown signal kind: {kind}")
 
