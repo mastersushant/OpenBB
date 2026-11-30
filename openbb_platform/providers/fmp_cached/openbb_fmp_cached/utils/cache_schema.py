@@ -5471,6 +5471,8 @@ def create_equity_intraday_historical_table():
         symbol VARCHAR(50) NOT NULL,
         interval_type VARCHAR(10) NOT NULL,
         ts DATETIME(0) NOT NULL,
+        -- UTC bar start (#1386): tells the two fall-back hours apart.
+        ts_utc DATETIME(0) NOT NULL,
 
         open_price DECIMAL(18,6) DEFAULT NULL,
         high_price DECIMAL(18,6) DEFAULT NULL,
@@ -5490,7 +5492,7 @@ def create_equity_intraday_historical_table():
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
 
-        UNIQUE KEY unique_symbol_interval_ts (symbol, interval_type, ts)
+        UNIQUE KEY unique_symbol_interval_ts_utc (symbol, interval_type, ts_utc)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -6028,7 +6030,10 @@ create_all_tables = create_all_flattened_tables
 # openbb_fmp_cached/models/aftermarket_quote.py for the fetchers that read
 # and write them.
 #
-# equity_intraday_historical: one row per (symbol, interval_type, ts).
+# equity_intraday_historical: one row per (symbol, interval_type, ts_utc).
+#   ``ts`` stays the naive New York bar start the API returns; ``ts_utc``
+#   keeps the DST fall-back hours apart (#1386). Tables created before that
+#   are migrated by scripts/fmp_cached_migrate_intraday_utc.py, never here.
 #   Same-session tail bars are marked is_valid=FALSE so the next call
 #   refetches them (critical correctness rule: a 5-min bar opened at 10:00
 #   doesn't finalize until 10:05, so a mid-session read at 10:03 has an
