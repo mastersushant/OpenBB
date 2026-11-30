@@ -17,14 +17,24 @@ Gate order (PRD §8.2) matters — first REJECT wins, short-circuits the rest:
 Every REJECTED TradeDecision carries reason_code ∈ {G1..G8} and gate name
 so journal filters can attribute exactly which rule fired. Every proposed
 plan is echoed back on the TradeDecision.plan field for audit trail.
+
+Close intents (#1440): G1..G8 all guard OPENING risk (their docstrings: "no
+new opens", "concurrent open positions", "prevents deepening the hole",
+"cooldown after a stopout", "sector cap", "position size", "total notional",
+"blocking additional long"). A position-reducing close (intent CLOSE_LONG /
+CLOSE_SHORT, see :class:`ClosePlan`) therefore skips them and runs only
+    GX close_reduces_only     — every order must reduce the stated open
+                                position (correct side, total qty <= |position|)
+so a close can never add or flip exposure.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, time, timezone
 from decimal import Decimal
-from typing import Any, Mapping
+from typing import Any
 
 import exchange_calendars as xcals
 
@@ -35,6 +45,49 @@ from openbb_fmp_trading.models import RiskConfig, RiskState, TickData, TradeDeci
 # P1.3 free of a techtrade dep; propose_trade() only reads plan["symbol"],
 # plan["notional"], and plan.get("sector") — a Mapping is enough.
 TradePlan = Mapping[str, Any]
+
+#: Plan intents that only reduce an existing position.
+CLOSE_INTENTS = frozenset({"CLOSE_LONG", "CLOSE_SHORT"})
+_CLOSE_SIDE = {"CLOSE_LONG": "sell", "CLOSE_SHORT": "buy_to_cover"}
+
+
+@dataclass(frozen=True, eq=False)
+class ClosePlan(Mapping[str, Any]):
+    """A position-reducing exit plan (force-close / flatten).
+
+    A Mapping (what :meth:`RiskManager.propose_trade` reads) that also
+    exposes ``symbol`` / ``intent`` / ``orders`` as attributes (what
+    ``IntradaySession._process_signal`` reads). ``position_qty`` is the
+    signed open position being closed (positive long, negative short);
+    the GX guard checks every order against it.
+    """
+
+    symbol: str
+    intent: str
+    position_qty: Decimal
+    orders: list[Any]
+
+    _KEYS = ("symbol", "intent", "position_qty", "orders")
+
+    def __getitem__(self, key: str) -> Any:
+        """Return a plan field by key."""
+        if key not in self._KEYS:
+            raise KeyError(key)
+        return getattr(self, key)
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over plan field names."""
+        return iter(self._KEYS)
+
+    def __len__(self) -> int:
+        """Return the number of plan fields."""
+        return len(self._KEYS)
+
+
+def _plan_intent(plan: Any) -> Any:
+    if isinstance(plan, Mapping):
+        return plan.get("intent")
+    return getattr(plan, "intent", None)
 
 
 @dataclass
@@ -68,11 +121,24 @@ class RiskManager:
         The gate order matches PRD §8.2 exactly. Do NOT reorder without
         updating the PRD — the order encodes safety priorities (flat-by-close
         beats everything; day-DD before per-symbol; etc.).
+
+        Close intents (:data:`CLOSE_INTENTS`) skip the open-risk gates and
+        run only the GX ``close_reduces_only`` guard instead.
         """
-        for gate in (
-            self._g1, self._g2, self._g3, self._g4,
-            self._g5, self._g6, self._g7, self._g8,
-        ):
+        if _plan_intent(plan) in CLOSE_INTENTS:
+            gates: tuple[Any, ...] = (self._gx_close_reduces_only,)
+        else:
+            gates = (
+                self._g1,
+                self._g2,
+                self._g3,
+                self._g4,
+                self._g5,
+                self._g6,
+                self._g7,
+                self._g8,
+            )
+        for gate in gates:
             decision = gate(plan, tick)
             if decision is not None:
                 # Deduplicate reason_code additions — a gate can fire many times
@@ -82,6 +148,33 @@ class RiskManager:
                 )
                 return decision
         return TradeDecision(verdict="APPROVED", plan=dict(plan))
+
+    # Every gate shares the ``(plan, tick)`` signature so propose_trade can
+    # loop over them; most read only the plan.
+    # pylint: disable=unused-argument
+
+    # ------------------------------------------------------------------ GX
+    def _gx_close_reduces_only(
+        self, plan: TradePlan, tick: TickData
+    ) -> TradeDecision | None:
+        """close_reduces_only — a close may only shrink the stated position.
+
+        Rejects unless the plan states a non-zero signed ``position_qty``
+        whose sign matches the intent, and every order is on that symbol,
+        on the reducing side, with positive quantity summing to at most
+        ``|position_qty|``. This keeps the open-risk gate exemption from
+        ever adding or flipping exposure.
+        """
+        problem = _close_problem(plan)
+        if problem is None:
+            return None
+        return TradeDecision(
+            verdict="REJECTED",
+            reason=f"close intent would not reduce the position: {problem}",
+            reason_code="GX",
+            gate="close_reduces_only",
+            plan=dict(plan),
+        )
 
     # ------------------------------------------------------------------ G1
     def _g1(self, plan: TradePlan, tick: TickData) -> TradeDecision | None:
@@ -235,3 +328,46 @@ class RiskManager:
                 plan=dict(plan),
             )
         return None
+
+
+def _close_problem(plan: TradePlan) -> str | None:
+    """Return why a close plan could add exposure, or None when it is safe."""
+    intent = plan.get("intent")
+    try:
+        position = Decimal(str(plan.get("position_qty")))
+    except ArithmeticError:
+        return "position_qty missing or not numeric"
+    if not position.is_finite() or position == 0:
+        return "position_qty missing or zero"
+    if (intent == "CLOSE_LONG") != (position > 0):
+        return f"intent {intent} does not match position {position}"
+    orders = plan.get("orders") or []
+    if not orders:
+        return "no orders"
+    total = Decimal(0)
+    for order in orders:
+        qty, problem = _close_order_qty(order, plan.get("symbol"), str(intent))
+        if problem is not None:
+            return problem
+        total += qty
+    if total > abs(position):
+        return f"close qty {total} exceeds open position {abs(position)}"
+    return None
+
+
+def _close_order_qty(
+    order: Any, symbol: Any, intent: str
+) -> tuple[Decimal, str | None]:
+    """Return one closing order's quantity, or a problem if it adds exposure."""
+    if getattr(order, "symbol", None) != symbol:
+        return Decimal(0), "order symbol differs from plan symbol"
+    side = getattr(order, "side", None)
+    if side != _CLOSE_SIDE[intent]:
+        return Decimal(0), f"order side {side} for {intent}"
+    try:
+        qty = Decimal(str(getattr(order, "quantity", None)))
+    except ArithmeticError:
+        return Decimal(0), "order quantity not numeric"
+    if not qty.is_finite() or qty <= 0:
+        return Decimal(0), "order quantity must be positive"
+    return qty, None

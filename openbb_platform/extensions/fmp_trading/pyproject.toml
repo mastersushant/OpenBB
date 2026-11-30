@@ -25,12 +25,17 @@ pydantic = "^2.0"
 anthropic = { version = ">=0.40,<1.0", optional = true }
 mcp = { version = ">=1.0", optional = true }
 jinja2 = { version = ">=3.1", optional = true }
+# --- [xlsxwriter] / [validation] extras (P5 / P6) ---
+xlsxwriter = { version = "*", optional = true }
+openbb-backtest = { version = "*", optional = true }
 
 [tool.poetry.extras]
 # agent      -> optional LLM backends for pre/post-close turns + stdio MCP server (P3)
 # xlsxwriter -> richer Excel engine, shared with techtrade[xlsxwriter] (P5)
 # validation -> backtest bridge (P6)
 agent = ["anthropic", "mcp", "jinja2"]
+xlsxwriter = ["xlsxwriter"]
+validation = ["openbb-backtest"]
 
 [tool.poetry.scripts]
 openbb-daytrade = "openbb_fmp_trading.cli.main:main"
