@@ -272,7 +272,7 @@ def test_reader_needs_limit_rows_for_the_period(seam):
     seam.mark_fetched("balance_sheet", "AAPL", quarter_set, 2, 2)
     read = durable_cache.read_statement_cache
     # Only one FY row stored although the last fetch returned two.
-    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) is None
     quarters = read(
         "balance_sheet", "AAPL", [(("Q1", "Q2", "Q3", "Q4"), 2)], timedelta(days=1)
     )
@@ -288,7 +288,7 @@ def test_reader_refreshes_after_the_interval_but_keeps_rows(seam):
         ],
     )
     read = durable_cache.read_statement_cache
-    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) is None
     stale = read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1), allow_stale=True)
     assert [r["date"] for r in stale] == ["2025-09-27", "2024-09-28"]
 
@@ -1331,3 +1331,232 @@ def test_statement_ttm_history_survives_a_moving_window(seam, monkeypatch, recor
 
     dates = seam.rows("SELECT date FROM balance_sheet WHERE period = 'TTM'")
     assert len(dates) == 6, "the 2024-09-28 TTM row is history, not superseded"
+
+
+# ---------------------------------------------------------------------------
+# #1415: corrected periods are de-duplicated on read, never deleted.
+# ---------------------------------------------------------------------------
+
+
+def test_corrected_period_is_served_once_and_both_rows_stay(seam, fetcher):
+    _bs("annual", 3)
+    seam.age_fetches(_ago(days=2))
+    fetcher.annual[1] = dict(fetcher.annual[1], date="2024-09-28", totalAssets=99.0)
+    _bs("annual", 3)
+
+    served = _bs("annual", 3)
+
+    # One row per fiscal period, the corrected (newest fetched) one, and the
+    # limit window is filled with distinct periods rather than the duplicate.
+    assert [r["date"] for r in served] == ["2025-09-27", "2024-09-28", "2023-09-27"]
+    assert [r["totalAssets"] for r in served][1] == 99.0
+    assert len(seam.rows("SELECT id FROM balance_sheet")) == 4
+
+
+def test_dual_fiscal_year_rows_far_apart_are_both_served(seam):
+    """A fiscal-year-end change gives one fiscalYear two real FY rows."""
+    seam.conn.executescript(STATEMENT_DDL.format(name="balance_sheet"))
+    for date, stamp in (("2023-06-30", "2026-01-01"), ("2023-12-31", "2026-01-02")):
+        seam.conn.execute(
+            "INSERT INTO balance_sheet (symbol, date, period, data_json, cached_at) "
+            "VALUES (?, ?, 'FY', ?, ?)",
+            (
+                "AAPL",
+                date,
+                json.dumps({"symbol": "AAPL", "date": date, "fiscalYear": "2023"}),
+                stamp + " 00:00:00",
+            ),
+        )
+    seam.conn.commit()
+
+    rows = durable_cache.read_statement_cache(
+        "balance_sheet",
+        "AAPL",
+        [(("FY",), 5)],
+        timedelta(days=1),
+        allow_stale=True,
+    )
+
+    assert [r["date"] for r in rows] == ["2023-12-31", "2023-06-30"]
+
+
+def test_order_by_request_tolerates_case_and_unrequested_symbols():
+    """#1415: ``symbols.index`` raised ValueError on a case/form mismatch."""
+    rows = [{"symbol": "MSFT"}, {"symbol": "ZZZ"}, {"symbol": "AAPL"}]
+
+    ordered = durable_cache.order_by_request(rows, ["aapl", " msft "])
+
+    assert [r["symbol"] for r in ordered] == ["AAPL", "MSFT", "ZZZ"]
+
+
+# --- #1415 (d): None for a miss, [] for a recorded empty answer --------------
+
+
+def test_reader_returns_none_on_a_miss_and_empty_list_on_an_empty_hit(seam):
+    read = durable_cache.read_statement_cache
+    # Never fetched: a miss.
+    _seed_rows(seam, [])
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) is None
+    # Fetched, FMP had nothing: an empty hit, even beside older stored rows.
+    _seed_rows(seam, [("2025-09-27", "FY", _ago(days=3))])
+    seam.mark_fetched("balance_sheet", "AAPL", ("FY",), 2, 0)
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    # The stale path never reports a miss.
+    assert (
+        read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1), allow_stale=True)
+        != None  # noqa: E711
+    )
+    assert (
+        read("balance_sheet", "ZZZ", [ANNUAL], timedelta(days=1), allow_stale=True)
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "module, helper, store, fetcher",
+    [
+        (
+            "balance_sheet",
+            "_get_cached_balance_sheet",
+            "_store_balance_sheets",
+            "FMPBalanceSheetFetcher",
+        ),
+        (
+            "cash_flow",
+            "_get_cached_cash_flow",
+            "_store_cash_flows",
+            "FMPCashFlowStatementFetcher",
+        ),
+        (
+            "income_statement",
+            "_get_cached_income_statement",
+            "_store_income_statement",
+            "FMPIncomeStatementFetcher",
+        ),
+        (
+            "key_metrics",
+            "_get_cached_key_metrics",
+            "_store_key_metrics",
+            "FMPKeyMetricsFetcher",
+        ),
+        (
+            "financial_ratios",
+            "_get_cached_financial_ratios",
+            "_store_financial_ratios",
+            "FMPFinancialRatiosFetcher",
+        ),
+    ],
+)
+def test_models_treat_empty_hit_as_answer_and_none_as_miss(
+    module, helper, store, fetcher
+):
+    """An empty hit is served without asking FMP; a miss asks FMP."""
+    import asyncio
+    import importlib
+    from unittest.mock import AsyncMock, patch
+
+    mod = importlib.import_module(f"openbb_fmp_cached.models.{module}")
+    fetcher_cls = next(
+        v
+        for k, v in vars(mod).items()
+        if k.startswith("FMPCached") and k.endswith("Fetcher")
+    )
+    query_cls = next(
+        v
+        for k, v in vars(mod).items()
+        if k.startswith("FMP") and k.endswith("QueryParams")
+    )
+    query = query_cls(symbol="AAPL")
+
+    def run(cached):
+        fmp = AsyncMock(return_value=[])
+        stack = [
+            patch.object(mod, name, return_value=None)
+            for name in dir(mod)
+            if name.startswith("create_") and name.endswith("_table")
+        ]
+        stack.append(
+            patch.object(mod, "ensure_financial_ratios_unique_index", create=True)
+        )
+        for item in stack:
+            item.start()
+        with patch.object(mod, "init_database"), patch.object(
+            mod, helper, return_value=cached
+        ), patch.object(
+            mod, "ensure_statement_history_key", return_value=True
+        ), patch.object(
+            getattr(mod, fetcher), "aextract_data", new=fmp
+        ):
+            out = asyncio.run(
+                fetcher_cls.aextract_data(query, credentials={"fmp_api_key": "x"})
+            )
+        patch.stopall()
+        return out, fmp
+
+    out, fmp = run([])
+    assert out == [] and fmp.call_count == 0
+    _, fmp = run(None)
+    assert fmp.call_count == 1
+
+
+# --- #1415: dedupe rules (currency, ranking, tiebreak) -----------------------
+
+
+def _entry(date="2024-09-28", cached="2026-01-01", **extra):
+    payload = {"date": date, "period": "FY", "fiscalYear": "2024", **extra}
+    return payload, cached
+
+
+def test_dedupe_empty_or_null_currency_matches_a_corrected_currency():
+    dedupe = durable_cache.dedupe_corrected_periods
+    for blank in ("", None):
+        old = _entry(cached="2026-01-01", reportedCurrency=blank, tag="old")
+        new = _entry(cached="2026-01-02", reportedCurrency="USD", tag="new")
+        for entries in ([old, new], [new, old]):
+            assert [p["tag"] for p in dedupe(entries)] == ["new"]
+
+
+def test_dedupe_keeps_two_genuine_currencies():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            _entry(reportedCurrency="USD", cached="2026-01-01"),
+            _entry(reportedCurrency="EUR", cached="2026-01-02"),
+        ]
+    )
+    assert sorted(p["reportedCurrency"] for p in rows) == ["EUR", "USD"]
+
+
+def test_dedupe_ranks_by_cached_at_before_filing_dates():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            _entry(cached="2026-01-02", tag="newer-fetch", acceptedDate="2024-01-01"),
+            _entry(cached="2026-01-01", tag="later-filing", acceptedDate="2025-01-01"),
+        ]
+    )
+    assert [p["tag"] for p in rows] == ["newer-fetch"]
+
+
+def test_dedupe_falls_back_to_accepted_then_filing_date_on_equal_cached_at():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            _entry(tag="a", acceptedDate="2025-01-01"),
+            _entry(tag="b", acceptedDate="2025-02-01"),
+        ]
+    )
+    assert [p["tag"] for p in rows] == ["b"]
+
+
+def test_dedupe_keeps_rows_without_a_fiscal_year():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            ({"date": "2024-09-28", "period": "FY", "tag": "a"}, "2026-01-01"),
+            ({"date": "2024-09-27", "period": "FY", "tag": "b"}, "2026-01-02"),
+        ]
+    )
+    assert len(rows) == 2
+
+
+def test_dedupe_fully_tied_rows_do_not_depend_on_input_order():
+    a, b = _entry(tag="a"), _entry(tag="b")
+    dedupe = durable_cache.dedupe_corrected_periods
+    assert dedupe([a, b]) == dedupe([b, a])

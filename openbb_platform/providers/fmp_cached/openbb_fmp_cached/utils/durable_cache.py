@@ -29,7 +29,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Sequence
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from openbb_core.app.model.abstract.warning import OpenBBWarning
@@ -604,6 +604,76 @@ def _segment_status(
     return _HIT if need <= stored else _MISS
 
 
+# Two rows of one (period, fiscalYear, currency) whose dates are closer than
+# this are one corrected period; further apart they are real dual-FY rows
+# (a fiscal-year-end change).
+_CORRECTION_WINDOW_DAYS = 14
+
+
+def _day(value: Any) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _currency(payload: dict[str, Any]) -> str:
+    return str(payload.get("reportedCurrency") or payload.get("currency") or "")
+
+
+def dedupe_corrected_periods(
+    entries: list[tuple[dict[str, Any], Any]],
+) -> list[dict[str, Any]]:
+    """Collapse corrected/restated periods on read; nothing is deleted (#1415).
+
+    ``entries`` are ``(payload, cached_at)`` newest date first. Rows with the
+    same period and ``fiscalYear`` whose dates lie within
+    ``_CORRECTION_WINDOW_DAYS`` are one fiscal period; the newest ``cached_at``
+    wins, then ``acceptedDate``, ``filingDate`` and a content tiebreak. An
+    empty or missing currency matches any currency (FMP filled it in later),
+    but two different non-empty currencies are separate rows. Rows without a
+    ``fiscalYear`` or a parsable date are never merged. Output is newest date
+    first.
+    """
+    groups: dict[tuple, list[list[tuple[dict[str, Any], Any]]]] = {}
+    for entry in entries:
+        payload = entry[0]
+        day = _day(payload.get("date"))
+        fiscal_year = payload.get("fiscalYear")
+        if fiscal_year in (None, "") or day is None:
+            groups.setdefault(("solo", id(payload)), []).append([entry])
+            continue
+        currency = _currency(payload)
+        key = (payload.get("period"), str(fiscal_year))
+        for cluster in groups.setdefault(key, []):
+            currencies = {c for m in cluster if (c := _currency(m[0]))}
+            if (not currency or not currencies or currency in currencies) and any(
+                abs((day - (_day(m[0].get("date")) or day)).days)
+                < _CORRECTION_WINDOW_DAYS
+                for m in cluster
+            ):
+                cluster.append(entry)
+                break
+        else:
+            groups[key].append([entry])
+
+    def _rank(entry: tuple[dict[str, Any], Any]) -> tuple[str, str, str, str]:
+        payload, cached_at = entry
+        return (
+            str(cached_at or ""),
+            str(payload.get("acceptedDate") or ""),
+            str(payload.get("filingDate") or ""),
+            json.dumps(payload, sort_keys=True, default=str),
+        )
+
+    winners = [
+        max(cluster, key=_rank)[0]
+        for clusters in groups.values()
+        for cluster in clusters
+    ]
+    return sorted(winners, key=lambda p: str(p.get("date") or ""), reverse=True)
+
+
 def read_statement_cache(
     table: str,
     symbol: str,
@@ -611,29 +681,38 @@ def read_statement_cache(
     refresh_after: timedelta,
     *,
     allow_stale: bool = False,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Read stored statement rows for one symbol (#1303).
 
     Each segment is answered from the newest ``limit`` rows stored for its
     periods. Without ``allow_stale`` the cache answers only when, for every
     segment, the last successful fetch ran within ``refresh_after`` and
     covered this request (see :func:`_segment_status`); otherwise it
-    returns ``[]`` and the caller asks FMP. With
-    ``allow_stale`` it returns whatever is stored (the last good copy, used
-    when FMP fails).
+    returns ``None`` (a miss) and the caller asks FMP. ``[]`` is an answer:
+    FMP was asked and had nothing, so the caller must not refetch (#1415).
+    With ``allow_stale`` it returns whatever is stored (the last good copy,
+    used when FMP fails) and never ``None``.
     """
     safe_identifier(table)
     max_age = int(refresh_after.total_seconds())
     out: list[dict[str, Any]] = []
     for periods, limit in segments:
         marks = ", ".join(["%s"] * len(periods))
+        # No SQL LIMIT: corrected periods are collapsed first (#1415), so
+        # the window must count distinct fiscal periods, not stored rows.
         rows = execute_query(
             f"SELECT data_json, cached_at FROM {table} "  # noqa: S608
             f"WHERE symbol = %s AND period IN ({marks}) AND is_valid = TRUE "
-            "ORDER BY date DESC LIMIT %s",
-            (symbol, *periods, int(limit)),
+            "ORDER BY date DESC",
+            (symbol, *periods),
         )
-        payloads = [p for p in (_decode(r.get("data_json")) for r in rows or []) if p]
+        payloads = dedupe_corrected_periods(
+            [
+                (p, r.get("cached_at"))
+                for r in rows or []
+                if (p := _decode(r.get("data_json")))
+            ]
+        )[: int(limit)]
         if not allow_stale:
             status = _segment_status(
                 table,
@@ -644,7 +723,7 @@ def read_statement_cache(
                 max_age_seconds=max_age,
             )
             if status == _MISS:
-                return []
+                return None
             if status == _EMPTY:
                 continue
         out.extend(payloads)
@@ -654,6 +733,24 @@ def read_statement_cache(
 # ---------------------------------------------------------------------------
 # Stale fallback shared by every durable reader.
 # ---------------------------------------------------------------------------
+
+
+def order_by_request(
+    rows: list[dict[str, Any]], symbols: list[str]
+) -> list[dict[str, Any]]:
+    """Order ``rows`` like the requested ``symbols`` (#1415).
+
+    The match ignores case and surrounding blanks (request ``aapl``, stored
+    ``AAPL``); a row whose symbol was not requested sorts last instead of
+    raising ``ValueError``. The sort is stable.
+    """
+    rank: dict[str, int] = {}
+    for index, name in enumerate(symbols):
+        rank.setdefault(str(name).strip().upper(), index)
+    return sorted(
+        rows,
+        key=lambda row: rank.get(str(row.get("symbol", "")).strip().upper(), len(rank)),
+    )
 
 
 def serve_stored_rows(
