@@ -2474,23 +2474,25 @@ def test_shape_peer_row_forward_pe_is_price_over_next_year_eps() -> None:
         _TTM_METRICS,
         quote={"last_price": 280.0, "currency": "USD"},
         forward_eps={"mean": 8.0, "date": "2027-09-30"},
+        reporting_currency="USD",
     )
     assert row["pe_fwd"] == 35.0
 
 
 @pytest.mark.parametrize(
-    ("quote", "forward_eps"),
+    ("quote", "forward_eps", "reporting"),
     [
-        ({"last_price": 280.0}, {}),
-        ({"last_price": 280.0}, {"mean": None}),
-        ({}, {"mean": 8.0}),
-        ({"last_price": 0.0}, {"mean": 8.0}),
-        ({"last_price": 280.0}, {"mean": -1.5}),
-        ({"last_price": 280.0}, {"mean": 0.0}),
-        (
-            {"last_price": 280.0, "currency": "USD"},
-            {"mean": 8.0, "currency": "TWD"},
-        ),
+        ({"last_price": 280.0, "currency": "USD"}, {}, "USD"),
+        ({"last_price": 280.0, "currency": "USD"}, {"mean": None}, "USD"),
+        ({"currency": "USD"}, {"mean": 8.0}, "USD"),
+        ({"last_price": 0.0, "currency": "USD"}, {"mean": 8.0}, "USD"),
+        ({"last_price": 280.0, "currency": "USD"}, {"mean": -1.5}, "USD"),
+        ({"last_price": 280.0, "currency": "USD"}, {"mean": 0.0}, "USD"),
+        # F1: ADR - USD quote, TWD-denominated estimate (reportedCurrency TWD)
+        ({"last_price": 280.0, "currency": "USD"}, {"mean": 80.0}, "TWD"),
+        # unknown reporting / quote currency never fabricates
+        ({"last_price": 280.0, "currency": "USD"}, {"mean": 8.0}, None),
+        ({"last_price": 280.0}, {"mean": 8.0}, "USD"),
     ],
     ids=[
         "no-estimate",
@@ -2499,15 +2501,22 @@ def test_shape_peer_row_forward_pe_is_price_over_next_year_eps() -> None:
         "zero-price",
         "negative-eps",
         "zero-eps",
-        "currency-mismatch",
+        "adr-currency-mismatch",
+        "reporting-currency-unknown",
+        "quote-currency-unknown",
     ],
 )
 def test_shape_peer_row_forward_pe_none_edge_cases(
-    quote: dict, forward_eps: dict
+    quote: dict, forward_eps: dict, reporting: str | None
 ) -> None:
     """Missing / non-positive inputs and currency mismatches never fabricate."""
     row = tier_calls._shape_peer_row(
-        "AAPL", _TTM_RATIOS, _TTM_METRICS, quote=quote, forward_eps=forward_eps
+        "AAPL",
+        _TTM_RATIOS,
+        _TTM_METRICS,
+        quote=quote,
+        forward_eps=forward_eps,
+        reporting_currency=reporting,
     )
     assert row["pe_fwd"] is None
 
@@ -2519,7 +2528,8 @@ def test_shape_peer_row_forward_pe_same_currency_case_insensitive() -> None:
         {},
         {},
         quote={"last_price": 100.0, "currency": "usd"},
-        forward_eps={"mean": 4.0, "currency": "USD"},
+        forward_eps={"mean": 4.0},
+        reporting_currency="USD",
     )
     assert row["pe_fwd"] == 25.0
 
@@ -2608,7 +2618,12 @@ def _patch_valuation(
             {"evToEBITDATTM": 20.0},
         ),
     )
-    monkeypatch.setattr(tier_calls, "_fetch_quote", lambda sym: {"last_price": price})
+    monkeypatch.setattr(
+        tier_calls,
+        "_fetch_quote",
+        lambda sym: {"last_price": price, "currency": "USD"},
+    )
+    monkeypatch.setattr(tier_calls, "_fetch_reporting_currency", lambda sym: "USD")
     monkeypatch.setattr(
         tier_calls,
         "_fetch_forward_eps",
@@ -2668,6 +2683,100 @@ def test_peer_multiples_forward_pe_partial_missing_is_not_loud(
         out = call(symbol="AAPL")
     assert [r["pe_fwd"] for r in out] == [30.0, None]
     assert not any("forward P/E" in r.getMessage() for r in caplog.records)
+
+
+def test_peer_multiples_adr_reporting_currency_mismatch_gives_none_pe_fwd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1: USD issuer computes; ADR (TWD reporter) quoted in USD gets None."""
+    monkeypatch.setattr(
+        tier_calls, "_fetch_peer_symbols", lambda symbol: ["AAPL", "TSM"]
+    )
+    _patch_valuation(monkeypatch)
+    monkeypatch.setattr(
+        tier_calls,
+        "_fetch_reporting_currency",
+        lambda sym: "TWD" if sym == "TSM" else "USD",
+    )
+    call = _TIER_CALLS[("equity/peer-multiples", "fmp_cached")]
+    out = call(symbol="AAPL")
+    assert [r["pe_fwd"] for r in out] == [30.0, None]
+
+
+def _fake_income_obb(cur: str) -> object:
+    """Build a fake obb with the recorded fmp_cached income row shape."""
+
+    class _Res:
+        results = [{"symbol": "X", "currency": cur}]
+
+    class _Fund:
+        def income(self, **_kw: object) -> _Res:
+            return _Res()
+
+    class _Equity:
+        fundamental = _Fund()
+
+    class _OBB:
+        equity = _Equity()
+
+    return _OBB()
+
+
+def test_fetch_reporting_currency_reads_income_statement_currency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reporting currency comes from the latest annual income row."""
+    monkeypatch.setattr(tier_calls, "_obb", lambda: _fake_income_obb("TWD"))
+    assert tier_calls._fetch_reporting_currency("TSM") == "TWD"
+    monkeypatch.setattr(tier_calls, "_obb", lambda: _fake_income_obb("USD"))
+    assert tier_calls._fetch_reporting_currency("AAPL") == "USD"
+
+
+def test_fetch_reporting_currency_failure_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing lookup is best-effort: None (so pe_fwd None), not a raise."""
+
+    def _boom() -> object:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(tier_calls, "_obb", _boom)
+    assert tier_calls._fetch_reporting_currency("TSM") is None
+
+
+def test_peer_multiples_one_peer_failure_is_isolated(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F2: one peer raising yields a None-valued row; the others still render."""
+    monkeypatch.setattr(
+        tier_calls, "_fetch_peer_symbols", lambda symbol: ["AAPL", "BAD", "MSFT"]
+    )
+    _patch_valuation(monkeypatch)
+
+    def _valuation(sym: str) -> tuple[dict, dict]:
+        if sym == "BAD":
+            raise RuntimeError("boom")
+        return ({"priceToEarningsRatioTTM": 30.0}, {"evToEBITDATTM": 20.0})
+
+    monkeypatch.setattr(tier_calls, "_fetch_valuation", _valuation)
+    call = _TIER_CALLS[("equity/peer-multiples", "fmp_cached")]
+    with caplog.at_level(logging.WARNING, logger=tier_calls.logger.name):
+        out = call(symbol="AAPL")
+    assert [r["symbol"] for r in out] == ["AAPL", "BAD", "MSFT"]
+    assert out[0]["pe_ttm"] == 30.0 and out[2]["pe_ttm"] == 30.0
+    assert out[1] == {
+        "symbol": "BAD",
+        "pe_ttm": None,
+        "pe_fwd": None,
+        "ev_ebitda": None,
+        "ps_ttm": None,
+    }
+    assert any(
+        "BAD" in r.getMessage()
+        and "RuntimeError" in r.getMessage()
+        and r.levelno == logging.WARNING
+        for r in caplog.records
+    )
 
 
 def test_peer_multiples_tier_call_loud_empty(
