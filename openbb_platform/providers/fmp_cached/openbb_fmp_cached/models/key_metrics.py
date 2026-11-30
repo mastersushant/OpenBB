@@ -77,7 +77,7 @@ class FMPCachedKeyMetricsFetcher(FMPKeyMetricsFetcher):
 
         for symbol in symbols:
             cached = _get_cached_key_metrics(symbol, query)
-            if cached:
+            if cached is not None:
                 results.extend(cached)
             else:
                 symbols_to_fetch.append(symbol)
@@ -88,7 +88,7 @@ class FMPCachedKeyMetricsFetcher(FMPKeyMetricsFetcher):
             )
 
             def read_stored(sym: str) -> list[dict[str, Any]]:
-                return _get_cached_key_metrics(sym, query, allow_stale=True)
+                return _get_cached_key_metrics(sym, query, allow_stale=True) or []
 
             try:
                 fresh_data = await FMPKeyMetricsFetcher.aextract_data(
@@ -193,13 +193,13 @@ def _get_cached_key_metrics(
     query_params: FMPKeyMetricsQueryParams,
     *,
     allow_stale: bool = False,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Read stored key metrics: the newest TTM row and/or ``limit`` periods.
 
     Answers only when, for every requested part (TTM and/or periods), the
     last fetch recorded in ``fmp_statement_fetch_state`` ran within the
     refresh interval, on the database clock, and covered the request; a part
-    whose last fetch returned no rows is answered empty. Else ``[]`` and the
+    whose last fetch returned no rows is answered empty. Else ``None`` (a miss) and the
     caller asks FMP (#1303). ``allow_stale`` returns whatever is stored
     (FMP-failure path).
     """

@@ -103,7 +103,7 @@ def _assert_query_fields_forwarded(
         Minimum kwargs required to instantiate ``query_class``.
     cache_helper_name
         Name of the module-level cache-lookup helper (e.g.
-        ``_get_cached_financial_ratios``). Patched to return ``[]`` so all
+        ``_get_cached_financial_ratios``). Patched to return ``None`` (a miss) so all
         symbols route to the fetch path.
     non_default_updates
         Extra field overrides to apply via ``model_copy(update=...)``. Use
@@ -177,7 +177,7 @@ def _assert_query_fields_forwarded(
             patch(f"{fetcher_module_path}.init_database", return_value=None)
         )
         stack.enter_context(
-            patch(f"{fetcher_module_path}.{cache_helper_name}", return_value=[])
+            patch(f"{fetcher_module_path}.{cache_helper_name}", return_value=None)
         )
         for name in schema_helpers:
             stack.enter_context(

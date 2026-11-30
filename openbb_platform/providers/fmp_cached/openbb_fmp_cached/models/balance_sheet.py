@@ -81,7 +81,7 @@ class FMPCachedBalanceSheetFetcher(FMPBalanceSheetFetcher):
 
         for symbol in symbols:
             cached = _get_cached_balance_sheet(symbol, query)
-            if cached:
+            if cached is not None:
                 results.extend(cached)
             else:
                 symbols_to_fetch.append(symbol)
@@ -92,7 +92,7 @@ class FMPCachedBalanceSheetFetcher(FMPBalanceSheetFetcher):
             )
 
             def read_stored(sym: str) -> list[dict[str, Any]]:
-                return _get_cached_balance_sheet(sym, query, allow_stale=True)
+                return _get_cached_balance_sheet(sym, query, allow_stale=True) or []
 
             try:
                 fresh_data = await FMPBalanceSheetFetcher.aextract_data(
@@ -205,13 +205,14 @@ def _get_cached_balance_sheet(
     query_params: FMPBalanceSheetQueryParams,
     *,
     allow_stale: bool = False,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Read stored balance sheet rows for the requested period (#1303).
 
     Returns the newest ``limit`` rows for the period when the last fetch of
     that period set (``fmp_statement_fetch_state``) ran within the refresh
-    interval, on the database clock, and covered the request; else ``[]``
-    and the caller asks FMP. ``allow_stale`` returns whatever is stored
+    interval, on the database clock, and covered the request; else ``None``
+    (a miss) and the caller asks FMP; ``[]`` is a recorded empty answer.
+    ``allow_stale`` returns whatever is stored
     (FMP-failure path).
     """
     return read_statement_cache(

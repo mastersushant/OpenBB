@@ -676,16 +676,17 @@ def read_statement_cache(
     refresh_after: timedelta,
     *,
     allow_stale: bool = False,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """Read stored statement rows for one symbol (#1303).
 
     Each segment is answered from the newest ``limit`` rows stored for its
     periods. Without ``allow_stale`` the cache answers only when, for every
     segment, the last successful fetch ran within ``refresh_after`` and
     covered this request (see :func:`_segment_status`); otherwise it
-    returns ``[]`` and the caller asks FMP. With
-    ``allow_stale`` it returns whatever is stored (the last good copy, used
-    when FMP fails).
+    returns ``None`` (a miss) and the caller asks FMP. ``[]`` is an answer:
+    FMP was asked and had nothing, so the caller must not refetch (#1415).
+    With ``allow_stale`` it returns whatever is stored (the last good copy,
+    used when FMP fails) and never ``None``.
     """
     safe_identifier(table)
     max_age = int(refresh_after.total_seconds())
@@ -717,7 +718,7 @@ def read_statement_cache(
                 max_age_seconds=max_age,
             )
             if status == _MISS:
-                return []
+                return None
             if status == _EMPTY:
                 continue
         out.extend(payloads)

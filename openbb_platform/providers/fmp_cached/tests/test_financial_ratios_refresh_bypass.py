@@ -84,7 +84,7 @@ def test_aextract_data_default_serves_cache_when_available():
         financial_ratios.FMPFinancialRatiosFetcher,
         "aextract_data",
         new_callable=AsyncMock,
-        return_value=[],
+        return_value=None,
     ) as mock_upstream:
         result = _run(
             financial_ratios.FMPCachedFinancialRatiosFetcher.aextract_data(
@@ -200,7 +200,7 @@ def test_aextract_data_refresh_kwarg_stripped_before_upstream_call():
     ), patch.object(
         financial_ratios,
         "_get_cached_financial_ratios",
-        return_value=[],
+        return_value=None,
     ), patch.object(
         financial_ratios,
         "_store_financial_ratios",
@@ -253,7 +253,7 @@ def test_aextract_data_refresh_false_matches_default():
         financial_ratios.FMPFinancialRatiosFetcher,
         "aextract_data",
         new_callable=AsyncMock,
-        return_value=[],
+        return_value=None,
     ) as mock_upstream:
         _run(
             financial_ratios.FMPCachedFinancialRatiosFetcher.aextract_data(

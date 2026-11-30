@@ -148,7 +148,7 @@ def test_aextract_data_returns_data_even_if_store_raises(caplog):
 
     with patch.object(mod, "init_database"), patch.object(
         mod, "create_balance_sheet_table"
-    ), patch.object(mod, "_get_cached_balance_sheet", return_value=[]), patch.object(
+    ), patch.object(mod, "_get_cached_balance_sheet", return_value=None), patch.object(
         mod, "ensure_statement_history_key", return_value=True
     ), patch.object(
         mod.FMPBalanceSheetFetcher,

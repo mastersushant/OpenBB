@@ -272,7 +272,7 @@ def test_reader_needs_limit_rows_for_the_period(seam):
     seam.mark_fetched("balance_sheet", "AAPL", quarter_set, 2, 2)
     read = durable_cache.read_statement_cache
     # Only one FY row stored although the last fetch returned two.
-    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) is None
     quarters = read(
         "balance_sheet", "AAPL", [(("Q1", "Q2", "Q3", "Q4"), 2)], timedelta(days=1)
     )
@@ -288,7 +288,7 @@ def test_reader_refreshes_after_the_interval_but_keeps_rows(seam):
         ],
     )
     read = durable_cache.read_statement_cache
-    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) is None
     stale = read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1), allow_stale=True)
     assert [r["date"] for r in stale] == ["2025-09-27", "2024-09-28"]
 
@@ -1387,3 +1387,113 @@ def test_order_by_request_tolerates_case_and_unrequested_symbols():
     ordered = durable_cache.order_by_request(rows, ["aapl", " msft "])
 
     assert [r["symbol"] for r in ordered] == ["AAPL", "MSFT", "ZZZ"]
+
+
+# --- #1415 (d): None for a miss, [] for a recorded empty answer --------------
+
+
+def test_reader_returns_none_on_a_miss_and_empty_list_on_an_empty_hit(seam):
+    read = durable_cache.read_statement_cache
+    # Never fetched: a miss.
+    _seed_rows(seam, [])
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) is None
+    # Fetched, FMP had nothing: an empty hit, even beside older stored rows.
+    _seed_rows(seam, [("2025-09-27", "FY", _ago(days=3))])
+    seam.mark_fetched("balance_sheet", "AAPL", ("FY",), 2, 0)
+    assert read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1)) == []
+    # The stale path never reports a miss.
+    assert (
+        read("balance_sheet", "AAPL", [ANNUAL], timedelta(days=1), allow_stale=True)
+        != None  # noqa: E711
+    )
+    assert (
+        read("balance_sheet", "ZZZ", [ANNUAL], timedelta(days=1), allow_stale=True)
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "module, helper, store, fetcher",
+    [
+        (
+            "balance_sheet",
+            "_get_cached_balance_sheet",
+            "_store_balance_sheets",
+            "FMPBalanceSheetFetcher",
+        ),
+        (
+            "cash_flow",
+            "_get_cached_cash_flow",
+            "_store_cash_flows",
+            "FMPCashFlowStatementFetcher",
+        ),
+        (
+            "income_statement",
+            "_get_cached_income_statement",
+            "_store_income_statement",
+            "FMPIncomeStatementFetcher",
+        ),
+        (
+            "key_metrics",
+            "_get_cached_key_metrics",
+            "_store_key_metrics",
+            "FMPKeyMetricsFetcher",
+        ),
+        (
+            "financial_ratios",
+            "_get_cached_financial_ratios",
+            "_store_financial_ratios",
+            "FMPFinancialRatiosFetcher",
+        ),
+    ],
+)
+def test_models_treat_empty_hit_as_answer_and_none_as_miss(
+    module, helper, store, fetcher
+):
+    """An empty hit is served without asking FMP; a miss asks FMP."""
+    import asyncio
+    import importlib
+    from unittest.mock import AsyncMock, patch
+
+    mod = importlib.import_module(f"openbb_fmp_cached.models.{module}")
+    fetcher_cls = next(
+        v
+        for k, v in vars(mod).items()
+        if k.startswith("FMPCached") and k.endswith("Fetcher")
+    )
+    query_cls = next(
+        v
+        for k, v in vars(mod).items()
+        if k.startswith("FMP") and k.endswith("QueryParams")
+    )
+    query = query_cls(symbol="AAPL")
+
+    def run(cached):
+        fmp = AsyncMock(return_value=[])
+        stack = [
+            patch.object(mod, name, return_value=None)
+            for name in dir(mod)
+            if name.startswith("create_") and name.endswith("_table")
+        ]
+        stack.append(
+            patch.object(mod, "ensure_financial_ratios_unique_index", create=True)
+        )
+        for item in stack:
+            item.start()
+        with patch.object(mod, "init_database"), patch.object(
+            mod, helper, return_value=cached
+        ), patch.object(
+            mod, "ensure_statement_history_key", return_value=True
+        ), patch.object(
+            getattr(mod, fetcher), "aextract_data", new=fmp
+        ):
+            out = asyncio.run(
+                fetcher_cls.aextract_data(query, credentials={"fmp_api_key": "x"})
+            )
+        patch.stopall()
+        return out, fmp
+
+    out, fmp = run([])
+    assert out == [] and fmp.call_count == 0
+    _, fmp = run(None)
+    assert fmp.call_count == 1
