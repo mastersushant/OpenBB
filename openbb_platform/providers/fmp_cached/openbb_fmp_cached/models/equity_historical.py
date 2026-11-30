@@ -345,9 +345,18 @@ class FMPCachedEquityHistoricalFetcher(
                 # Holidays remain as natural gaps in the final response for accuracy.
 
                 # Store new data in cache (sync call)
+                stored = True
                 if missing_data:
-                    _store_in_database_cache(single_query, missing_data)
-                    logger.info(f"Cached {len(missing_data)} new records for {symbol}")
+                    stored = _store_in_database_cache(single_query, missing_data)
+                    if stored:
+                        logger.info(
+                            f"Cached {len(missing_data)} new records for {symbol}"
+                        )
+
+                if not stored:
+                    # Write failed: keep what we fetched (#1414).
+                    all_results.extend(_merge_rows(cached_data, missing_data))
+                    continue
 
                 # Get complete data from cache after update (sync call)
                 try:
@@ -383,8 +392,7 @@ class FMPCachedEquityHistoricalFetcher(
                         f"Second cache analysis failed for {symbol}: {cache_error}"
                     )
                     # Fallback: use the data we know we have (original cached data + newly fetched)
-                    all_results.extend(cached_data)
-                    all_results.extend(missing_data)
+                    all_results.extend(_merge_rows(cached_data, missing_data))
 
             except Exception as e:
                 logger.warning(f"Cache analysis failed for {symbol}: {e}")
@@ -1060,13 +1068,24 @@ def _get_basic_market_holidays(start_year: int, end_year: int) -> set[date]:
         results = execute_query(holiday_query, (start_year, end_year))
         if results:
             holidays = {row["holiday_date"] for row in results}
+            covered_years = {getattr(d, "year", None) for d in holidays}
+            missing_years = [
+                y for y in range(start_year, end_year + 1) if y not in covered_years
+            ]
+            if not missing_years:
+                logger.debug(
+                    "Loaded %d market holidays from database for %d-%d",
+                    len(holidays),
+                    start_year,
+                    end_year,
+                )
+                return holidays
+            # Partial-year coverage: a missing year would be treated as having
+            # no holidays, so reject the DB answer and compute instead.
             logger.debug(
-                "Loaded %d market holidays from database for %d-%d",
-                len(holidays),
-                start_year,
-                end_year,
+                "market_holidays table lacks years %s; using computed holidays",
+                missing_years,
             )
-            return holidays
     except Exception as e:
         logger.debug(
             "market_holidays table unavailable (%s); using computed holidays", e
@@ -1116,7 +1135,10 @@ def _get_basic_market_holidays(start_year: int, end_year: int) -> set[date]:
 
     for year in range(start_year, end_year + 1):
         # New Year's Day
-        holidays.add(_observed(date(year, 1, 1)))
+        # NYSE Rule 7.2: a Saturday Jan 1 is NOT observed on the prior Friday
+        # (Dec 31 stays open); only a Sunday Jan 1 moves (to Monday).
+        if date(year, 1, 1).weekday() != 5:
+            holidays.add(_observed(date(year, 1, 1)))
         # Martin Luther King Jr. Day — 3rd Monday in January
         holidays.add(_nth_weekday(year, 1, 0, 3))  # Monday=0
         # Presidents' Day — 3rd Monday in February
@@ -1281,13 +1303,30 @@ def _fill_holiday_gaps(
     return fetched_data + filled_records
 
 
+def _merge_rows(cached: list[dict], fresh: list[dict]) -> list[dict]:
+    """Return ``cached`` + ``fresh`` rows, fresh winning on (symbol, date)."""
+    merged: dict[tuple, dict] = {}
+    for row in [*cached, *fresh]:
+        merged[(row.get("symbol"), str(row.get("date")))] = row
+    return list(merged.values())
+
+
 def _store_in_database_cache(
-    query: FMPCachedEquityHistoricalQueryParams, fmp_data: list[dict[str, Any]]
-) -> None:
-    """Store FMP data in equity_historical database table with transaction management."""
+    query: FMPCachedEquityHistoricalQueryParams,
+    fmp_data: list[dict[str, Any]],
+    *,
+    strict: bool = False,
+) -> bool:
+    """Store FMP data in equity_historical database table.
+
+    Returns True when the rows were written (or there was nothing to write)
+    and False when the write failed and ``strict`` is False: the caller
+    keeps the fetched rows instead of losing them (#1414). With
+    ``strict=True`` the failure is re-raised (position-history fetch).
+    """
 
     if not fmp_data:
-        return
+        return True
 
     insert_query = """
     INSERT INTO equity_historical
@@ -1370,7 +1409,7 @@ def _store_in_database_cache(
         logger.info(
             "Store: no valid rows to insert for %s (all filtered)", query.symbol
         )
-        return
+        return True
 
     import time as _time
 
@@ -1390,11 +1429,21 @@ def _store_in_database_cache(
             rows_affected,
         )
 
+        return True
+
     except Exception as e:
+        code = e.args[0] if e.args and isinstance(e.args[0], int) else None
         logger.warning(
-            f"Failed to store data in equity_historical table for {query.symbol}: {e}"
+            "Failed to store data in equity_historical table for %s "
+            "(%s, code=%s): %s",
+            query.symbol,
+            type(e).__name__,
+            code,
+            e,
         )
-        raise
+        if strict:
+            raise
+        return False
 
 
 async def _fetch_from_fmp_direct(
@@ -1943,6 +1992,8 @@ def get_latest_prices_sync(
             cached_data, missing_ranges = [], [(start, today)]
 
         # Fetch any gaps via the synchronous FMP HTTP helper
+        fetched: list[dict] = []
+        write_failed = False
         if missing_ranges and creds:
             for gap_start, gap_end in missing_ranges:
                 gap_query = FMPCachedEquityHistoricalQueryParams(
@@ -1960,8 +2011,10 @@ def get_latest_prices_sync(
                         gap_end,
                     )
                     gap_data = _fetch_from_fmp_sync(gap_query, creds)
-                    if gap_data:
-                        _store_in_database_cache(gap_query, gap_data)
+                    fetched.extend(gap_data or [])
+                    if gap_data and not _store_in_database_cache(gap_query, gap_data):
+                        write_failed = True
+                    elif gap_data:
                         logger.info(
                             "Cached %d rows for gap %s %s→%s",
                             len(gap_data),
@@ -1978,11 +2031,15 @@ def get_latest_prices_sync(
                         exc,
                     )
 
-            # Re-read cache after filling gaps
-            try:
-                cached_data, _ = _analyze_cache_gaps(query)
-            except Exception:
-                pass  # keep whatever we had before
+            # Re-read cache after filling gaps; never drop fetched rows if the
+            # write or the re-read fails (#1414).
+            if write_failed:
+                cached_data = _merge_rows(cached_data, fetched)
+            else:
+                try:
+                    cached_data, _ = _analyze_cache_gaps(query)
+                except Exception:
+                    cached_data = _merge_rows(cached_data, fetched)
 
         # Pick the most-recent close on or before as_of_date
         if cached_data:
@@ -2077,6 +2134,8 @@ def get_equity_historical_sync(
         cached_data, missing_ranges = [], [(_start, _end)]
 
     # Fill gaps via synchronous FMP HTTP helper
+    fetched: list[dict] = []
+    write_failed = False
     if missing_ranges and creds:
         for gap_start, gap_end in missing_ranges:
             gap_query = FMPCachedEquityHistoricalQueryParams(
@@ -2094,8 +2153,10 @@ def get_equity_historical_sync(
                     gap_end,
                 )
                 gap_data = _fetch_from_fmp_sync(gap_query, creds)
-                if gap_data:
-                    _store_in_database_cache(gap_query, gap_data)
+                fetched.extend(gap_data or [])
+                if gap_data and not _store_in_database_cache(gap_query, gap_data):
+                    write_failed = True
+                elif gap_data:
                     logger.info(
                         "Cached %d rows for gap %s %s→%s",
                         len(gap_data),
@@ -2112,11 +2173,15 @@ def get_equity_historical_sync(
                     exc,
                 )
 
-        # Re-read cache after filling gaps
-        try:
-            cached_data, _ = _analyze_cache_gaps(query)
-        except Exception:
-            pass  # keep whatever we had before
+        # Re-read cache after filling gaps; never drop fetched rows if the
+        # write or the re-read fails (#1414).
+        if write_failed:
+            cached_data = _merge_rows(cached_data, fetched)
+        else:
+            try:
+                cached_data, _ = _analyze_cache_gaps(query)
+            except Exception:
+                cached_data = _merge_rows(cached_data, fetched)
 
     logger.info(
         "get_equity_historical_sync: %s returned %d records (%s → %s)",
