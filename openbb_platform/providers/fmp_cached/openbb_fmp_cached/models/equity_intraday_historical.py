@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -550,11 +550,9 @@ def _upsert_intraday_rows(
         updated_at = CURRENT_TIMESTAMP
     """
     params_list = []
-    for r in rows:
-        ts = r.get("date") or r.get("ts")
-        if isinstance(ts, str):
-            # FMP returns "YYYY-MM-DD HH:MM:SS" for intraday.
-            ts = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+    stamps = [_parse_ts(r.get("date") or r.get("ts")) for r in rows]
+    _warn_fallback_collisions(symbol, interval, stamps)
+    for r, ts in zip(rows, stamps):
         is_extended = _is_extended_row(r, ts=ts, symbol=symbol)
         params_list.append(
             (
@@ -570,6 +568,78 @@ def _upsert_intraday_rows(
             )
         )
     execute_many(sql, params_list)
+
+
+def _parse_ts(value: Any) -> Any:
+    """Parse FMP's naive New York ``YYYY-MM-DD HH:MM:SS`` bar start."""
+    if isinstance(value, str):
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    return value
+
+
+def _is_ambiguous(value: datetime) -> bool:
+    """Return True for New York wall-clock times that occur twice (fall-back)."""
+    first = value.replace(tzinfo=_NEW_YORK, fold=0).utcoffset()
+    second = value.replace(tzinfo=_NEW_YORK, fold=1).utcoffset()
+    return first != second
+
+
+def _utc_keys(stamps: list[datetime]) -> list[datetime]:
+    """Map naive New York bar starts to naive UTC instants (#1386).
+
+    The repeated fall-back hour is resolved by response order: FMP sends a
+    time-ordered series, so within one fall-back night the clock running
+    backwards (or repeating) marks the start of the second, standard-time
+    hour. Bars before that point, or with no earlier repeat in the batch,
+    keep the first (daylight-time) reading.
+    """
+    order = list(range(len(stamps)))
+    if len(stamps) > 1 and stamps[0] > stamps[-1]:
+        order.reverse()
+    folds = [0] * len(stamps)
+    second_hour_dates: set = set()
+    prev: datetime | None = None
+    for i in order:
+        ts = stamps[i]
+        if _is_ambiguous(ts):
+            if ts.date() in second_hour_dates:
+                folds[i] = 1
+            elif (
+                prev is not None
+                and prev.date() == ts.date()
+                and _is_ambiguous(prev)
+                and ts <= prev
+            ):
+                second_hour_dates.add(ts.date())
+                folds[i] = 1
+        prev = ts
+    return [
+        ts.replace(tzinfo=_NEW_YORK, fold=fold)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+        for ts, fold in zip(stamps, folds)
+    ]
+
+
+def _warn_fallback_collisions(
+    symbol: str, interval: str, stamps: list[datetime]
+) -> None:
+    """Log bars that the naive ``ts`` key will overwrite on fall-back night.
+
+    Until the UTC key migration (#1386) is applied, two distinct bars that
+    share a naive New York ``ts`` collide on the unique key and only the
+    last one written survives.
+    """
+    valid = [ts for ts in stamps if isinstance(ts, datetime)]
+    lost = len(valid) - len(set(valid))
+    if lost and len(set(_utc_keys(valid))) > len(set(valid)):
+        logger.warning(
+            "DST fall-back: %d bar(s) for %s %s share a New York wall-clock "
+            "time with another bar and will be overwritten (#1386).",
+            lost,
+            symbol,
+            interval,
+        )
 
 
 def _safe_upsert_intraday_rows(
