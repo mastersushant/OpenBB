@@ -19,7 +19,11 @@ logger = logging.getLogger(__name__)
 
 _NEW_YORK = ZoneInfo("America/New_York")
 
-
+# Old-schema write: omits ``ts_utc``. Only valid while the column is absent.
+# After the key swap ``ts_utc`` is NOT NULL with no DEFAULT, and the
+# migration script refuses to run unless sql_mode is strict, so an old
+# process running this INSERT fails (MySQL error 1364) instead of writing
+# 0000-00-00 and letting ON DUPLICATE KEY overwrite another bar.
 _UPSERT_SQL = """
     INSERT INTO equity_intraday_historical
         (symbol, interval_type, ts, open_price, high_price, low_price,
@@ -68,6 +72,10 @@ _TS_UTC_STATE_SQL = """
 _UTC_READY_DATABASES: set[str | None] = set()
 
 
+class TsUtcStateUnknown(RuntimeError):
+    """The ``ts_utc`` schema state could not be read; refuse to write (#1386)."""
+
+
 def _schema_query(sql: str) -> Any:
     """Run a schema lookup through its own seam, apart from the bar queries."""
     return execute_query(sql)
@@ -80,6 +88,11 @@ def _ts_utc_state() -> str:
     nullable (unique key still on ``ts``). ``"utc"``: migrated, the column is
     NOT NULL and the unique key is ``(symbol, interval_type, ts_utc)``. The
     runtime never alters the table; the migration script does.
+
+    Fails closed: if the check itself fails, raise ``TsUtcStateUnknown``
+    rather than guess "old" (an old-mode INSERT omits ``ts_utc``, which on a
+    migrated table either errors or, on a non-strict server, overwrites
+    another bar).
     """
     database = _database_override.get()
     if database in _UTC_READY_DATABASES:
@@ -87,8 +100,8 @@ def _ts_utc_state() -> str:
     try:
         rows = _schema_query(_TS_UTC_STATE_SQL)
     except Exception as exc:  # pylint: disable=broad-except
-        logger.debug("ts_utc state check failed: %s", exc)
-        return "old"
+        logger.error("ts_utc state check failed; refusing to guess: %s", exc)
+        raise TsUtcStateUnknown(str(exc)) from exc
     row = rows[0] if isinstance(rows, (list, tuple)) and rows else None
     nullable = (
         row.get("IS_NULLABLE", row.get("is_nullable"))
@@ -99,6 +112,18 @@ def _ts_utc_state() -> str:
         _UTC_READY_DATABASES.add(database)
         return "utc"
     return "mid" if nullable == "YES" else "old"
+
+
+def _ts_utc_read_state() -> str:
+    """``_ts_utc_state`` for reads: an unknown state reads in old mode.
+
+    Old-mode reads never touch ``ts_utc``, so they are safe on any schema;
+    only writes must fail closed.
+    """
+    try:
+        return _ts_utc_state()
+    except TsUtcStateUnknown:
+        return "old"
 
 
 def _utc_sort_key(row: dict[str, Any]) -> datetime:
@@ -148,6 +173,18 @@ def _is_ambiguous(value: datetime) -> bool:
     first = value.replace(tzinfo=_NEW_YORK, fold=0).utcoffset()
     second = value.replace(tzinfo=_NEW_YORK, fold=1).utcoffset()
     return first != second
+
+
+def _is_nonexistent(value: datetime) -> bool:
+    """Return True for New York wall-clock times skipped at spring-forward.
+
+    Such a time (e.g. 02:30 on the March transition day) round-trips through
+    UTC to a different wall clock; read as daylight time it would land on
+    the 03:xx bar's instant and overwrite it under the UTC key.
+    """
+    aware = value.replace(tzinfo=_NEW_YORK)
+    back = aware.astimezone(timezone.utc).astimezone(_NEW_YORK)
+    return back.replace(tzinfo=None) != value
 
 
 def _utc_keys(stamps: list[datetime]) -> list[datetime]:

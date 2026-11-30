@@ -42,11 +42,14 @@ from openbb_fmp_cached.utils.database import execute_many, execute_query, init_d
 from openbb_fmp_cached.utils.intraday_utc import (
     _UPSERT_SQL,
     _UPSERT_SQL_UTC,
+    _is_nonexistent,
     _parse_ts,
     _to_bars,
+    _ts_utc_read_state,
     _ts_utc_state,
     _utc_keys,
     _utc_sort_key,
+    logger as _utc_logger,
 )
 from openbb_fmp_cached.utils.session_calendar import (
     classify_symbol,
@@ -401,7 +404,7 @@ def _analyze_intraday_cache_detail(
     end_exclusive = (
         end + timedelta(days=1) if end_date_only else end + timedelta(seconds=1)
     )
-    state = _ts_utc_state()
+    state = _ts_utc_read_state()
     rows = _read_cached_rows(
         str(query.symbol),
         query.interval,
@@ -515,6 +518,29 @@ def _upsert_intraday_rows(
     state = _ts_utc_state()
     if state != "utc":
         _warn_fallback_collisions(symbol, interval, stamps)
+    else:
+        # A spring-forward 02:xx bar does not exist in New York time; its
+        # UTC key would equal the 03:xx bar's and overwrite it (#1386).
+        skipped = [
+            ts for ts in stamps if isinstance(ts, datetime) and _is_nonexistent(ts)
+        ]
+        if skipped:
+            _utc_logger.warning(
+                "skipping %d non-existent New York bar(s) for %s %s: %s",
+                len(skipped),
+                symbol,
+                interval,
+                ", ".join(str(ts) for ts in skipped),
+            )
+            kept = [
+                i
+                for i, ts in enumerate(stamps)
+                if not (isinstance(ts, datetime) and _is_nonexistent(ts))
+            ]
+            rows = [rows[i] for i in kept]
+            stamps = [stamps[i] for i in kept]
+            if not rows:
+                return
     utc_column = state != "old"
     sql = _UPSERT_SQL_UTC if utc_column else _UPSERT_SQL
     utc_by_index: dict[int, datetime] = {}
@@ -551,7 +577,7 @@ def _read_cached_rows(
     state: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read cached rows in ``[start, end_exclusive)``, ordered by UTC instant."""
-    state = state or _ts_utc_state()
+    state = state or _ts_utc_read_state()
     sql = """
     SELECT symbol, interval_type, ts,
            open_price, high_price, low_price, close_price, volume,

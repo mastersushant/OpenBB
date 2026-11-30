@@ -75,18 +75,60 @@ import, fetch or startup:
 ## Operator runbook (phase 2)
 
 Run from a checkout with this change, using the project venv. Nothing below
-has been run against the live database.
+has been run against the live database except a read-only dry run.
 
-1. Dry run (read-only, prints counts only):
-   `python scripts/fmp_cached_migrate_intraday_utc.py --database openbb_fmp_cache_test`
-2. Back up the table (the script only prints this reminder):
+### Preconditions (all required before `--apply`)
+
+1. **Stop every fmp_cached writer and deploy the new code first**: fetchers,
+   the fmp_cached MCP server, notebooks/agents using `fmp_cached`, and cache
+   refresh jobs such as `fetch_position_history.py`. An old-code process
+   writes rows without `ts_utc`. After the swap `ts_utc` is `NOT NULL` with
+   no default, so under strict mode such an INSERT fails (error 1364); on a
+   non-strict server it would store `0000-00-00` and `ON DUPLICATE KEY`
+   would overwrite another bar.
+2. **Strict sql_mode**: the server's global `sql_mode` contains
+   `STRICT_TRANS_TABLES` or `STRICT_ALL_TABLES`. The script checks
+   `@@GLOBAL.sql_mode` and refuses `--apply` (exit 2, nothing changed)
+   otherwise.
+3. **Backup**:
    `mysqldump --single-transaction openbb_fmp_cache_test equity_intraday_historical > equity_intraday_historical-pre-1386.sql`
-3. Apply (owner approval required):
-   `python scripts/fmp_cached_migrate_intraday_utc.py --apply --database openbb_fmp_cache_test --batch-size 5000`
-   Exit 0 = migrated; exit 2 = aborted (database mismatch or collisions;
-   the unique key is unchanged). A crash mid-backfill is safe: rerun the
-   same command. A rerun after success does nothing.
-4. Running fetchers pick up each state on their next call; no restart.
+4. **Dry run shows 0 potential collisions**:
+   `python scripts/fmp_cached_migrate_intraday_utc.py --database openbb_fmp_cache_test`
+5. **No long transactions open**: the dry run prints the count of
+   `information_schema.innodb_trx` rows (read-only). Check
+   `SELECT trx_id, trx_started, trx_mysql_thread_id FROM information_schema.innodb_trx`
+   and let any long one finish before applying.
+
+### Apply (owner approval required)
+
+`python scripts/fmp_cached_migrate_intraday_utc.py --apply --database openbb_fmp_cache_test --batch-size 5000`
+
+Exit 0 = migrated; exit 2 = aborted (database mismatch, non-strict
+sql_mode, NULLs or collisions; the unique key is unchanged). A crash
+mid-backfill is safe: rerun the same command. A rerun after success does
+nothing. Fetchers on the new code pick up each state on their next call; no
+restart. If the schema check itself fails, the new code refuses to write
+(fails closed) rather than writing in old mode.
+
+### DDL clauses and metadata locks
+
+- Step 1 `ADD COLUMN ... ALGORITHM=INPLACE, LOCK=NONE`: online, reads and
+  writes continue.
+- Step 4 is one `ALTER` (add the new unique key, drop the old one, make
+  `ts_utc NOT NULL`) with `ALGORITHM=INPLACE, LOCK=SHARED`. `LOCK=NONE` is
+  technically valid here, but `SHARED` blocks writes for the short build so
+  nothing can insert a NULL or a duplicate after the re-check; reads
+  continue. `INPLACE` fails rather than silently falling back to a table
+  copy. If a NULL or duplicate did appear, the whole `ALTER` fails and the
+  old key stays.
+- Immediately before step 4 the script sets
+  `SET SESSION lock_wait_timeout = 30` and re-checks NULLs and collisions,
+  aborting if any.
+- Every `ALTER` needs an exclusive metadata lock briefly at its start and
+  end. It waits for open transactions that touched the table, and while it
+  waits, new queries on the table queue behind it. The 30 s timeout turns
+  an indefinite stall into error 1205 (`Lock wait timeout exceeded`); the
+  table is unchanged, so finish or kill the blocking transaction and rerun.
 
 ## Lost hours
 
@@ -98,7 +140,25 @@ recovery is needed.
 
 ## Rollback
 
-Phase 1: revert the commit. Phase 2: restore the old unique key
-`(symbol, interval_type, ts)` only after resolving fall-back pairs (they would
-violate it); dropping `ts_utc` is then safe. Take a `mysqldump` of the table
-before applying.
+Phase 1: revert the commit. Phase 2: restore the old unique key only while no
+fall-back duplicates have been written since the migration (two rows with the
+same `(symbol, interval_type, ts)` would violate it). Check first; it must
+return no rows:
+
+```sql
+SELECT symbol, interval_type, ts, COUNT(*) FROM equity_intraday_historical
+GROUP BY symbol, interval_type, ts HAVING COUNT(*) > 1;
+```
+
+Stop the writers, deploy the old code, then:
+
+```sql
+ALTER TABLE equity_intraday_historical
+  ADD UNIQUE KEY unique_symbol_interval_ts (symbol, interval_type, ts),
+  DROP INDEX unique_symbol_interval_ts_utc,
+  MODIFY COLUMN ts_utc DATETIME(0) NULL;
+```
+
+Making `ts_utc` nullable again lets old-code INSERTs (which omit it) succeed;
+dropping the column is then optional. If duplicates exist, restore from the
+pre-migration `mysqldump` instead.

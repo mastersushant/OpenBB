@@ -102,12 +102,36 @@ def test_state_detection(table):
     assert mod._ts_utc_state() == "utc"
 
 
-def test_state_detection_failure_falls_back_to_old(monkeypatch):
+def test_state_detection_failure_fails_closed(monkeypatch):
+    """F3: an unknown schema state must never be written as "old"."""
+
     def boom(sql, params=()):
         raise RuntimeError("no db")
 
+    writes: list = []
     monkeypatch.setattr(utc, "_schema_query", boom)
-    assert mod._ts_utc_state() == "old"
+    monkeypatch.setattr(mod, "execute_many", lambda sql, p: writes.append(sql))
+    with pytest.raises(utc.TsUtcStateUnknown):
+        mod._ts_utc_state()
+    with pytest.raises(utc.TsUtcStateUnknown):
+        mod._upsert_intraday_rows("BTCUSD", "1hour", _night())
+    assert writes == []
+
+
+def test_utc_state_skips_nonexistent_spring_forward_bar(table, caplog):
+    """F4: 02:30 on spring-forward day must not overwrite the 03:30 bar."""
+    fake = table("utc")
+    rows = [
+        {"date": "2026-03-08 03:30:00", "open": 1, "close": 1},
+        {"date": "2026-03-08 02:30:00", "open": 2, "close": 2},
+    ]
+    with caplog.at_level("WARNING", logger=utc.logger.name):
+        mod._upsert_intraday_rows("BTCUSD", "1hour", rows)
+    assert [r["open_price"] for r in fake.rows.values()] == [1]
+    assert any("non-existent" in r.getMessage() for r in caplog.records)
+    assert utc._is_nonexistent(datetime(2026, 3, 8, 2, 30))
+    assert not utc._is_nonexistent(datetime(2026, 3, 8, 3, 30))
+    assert not utc._is_nonexistent(datetime(2026, 11, 1, 1, 30))
 
 
 def test_old_schema_write_omits_ts_utc(table):

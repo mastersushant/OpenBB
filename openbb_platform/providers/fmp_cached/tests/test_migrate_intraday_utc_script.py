@@ -44,8 +44,16 @@ class FakeDb:
         self.pinned = database
         return self.database
 
+    sql_mode = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_DATE"
+    open_trx = 0
+    on_swap_check = None  # callable run on the pre-swap re-check (race test)
+
     def query(self, sql, params=()):
         s = " ".join(sql.split())
+        if "@@GLOBAL.sql_mode" in s:
+            return [{"m": self.sql_mode}]
+        if "innodb_trx" in s:
+            return [{"n": self.open_trx}]
         if "information_schema.COLUMNS" in s:
             return {"absent": [], "nullable": [{"IS_NULLABLE": "YES"}]}.get(
                 self.state, [{"IS_NULLABLE": "NO"}]
@@ -86,6 +94,8 @@ class FakeDb:
 
     def execute(self, sql, params=()):
         self.writes.append(sql)
+        if "lock_wait_timeout" in sql and self.on_swap_check:
+            self.on_swap_check(self)
         if "ADD COLUMN ts_utc" in sql:
             self.state = "nullable"
             for r in self.rows:
@@ -204,16 +214,67 @@ def test_main_aborts_on_projected_spring_forward_collision(capsys):
 def test_generated_ddl():
     assert mig.add_column_sql() == (
         "ALTER TABLE equity_intraday_historical ADD COLUMN ts_utc DATETIME(0) NULL AFTER ts"
+        ", ALGORITHM=INPLACE, LOCK=NONE"
     )
     swap = mig.swap_key_sql(has_ts_index=True)
     assert swap.startswith("ALTER TABLE equity_intraday_historical ADD UNIQUE KEY")
     assert "(symbol, interval_type, ts_utc)" in swap
     assert "DROP INDEX unique_symbol_interval_ts," in swap
-    assert swap.endswith("MODIFY COLUMN ts_utc DATETIME(0) NOT NULL")
+    # F1: NOT NULL with no DEFAULT, so an INSERT omitting ts_utc fails (strict)
+    assert "MODIFY COLUMN ts_utc DATETIME(0) NOT NULL," in swap
+    assert "DEFAULT" not in swap
+    # F2: online where valid; writes blocked only while the unique key builds
+    assert swap.endswith("ALGORITHM=INPLACE, LOCK=SHARED")
+    assert mig.add_column_sql().endswith(", ALGORITHM=INPLACE, LOCK=NONE")
     assert (
         "ADD INDEX idx_symbol_interval_ts (symbol, interval_type, ts)"
         in mig.swap_key_sql(False)
     )
+
+
+@pytest.mark.parametrize("mode", ["", "NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO"])
+def test_apply_refuses_non_strict_sql_mode(mode, capsys):
+    """F1: non-strict servers would write 0000-00-00 for an omitted ts_utc."""
+    db = FakeDb(_table())
+    db.sql_mode = mode
+    assert mig.main(["--apply", "--database", "scratch_db"], db_factory=lambda: db) == 2
+    assert "STRICT_TRANS_TABLES" in capsys.readouterr().err
+    assert db.writes == []
+
+
+def test_strict_all_tables_is_accepted():
+    db = FakeDb(_table())
+    db.sql_mode = "STRICT_ALL_TABLES"
+    assert mig.main(["--apply", "--database", "scratch_db"], db_factory=lambda: db) == 0
+
+
+def test_dry_run_reports_open_transactions_and_sql_mode(capsys):
+    db = FakeDb(_table())
+    db.open_trx = 3
+    db.sql_mode = ""
+    assert mig.main([], db_factory=lambda: db) == 0
+    out = capsys.readouterr().out
+    assert "open InnoDB transactions: 3" in out
+    assert "strict sql_mode: NO" in out
+
+
+@pytest.mark.parametrize("late", ["null", "duplicate"])
+def test_swap_rechecks_right_before_alter(late):
+    """F2: a row written after the first checks still aborts the swap."""
+    db = FakeDb(_table())
+
+    def writer(fake):
+        if late == "null":
+            fake.rows.append(_row(datetime(2026, 7, 2, 10), id=99, ts_utc=None))
+        else:
+            first = fake.rows[0]
+            fake.rows.append(dict(first, id=99))
+
+    db.on_swap_check = writer
+    with pytest.raises(mig.MigrationAborted):
+        mig.apply(db, batch_size=100)
+    assert not any("MODIFY COLUMN" in w for w in db.writes)
+    assert any("SET SESSION lock_wait_timeout" in w for w in db.writes)
 
 
 def test_pin_aborts_on_database_mismatch(monkeypatch):

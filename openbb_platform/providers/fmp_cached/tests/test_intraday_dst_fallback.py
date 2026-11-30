@@ -13,6 +13,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from openbb_fmp_cached.models import equity_intraday_historical as mod
+from openbb_fmp_cached.utils import intraday_utc
+
+
+@pytest.fixture(autouse=True)
+def _old_schema(monkeypatch):
+    """Pre-migration table: no ``ts_utc`` column (state check fails closed)."""
+    monkeypatch.setattr(intraday_utc, "_schema_query", lambda sql: [])
 
 LOGGER = "openbb_fmp_cached.models.equity_intraday_historical"
 

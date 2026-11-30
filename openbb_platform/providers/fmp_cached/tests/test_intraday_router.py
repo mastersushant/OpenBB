@@ -227,7 +227,10 @@ def test_intraday_timezone_and_extended_markers_are_preserved():
         equity_intraday_historical._analyze_intraday_cache(query)
     assert query_cache.call_args.args[1][2].tzinfo is None
     assert query_cache.call_args.args[1][3].tzinfo is None
-    with patch.object(
+    # Pre-migration schema (no ts_utc); the state check fails closed (#1386).
+    with patch(
+        "openbb_fmp_cached.utils.intraday_utc._schema_query", return_value=[]
+    ), patch.object(
         equity_intraday_historical,
         "execute_many",
     ) as execute:

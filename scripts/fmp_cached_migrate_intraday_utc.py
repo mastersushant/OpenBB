@@ -15,8 +15,12 @@ Steps, each idempotent and resumable:
    reading every naive New York ``ts`` as its first (daylight-time)
    occurrence, computed in Python;
 3. abort if any two rows share ``(symbol, interval_type, ts_utc)``;
-4. swap the unique key to ``(symbol, interval_type, ts_utc)`` and make
-   ``ts_utc`` NOT NULL in one ``ALTER TABLE``.
+4. bound the metadata-lock wait (``lock_wait_timeout``), re-check NULLs and
+   collisions, then swap the unique key to ``(symbol, interval_type,
+   ts_utc)`` and make ``ts_utc`` NOT NULL (no DEFAULT) in one ``ALTER``.
+
+``--apply`` refuses to run unless the server's sql_mode is strict. Stop every
+fmp_cached writer and deploy the new code first (see the design doc runbook).
 
 No row is ever deleted. Only the database name is logged.
 """
@@ -211,20 +215,67 @@ def survey(db: Db) -> Report:
 
 
 def add_column_sql() -> str:
-    """DDL for step 1."""
-    return f"ALTER TABLE {TABLE} ADD COLUMN ts_utc DATETIME(0) NULL AFTER ts"
+    """DDL for step 1: online, concurrent reads and writes allowed."""
+    return (
+        f"ALTER TABLE {TABLE} ADD COLUMN ts_utc DATETIME(0) NULL AFTER ts"
+        ", ALGORITHM=INPLACE, LOCK=NONE"
+    )
 
 
 def swap_key_sql(has_ts_index: bool) -> str:
-    """DDL for step 4: one statement, so the table always has a unique key."""
+    """DDL for step 4: one statement, so the table always has a unique key.
+
+    ``ts_utc`` becomes NOT NULL with no DEFAULT: under strict sql_mode an
+    INSERT that omits it fails (error 1364) instead of writing 0000-00-00.
+    ``ALGORITHM=INPLACE`` fails fast rather than silently copying the table.
+    ``LOCK=SHARED`` (reads allowed, writes blocked while the unique key is
+    built) instead of ``LOCK=NONE``: no write can slip a NULL or a duplicate
+    in between the pre-swap re-check and the end of the build. Any row that
+    did would make the ALTER fail as a whole, leaving the old key in place.
+    """
     parts = [
         f"ADD UNIQUE KEY {NEW_UNIQUE} (symbol, interval_type, ts_utc)",
         f"DROP INDEX {OLD_UNIQUE}",
         "MODIFY COLUMN ts_utc DATETIME(0) NOT NULL",
+        "ALGORITHM=INPLACE, LOCK=SHARED",
     ]
     if not has_ts_index:
         parts.insert(1, f"ADD INDEX {TS_INDEX} (symbol, interval_type, ts)")
     return f"ALTER TABLE {TABLE} " + ", ".join(parts)
+
+
+STRICT_MODES = ("STRICT_TRANS_TABLES", "STRICT_ALL_TABLES")
+LOCK_WAIT_TIMEOUT_S = 30
+
+
+def strict_sql_mode(db: Db) -> bool:
+    """Return True if the global sql_mode is strict (what writers get)."""
+    rows = db.query("SELECT @@GLOBAL.sql_mode AS m")
+    mode = str(rows[0].get("m") or "") if rows else ""
+    return any(m in mode.upper().split(",") for m in STRICT_MODES)
+
+
+def open_transactions(db: Db) -> int:
+    """Count open InnoDB transactions (read-only; they hold metadata locks)."""
+    return _count(db.query("SELECT COUNT(*) AS n FROM information_schema.innodb_trx"))
+
+
+def swap_key(db: Db) -> None:
+    """Step 4: bound the metadata-lock wait, re-check, then swap the key."""
+    db.execute(f"SET SESSION lock_wait_timeout = {LOCK_WAIT_TIMEOUT_S}")
+    remaining = count_null(db, "nullable")
+    if remaining:
+        raise MigrationAborted(
+            f"{remaining} row(s) still have ts_utc NULL; a writer is still "
+            "running old code. Stop every fmp_cached writer and rerun --apply."
+        )
+    duplicates = count_duplicate_keys(db)
+    if duplicates:
+        raise MigrationAborted(
+            f"{duplicates} (symbol, interval_type, ts_utc) collision group(s); "
+            "the unique key was NOT changed. Resolve them and rerun --apply."
+        )
+    db.execute(swap_key_sql(TS_INDEX in index_names(db)))
 
 
 def _null_batches(db: Db, batch_size: int) -> Iterator[list[dict[str, Any]]]:
@@ -266,18 +317,7 @@ def apply(db: Db, batch_size: int) -> str:
     backfill(db, batch_size)
     # Rows written by an old process during the backfill: one more pass.
     backfill(db, batch_size)
-    remaining = count_null(db, "nullable")
-    if remaining:
-        raise MigrationAborted(
-            f"{remaining} row(s) still have ts_utc NULL; rerun --apply"
-        )
-    duplicates = count_duplicate_keys(db)
-    if duplicates:
-        raise MigrationAborted(
-            f"{duplicates} (symbol, interval_type, ts_utc) collision group(s); "
-            "the unique key was NOT changed. Resolve them and rerun --apply."
-        )
-    db.execute(swap_key_sql(TS_INDEX in index_names(db)))
+    swap_key(db)
     logger.info("unique key is now (symbol, interval_type, ts_utc)")
     return column_state(db)
 
@@ -345,9 +385,21 @@ def main(
             f"{report.null_rows}; fall-back-hour rows: {report.fallback_hour_rows}; "
             f"potential collisions: {report.collisions}"
         )
+        strict = strict_sql_mode(db)
+        print(
+            f"strict sql_mode: {'yes' if strict else 'NO'}; "
+            f"open InnoDB transactions: {open_transactions(db)}"
+        )
         if not args.apply:
             print("dry run: nothing written")
             return 0
+        if not strict:
+            raise MigrationAborted(
+                "the server's sql_mode has neither STRICT_TRANS_TABLES nor "
+                "STRICT_ALL_TABLES; an old writer's INSERT would then store "
+                "ts_utc = 0000-00-00 and overwrite another bar. Enable strict "
+                "mode (SET PERSIST sql_mode=...) and rerun; nothing changed"
+            )
         if report.collisions:
             raise MigrationAborted(
                 f"{report.collisions} potential collision(s); nothing changed"
