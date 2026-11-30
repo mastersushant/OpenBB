@@ -2,7 +2,7 @@
 
 **GitHub:** `legacy issue 97` · **Beads:** `OpenBBTechnical-f6j` · **Phase:** Provider infra · **Sprint:** 2026-06-27 · **Size:** L
 
-**Status:** **v1 IMPLEMENTED (2026-06-27)** — issuer-file half shipped on `feat/97-etf-holdings-free-fallback-tier`; closes the EURKR symptom completely (all 11 GICS SPDRs covered by SSGA). N-PORT half (T2/T3) deferred to follow-up beads `OpenBBTechnical-0p0` and `-022` — the SEC bulk-dataset URL was not at any spike-probed path and the SEC docs page 403s scrapers; reactivate when URL is hand-confirmed.
+**Status:** **v1 IMPLEMENTED (2026-06-27)** — issuer-file half shipped on `feat/97-etf-holdings-free-fallback-tier`; closes the EURKR symptom completely (all 11 GICS SPDRs covered by SSGA). N-PORT half (T2/T3) was deferred at v1 and is now delivered via #99 (URL discovery resolved; see Q2).
 
 **Depends on:** none (self-contained provider work). Optionally reuses the
 `openbb_fmp_cached.utils.database` helpers and the OpenFIGI CUSIP resolver from #93.
@@ -108,7 +108,7 @@ consumer and only its fallback chain changes.
 
 ### Open questions (resolve during the spike task, T1)
 
-> **Status (2026-06-27, T1 spike):** Q1 fully resolved against live SSGA. Q2/Q4 deferred — N-PORT bulk-dataset URL is not at the assumed path (probes 404; SEC docs page 403s scrapers), so the N-PORT half (T2+T3) is parked as a follow-up bead and the v1 ship is **SSGA-only** (which alone closes the EURKR symptom — all 11 GICS sector ETFs are State Street). Q3 unchanged: techtrade only needs `symbol`; weight/shares/CUSIP populated, value/ISIN may be None depending on the issuer file.
+> **Status (2026-06-27, T1 spike):** Q1 fully resolved against live SSGA. Q2 later RESOLVED by #99; Q4 deferred. At T1 the N-PORT bulk-dataset URL was not at the assumed path (probes 404; SEC docs page 403s scrapers), so the N-PORT half (T2+T3) was parked and the v1 ship is **SSGA-only** (which alone closes the EURKR symptom — all 11 GICS sector ETFs are State Street). Q3 unchanged: techtrade only needs `symbol`; weight/shares/CUSIP populated, value/ISIN may be None depending on the issuer file.
 
 | # | Question | Default if unanswered |
 |---|---|---|
@@ -139,8 +139,8 @@ Workbook layout for `xlk`:
 - No `Market Value` column ships in the SSGA file (techtrade doesn't need it)
 - In the XLK fixture there were no `USD CASH` rows, but the parser must still handle that case in case other SPDRs include cash sleeves
 
-**Q2 — N-PORT URL discovery: DEFERRED.**
-The bulk-dataset URL is not at any of the patterns tried (404 with proper UA; SEC docs page returns 403 to scrapers). Follow-up bead deferred until URL is hand-confirmed. v1 ships SSGA-only.
+**Q2 — N-PORT URL discovery: RESOLVED.**
+Resolved in [#99](99-sec-nport-bulk-and-incremental-ingest.md) (Q-A): discover bulk ZIP URLs from the SEC data-sets page with a conforming User-Agent (raises loudly on an empty page) and use the submissions API plus accession archive for incremental refresh. Delivered by `ingest_sec_nport.py` (#69). v1 shipped SSGA-only; the N-PORT tier is no longer deferred.
 
 **Q3 — Field scope: confirmed minimal.**
 techtrade only consumes `symbol`. The parser populates symbol + name + weight (as fraction) + shares + cusip (from `Identifier`). value/ISIN remain `None` in v1 (SSGA file doesn't carry them; techtrade doesn't need them).

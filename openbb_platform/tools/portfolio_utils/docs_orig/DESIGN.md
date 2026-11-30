@@ -47,6 +47,7 @@ analysis.  All scripts share a common infrastructure pattern.
 | `refresh_cusip_figi.py`         | Age-based FIGI refresh of `sec_13f_cusip_map` (#12) | `sec_13f_cusip_map`, `openfigi_map_cache` | [spec](specs/refresh_cusip_figi.md) |
 | `enrich_nport_isin_tickers.py`  | N-PORT ISIN -> ticker via OpenFIGI `ID_ISIN` (#66) | `sec_nport_holdings` | [spec](specs/enrich_nport_isin_tickers.md) |
 | `enrich_cusip_figi.py`          | Broad ticker → CUSIP enrichment via OpenFIGI `/v3/mapping` (#93) | `sec_13f_cusip_map`, `openfigi_map_cache` | [spec](specs/enrich_cusip_figi.md) |
+| `ingest_sec_nport.py`           | SEC N-PORT-P bulk + incremental ingest (#69, #13) | `sec_nport_filings`, `sec_nport_holdings`, `sec_nport_ingest_runs` | [spec](specs/ingest_sec_nport.md) |
 | `ingest_sec_13f.py`             | Ingest SEC Form 13F bulk data set → CUSIP reverse index (#89) | `sec_13f_holdings`, `sec_13f_cusip_map`, `sec_13f_ingest_runs` | [spec](specs/ingest_sec_13f.md) |
 | `fetch_position_history.py`     | Pre-cache daily equity history for held symbols via `fmp_cached` | `equity_historical` (cache) | [spec](specs/fetch_position_history.md) |
 | `refresh_etf_holdings_cache.py` | Pre-cache ETF holdings for the 11 GICS sector SPDRs + held ETFs (#97 consumer) | `etf_holdings` (cache, via provider chain) | [spec](specs/refresh_etf_holdings_cache.md) |
@@ -183,6 +184,21 @@ CREATE TABLE IF NOT EXISTS ESPP_Plan (
 
 **Persistence strategy:** `INSERT ... ON DUPLICATE KEY UPDATE` — upserts
 based on the (offering_start, offering_end, purchase_date) natural key.
+
+### 4.4 `sec_nport_*` (N-PORT index, #13 / #69)
+
+Four tables in the same database as `sec_13f_cusip_map`. The DDL is defined once, in
+`openbb_platform/providers/sec/openbb_sec/utils/nport_index.py` (`DDL_FILINGS`, `DDL_HOLDINGS`,
+`DDL_FUND_MAP`, `DDL_INGEST_RUNS`; all `CREATE TABLE IF NOT EXISTS`). The tools carry no DDL of their own.
+
+| Table | Key | Purpose |
+|---|---|---|
+| `sec_nport_filings` | `accession_number` | One row per filing: `cik`, `series_id`, `class_id`, `report_date`, `filing_date`, `is_amendment`, `source`, `ingested_at`, raw-XML url/sha256/blob |
+| `sec_nport_holdings` | `(accession_number, holding_key)` | One row per holding: issuer, `ticker`, `cusip`, `isin`, `lei`, `asset_category`, `units`, `value_usd`, `pct_nav`, `payoff_direction`, `derivative_flag` |
+| `sec_nport_fund_map` | `(ticker, series_id)` | ETF ticker to `cik` / `series_id` map (seeded with the 11 GICS sector SPDRs) |
+| `sec_nport_ingest_runs` | `id` | Run log and bulk resume cursor (`quarter`, `mode`, `last_member`, `last_accession_seen`) |
+
+Design rationale (locked decisions L4-L12): [`docs/designs/etf_holdings/99-sec-nport-bulk-and-incremental-ingest.md`](../../../../docs/designs/etf_holdings/99-sec-nport-bulk-and-incremental-ingest.md).
 
 ---
 
@@ -358,6 +374,12 @@ CLI: `--file`, `--clipboard`, or embedded sample data.
 ---
 
 ## 10. Changelog
+
+### 2026-11-30
+
+- **N-PORT chain documented (#65, parent #13).** Delivered by #1420 (`_try_nport` reads `sec_nport_index` first, #68) and #1433 (OpenFIGI ISIN/SEDOL mapping #67, `refresh_cusip_figi.py` #12, `enrich_nport_isin_tickers.py` #66, `ingest_sec_nport.py` #69). Added inventory row, spec index row and section 4.4 (the four `sec_nport_*` tables). Specs: [ingest_sec_nport](specs/ingest_sec_nport.md), [enrich_nport_isin_tickers](specs/enrich_nport_isin_tickers.md), [refresh_cusip_figi](specs/refresh_cusip_figi.md).
+- Bulk TSV column names are **unverified against a real SEC data set**; a missing column fails loudly (`RuntimeError`). Per-filing error isolation for bulk mode is tracked in #1432.
+- Run evidence: [runs/2026-11-30-nport-ingest-bounded.md](runs/2026-11-30-nport-ingest-bounded.md). Offline test evidence only; live run PENDING (#13).
 
 ### 2026-11-29
 
