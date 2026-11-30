@@ -31,8 +31,9 @@ Database Schema:
 # pylint: disable=unused-variable  # pre-existing unused-result patterns
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from dateutil.relativedelta import relativedelta
 from openbb_core.provider.abstract.fetcher import Fetcher
@@ -508,6 +509,56 @@ class FMPCachedEquityHistoricalFetcher(
         ]
 
 
+_NEW_YORK = ZoneInfo("America/New_York")
+# FMP may publish the final daily bar a little after the session ends.
+_DAILY_BAR_SETTLE = timedelta(hours=1)
+
+
+def _local_tz() -> tzinfo | None:
+    """Return the zone of the naive local ``cached_at`` timestamps."""
+    return datetime.now().astimezone().tzinfo
+
+
+def _now_local() -> datetime:
+    return datetime.now()
+
+
+def _daily_bar_final_at(day: date, symbol: str) -> datetime:
+    """Return the local naive instant after which ``day``'s daily bar is final.
+
+    Equities close at 16:00 New York time (half days earlier). Crypto and
+    forex trade around the clock: their day is over by New York midnight,
+    which is later than the UTC midnight their daily bars may use.
+    """
+    if classify_symbol(symbol) in ("crypto", "forex"):
+        end = datetime.combine(day + timedelta(days=1), time(), _NEW_YORK)
+    else:
+        end = datetime.combine(day, time(16), _NEW_YORK)
+    return (end + _DAILY_BAR_SETTLE).astimezone(_local_tz()).replace(tzinfo=None)
+
+
+def _is_stale_partial_bar(
+    query: FMPCachedEquityHistoricalQueryParams, row: dict[str, Any]
+) -> bool:
+    """Return True for a daily bar cached before its session ended (#1413).
+
+    Such a bar was still forming when it was stored. It is served while the
+    session runs; once the session is over it counts as missing, so one
+    refetch replaces it with the final bar (and refreshes ``cached_at``).
+    Rows without ``cached_at`` are treated as final.
+    """
+    cached_at = row.get("cached_at")
+    day = row.get("date")
+    if query.interval != "1d" or not isinstance(cached_at, datetime):
+        return False
+    if not isinstance(day, date):
+        return False
+    if isinstance(day, datetime):
+        day = day.date()
+    final_at = _daily_bar_final_at(day, str(query.symbol))
+    return cached_at < final_at <= _now_local()
+
+
 def _analyze_cache_gaps(
     query: FMPCachedEquityHistoricalQueryParams,
 ) -> tuple[list[dict[str, Any]], list[tuple[date, date]]]:
@@ -527,7 +578,7 @@ def _analyze_cache_gaps(
     cache_query = """
     SELECT symbol, date, open, high, low, close, volume,
            change_amount, change_percent, vwap, dividend,
-           is_filled, fill_source_date, fill_type
+           is_filled, fill_source_date, fill_type, cached_at
     FROM equity_historical
     WHERE symbol = %s
     AND date BETWEEN %s AND %s
@@ -591,7 +642,8 @@ def _analyze_cache_gaps(
                     data_dict["_fill_type"] = row["fill_type"]
 
             cached_data.append(data_dict)
-            cached_dates.add(row["date"])
+            if not _is_stale_partial_bar(query, row):
+                cached_dates.add(row["date"])
 
         # Detect gaps in the requested date range
         missing_ranges = _detect_missing_ranges(
@@ -1338,7 +1390,8 @@ def _store_in_database_cache(
     close = new_values.close, volume = new_values.volume,
     change_amount = new_values.change_amount, change_percent = new_values.change_percent,
     vwap = new_values.vwap, dividend = new_values.dividend,
-    updated_at = CURRENT_TIMESTAMP, is_valid = new_values.is_valid,
+    updated_at = CURRENT_TIMESTAMP, cached_at = new_values.cached_at,
+    is_valid = new_values.is_valid,
     is_filled = new_values.is_filled, fill_source_date = new_values.fill_source_date,
     fill_type = new_values.fill_type
     """
