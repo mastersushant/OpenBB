@@ -44,6 +44,8 @@ analysis.  All scripts share a common infrastructure pattern.
 | `build_sp500_constituents.py`   | Populate the S&P 500 constituents universe via `fmp_cached`   | `sp500_constituents`        | [spec](specs/build_sp500_constituents.md) |
 | `populate_market_holidays.py`   | Compute + upsert US market holidays 2016–2026                 | `market_holidays`           | [spec](specs/populate_market_holidays.md) |
 | `populate_cusip_map.py`         | S&P 500 ticker → CUSIP cache loader (#89)                     | `sec_13f_cusip_map`         | [spec](specs/populate_cusip_map.md) |
+| `refresh_cusip_figi.py`         | Age-based FIGI refresh of `sec_13f_cusip_map` (#12) | `sec_13f_cusip_map`, `openfigi_map_cache` | [spec](specs/refresh_cusip_figi.md) |
+| `enrich_nport_isin_tickers.py`  | N-PORT ISIN -> ticker via OpenFIGI `ID_ISIN` (#66) | `sec_nport_holdings` | [spec](specs/enrich_nport_isin_tickers.md) |
 | `enrich_cusip_figi.py`          | Broad ticker → CUSIP enrichment via OpenFIGI `/v3/mapping` (#93) | `sec_13f_cusip_map`, `openfigi_map_cache` | [spec](specs/enrich_cusip_figi.md) |
 | `ingest_sec_13f.py`             | Ingest SEC Form 13F bulk data set → CUSIP reverse index (#89) | `sec_13f_holdings`, `sec_13f_cusip_map`, `sec_13f_ingest_runs` | [spec](specs/ingest_sec_13f.md) |
 | `fetch_position_history.py`     | Pre-cache daily equity history for held symbols via `fmp_cached` | `equity_historical` (cache) | [spec](specs/fetch_position_history.md) |
@@ -356,6 +358,11 @@ CLI: `--file`, `--clipboard`, or embedded sample data.
 ---
 
 ## 10. Changelog
+
+### 2026-11-29
+
+- **enrich_nport_isin_tickers.py** — ISIN -> ticker enrichment for `sec_nport_holdings` (#66). Spec: [specs/enrich_nport_isin_tickers.md](specs/enrich_nport_isin_tickers.md).
+- **refresh_cusip_figi.py** — thin entry point for the age-based FIGI refresh (#12); forwards to `enrich_cusip_figi.py --refresh-stale`. Spec: [specs/refresh_cusip_figi.md](specs/refresh_cusip_figi.md).
 
 ### 2026-06-27
 

@@ -26,6 +26,8 @@ pip install -e openbb_platform/tools/portfolio_utils
 | `populate_cusip_map.py` | Build CUSIP map |
 | `populate_market_holidays.py` | Populate market holidays table |
 | `portfolio_stats.py` | Portfolio statistics summary |
+| `refresh_cusip_figi.py` | Age-based FIGI refresh (#12) |
+| `enrich_nport_isin_tickers.py` | N-PORT ISIN -> ticker via OpenFIGI (#66) |
 | `refresh_etf_holdings_cache.py` | Refresh ETF holdings cache |
 | `share_cost_basis.py` | Cost-basis helpers |
 

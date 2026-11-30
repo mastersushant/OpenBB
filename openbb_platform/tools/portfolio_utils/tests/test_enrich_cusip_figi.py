@@ -238,3 +238,199 @@ def test_module_loads_dotenv_at_import():
     assert '_PROJECT_ROOT / ".env"' in head, (
         "load_dotenv must point at PROJECT_ROOT/.env to honor the sibling convention."
     )
+
+
+# ---------------------------------------------------------------------------
+# #12: age-based FIGI refresh (refresh_stale_figis)
+# ---------------------------------------------------------------------------
+
+_AAPL_MATCH_JOB = {
+    "data": [
+        {
+            "figi": "BBG000B9XRY4",
+            "name": "APPLE INC",
+            "ticker": "AAPL",
+            "exchCode": "US",
+            "compositeFIGI": "BBG000B9XRY4",
+            "securityType": "Common Stock",
+            "securityType2": "Common Stock",
+            "marketSector": "Equity",
+        }
+    ]
+}
+_NEW_FIGI_JOB = {
+    "data": [
+        {**_AAPL_MATCH_JOB["data"][0], "figi": "BBG000NEWFG1", "compositeFIGI": "BBG000NEWFG1"}
+    ]
+}
+_NO_MATCH_JOB = {"warning": "No identifier found."}
+
+
+def _stale(cusip, ticker, figi, source):
+    return {"cusip": cusip, "ticker": ticker, "figi": figi, "source": source}
+
+
+def _run_refresh(rows, jobs, dry_run=False, caplog=None):
+    """Run refresh_stale_figis with fakes; return (stats, written_rows, map_calls)."""
+    written: list[tuple] = []
+    calls: list[list[str]] = []
+
+    def fake_map(chunk, **kw):
+        calls.append(list(chunk))
+        assert kw.get("refresh") is True, "refresh must bypass the cache"
+        return {c: jobs[c] for c in chunk if c in jobs}
+
+    def fake_write(batch, sql=None):
+        written.extend(batch)
+        return len(batch)
+
+    with patch("openbb_sec.utils.openfigi.map_cusips", side_effect=fake_map), patch.object(
+        enrich_cusip_figi, "transactional_upsert_cusip_map", side_effect=fake_write
+    ), patch("openbb_sec.utils.openfigi.time.sleep", lambda s: None):
+        stats = enrich_cusip_figi.refresh_stale_figis(
+            rows, api_key=None, dry_run=dry_run, extra_sleep=0.0
+        )
+    return stats, written, calls
+
+
+def test_select_stale_rows_queries_old_refreshable_sources_only():
+    captured = {}
+
+    def fake_query(sql, params=()):
+        captured["sql"], captured["params"] = sql, params
+        return [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+
+    fake_db = MagicMock(execute_query=fake_query)
+    with patch.object(enrich_cusip_figi, "_db", return_value=fake_db):
+        rows = enrich_cusip_figi.select_stale_rows(staleness_days=540, limit=5)
+    assert rows[0]["cusip"] == "037833100"
+    sql = captured["sql"]
+    assert "'openfigi'" in sql and "'seed'" in sql and "'fmp_profile'" in sql
+    assert "openfigi_ambiguous" not in sql
+    assert "updated_at <" in sql
+    cutoff = captured["params"][0]
+    from datetime import datetime, timedelta
+
+    delta = datetime.utcnow() - cutoff
+    assert timedelta(days=539) < delta < timedelta(days=541)
+
+
+def test_select_stale_rows_applies_limit():
+    fake_db = MagicMock(
+        execute_query=lambda sql, params=(): [_stale(f"{i:09d}", None, None, "seed") for i in range(10)]
+    )
+    with patch.object(enrich_cusip_figi, "_db", return_value=fake_db):
+        assert len(enrich_cusip_figi.select_stale_rows(staleness_days=540, limit=3)) == 3
+
+
+def test_refresh_unchanged_figi_bumps_updated_at_only():
+    rows = [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+    stats, written, _ = _run_refresh(rows, {"037833100": _AAPL_MATCH_JOB})
+    assert stats["unchanged"] == 1 and stats["changed"] == 0
+    (cusip_row,) = written
+    # (figi, ticker, issuer_name, title_class, source, updated_at, cusip)
+    assert cusip_row[0] is None and cusip_row[1] is None  # nothing but the timestamp moves
+    assert cusip_row[4] == "openfigi" and cusip_row[6] == "037833100"
+
+
+def test_refresh_changed_figi_warns_and_updates_openfigi_row(caplog):
+    rows = [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+    with caplog.at_level("WARNING", logger="enrich_cusip_figi"):
+        stats, written, _ = _run_refresh(rows, {"037833100": _NEW_FIGI_JOB})
+    assert stats["changed"] == 1
+    msgs = [r.getMessage() for r in caplog.records if "figi changed" in r.getMessage()]
+    assert len(msgs) == 1
+    for token in ("037833100", "AAPL", "BBG000B9XRY4", "BBG000NEWFG1"):
+        assert token in msgs[0]
+    (row,) = written
+    assert row[0] == "BBG000NEWFG1" and row[1] == "AAPL" and row[4] == "openfigi"
+
+
+def test_refresh_changed_figi_never_overwrites_seed_ticker():
+    rows = [_stale("037833100", "AAPL-SEED", "BBG000B9XRY4", "seed")]
+    stats, written, _ = _run_refresh(rows, {"037833100": _NEW_FIGI_JOB})
+    (row,) = written
+    assert row[0] == "BBG000NEWFG1"
+    assert row[1] is None  # ticker untouched (R6)
+    assert row[2] is None  # issuer name untouched
+    assert row[4] == "seed"  # provenance preserved
+
+
+def test_refresh_no_longer_found_openfigi_row_flagged_ambiguous_keeping_history():
+    rows = [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+    stats, written, _ = _run_refresh(rows, {"037833100": _NO_MATCH_JOB})
+    assert stats["ambiguous"] == 1
+    (row,) = written
+    assert row[4] == "openfigi_ambiguous"
+    assert row[0] is None and row[1] is None  # stored figi/ticker kept, not deleted
+
+
+def test_refresh_no_longer_found_seed_row_keeps_source_and_bumps():
+    rows = [_stale("037833100", "AAPL", "BBG000B9XRY4", "seed")]
+    stats, written, _ = _run_refresh(rows, {"037833100": _NO_MATCH_JOB})
+    assert stats["ambiguous"] == 1
+    assert written[0][4] == "seed"
+
+
+def test_refresh_api_error_row_is_skipped_not_overwritten():
+    rows = [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+    stats, written, _ = _run_refresh(rows, {"037833100": {"error": "boom"}})
+    assert stats["errors"] == 1 and written == []
+
+
+def test_refresh_dry_run_makes_no_calls_and_no_writes():
+    rows = [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+    stats, written, calls = _run_refresh(rows, {}, dry_run=True)
+    assert calls == [] and written == []
+    assert stats["requested"] == 1
+
+
+def test_refresh_batches_by_policy_size():
+    rows = [_stale(f"{i:09d}", None, None, "seed") for i in range(25)]  # keyless = 10
+    _, _, calls = _run_refresh(rows, {r["cusip"]: _NO_MATCH_JOB for r in rows})
+    assert [len(c) for c in calls] == [10, 10, 5]
+
+
+def test_main_refresh_stale_dry_run_does_not_map(monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv", ["enrich_cusip_figi.py", "--refresh-stale", "--staleness-days", "100", "--dry-run"]
+    )
+    seen = {}
+
+    def fake_select(*, staleness_days, limit):
+        seen["days"] = staleness_days
+        return [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+
+    with patch.object(enrich_cusip_figi, "select_stale_rows", side_effect=fake_select), patch(
+        "openbb_sec.utils.openfigi.init_openfigi_cache"
+    ), patch(
+        "openbb_sec.utils.openfigi.map_cusips",
+        side_effect=AssertionError("dry-run must not call OpenFIGI"),
+    ):
+        assert enrich_cusip_figi.main() == 0
+    assert seen["days"] == 100
+
+
+# ---------------------------------------------------------------------------
+# #12: Tools/refresh_cusip_figi.py thin entry point
+# ---------------------------------------------------------------------------
+def test_refresh_cusip_figi_wrapper_invokes_refresh_path(monkeypatch):
+    import refresh_cusip_figi
+
+    monkeypatch.setattr(sys, "argv", ["refresh_cusip_figi.py", "--dry-run", "--limit", "5"])
+    seen = {}
+
+    def fake_select(*, staleness_days, limit):
+        seen["days"], seen["limit"] = staleness_days, limit
+        return [_stale("037833100", "AAPL", "BBG000B9XRY4", "openfigi")]
+
+    with patch.object(enrich_cusip_figi, "select_stale_rows", side_effect=fake_select), patch(
+        "openbb_sec.utils.openfigi.init_openfigi_cache"
+    ), patch(
+        "openbb_sec.utils.openfigi.map_cusips",
+        side_effect=AssertionError("dry-run must not call OpenFIGI"),
+    ), patch.object(
+        enrich_cusip_figi, "select_target_cusips", side_effect=AssertionError("not the enrich path")
+    ):
+        assert refresh_cusip_figi.main() == 0
+    assert seen == {"days": enrich_cusip_figi.DEFAULT_STALENESS_DAYS, "limit": 5}
