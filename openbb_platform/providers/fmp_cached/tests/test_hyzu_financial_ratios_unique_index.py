@@ -89,12 +89,12 @@ class TestEnsureFinancialRatiosUniqueIndex:
         assert (
             len(executed_sqls) == 4
         ), f"Expected 4 queries (NULL, dedupe, SHOW INDEX, ALTER). Got {len(executed_sqls)}."
-        # Step 1: NULL cleanup — MUST include all 4 key columns.
-        assert "DELETE FROM financial_ratios" in executed_sqls[0]
-        assert "symbol IS NULL" in executed_sqls[0]
-        assert (
-            "currency IS NULL" in executed_sqls[0]
-        ), "NULL cleanup MUST include currency (part of UNIQUE key)."
+        # Step 1 (#1415): NULL currency becomes '' (a NULL would bypass the
+        # UNIQUE key); nothing is deleted, the store is persistent.
+        assert "UPDATE financial_ratios" in executed_sqls[0]
+        assert "SET currency = ''" in executed_sqls[0]
+        assert "currency IS NULL" in executed_sqls[0]
+        assert "DELETE" not in executed_sqls[0]
         # Step 2: dedupe self-join includes currency.
         assert "DELETE fr1" in executed_sqls[1]
         assert "fr1.currency = fr2.currency" in executed_sqls[1], (
@@ -110,6 +110,23 @@ class TestEnsureFinancialRatiosUniqueIndex:
         # Step 4: ADD UNIQUE with currency.
         assert "ALTER TABLE financial_ratios" in executed_sqls[3]
         assert "ADD UNIQUE KEY uk_symbol_date_period_currency" in executed_sqls[3]
+
+    def test_null_key_rows_are_never_deleted(self):
+        """#1415: only the dedupe of identical keys may delete, never NULLs."""
+        from openbb_fmp_cached.utils import cache_schema
+
+        executed_sqls: list[str] = []
+
+        def fake_execute(sql, params=()):
+            executed_sqls.append(sql)
+            return [] if "SHOW INDEX" in sql else None
+
+        with patch.object(cache_schema, "execute_query", side_effect=fake_execute):
+            cache_schema.ensure_financial_ratios_unique_index()
+
+        deletes = [s for s in executed_sqls if "DELETE" in s]
+        assert len(deletes) == 1 and "DELETE fr1" in deletes[0]
+        assert not any("IS NULL" in s for s in deletes)
 
     def test_migration_skips_alter_when_index_already_exists(self):
         """Repeat-run path (#776): SHOW INDEX returns a row → no ALTER,

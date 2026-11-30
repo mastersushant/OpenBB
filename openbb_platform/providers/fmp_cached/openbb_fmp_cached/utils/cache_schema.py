@@ -3736,11 +3736,8 @@ def ensure_financial_ratios_unique_index():
     overhead.
 
     Steps (both wrapped in narrow error handling):
-    1. NULL cleanup: DELETE rows where symbol/date/period is NULL — these
-       rows are unfilterable and bypass the UNIQUE constraint (MySQL
-       treats NULL as distinct in UNIQUE). Silent data loss risk if a
-       downstream consumer depends on NULL-key rows, but institutional
-       users shouldn't have any (FMP always populates these fields).
+    1. NULL currency becomes '' (MySQL treats NULL as distinct in UNIQUE).
+       No row is deleted (#1415).
     2. Dedupe duplicates keeping the newest by cached_at (id tie-break).
     3. ALTER TABLE ADD UNIQUE. Idempotent — MySQL raises 1061 "Duplicate
        key name" on repeat runs / fresh installs (constraint already
@@ -3761,14 +3758,13 @@ def ensure_financial_ratios_unique_index():
         if _FR_MIGRATION_RAN:  # pylint: disable=used-before-assignment
             return
 
-        # Step 1 (bd-hyzu / PR #427 P1): purge NULL-key rows that would
-        # bypass the UNIQUE constraint entirely. Institutional users
-        # shouldn't have any (FMP always populates symbol/date/period).
-        # currency is also in the key so include it in the NULL check.
+        # Step 1 (bd-hyzu / PR #427 P1, #1415): a NULL currency would bypass
+        # the UNIQUE constraint (NULL is distinct), so it becomes ''. Rows are
+        # never deleted here: the store is persistent. FMP always populates
+        # symbol/date/period, so those are not touched.
         null_cleanup_sql = """
-        DELETE FROM financial_ratios
-        WHERE symbol IS NULL OR date IS NULL OR period IS NULL
-           OR currency IS NULL
+        UPDATE financial_ratios SET currency = ''
+        WHERE currency IS NULL
         """
         try:
             execute_query(null_cleanup_sql)
