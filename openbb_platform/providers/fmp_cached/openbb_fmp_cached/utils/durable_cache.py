@@ -617,15 +617,21 @@ def _day(value: Any) -> date | None:
         return None
 
 
+def _currency(payload: dict[str, Any]) -> str:
+    return str(payload.get("reportedCurrency") or payload.get("currency") or "")
+
+
 def dedupe_corrected_periods(
     entries: list[tuple[dict[str, Any], Any]],
 ) -> list[dict[str, Any]]:
     """Collapse corrected/restated periods on read; nothing is deleted (#1415).
 
     ``entries`` are ``(payload, cached_at)`` newest date first. Rows with the
-    same period, ``fiscalYear`` and reported currency whose dates lie within
-    ``_CORRECTION_WINDOW_DAYS`` are one fiscal period: the latest filing wins
-    (``acceptedDate``, ``filingDate``, then fetch time). Rows without a
+    same period and ``fiscalYear`` whose dates lie within
+    ``_CORRECTION_WINDOW_DAYS`` are one fiscal period; the newest ``cached_at``
+    wins, then ``acceptedDate``, ``filingDate`` and a content tiebreak. An
+    empty or missing currency matches any currency (FMP filled it in later),
+    but two different non-empty currencies are separate rows. Rows without a
     ``fiscalYear`` or a parsable date are never merged. Output is newest date
     first.
     """
@@ -637,13 +643,11 @@ def dedupe_corrected_periods(
         if fiscal_year in (None, "") or day is None:
             groups.setdefault(("solo", id(payload)), []).append([entry])
             continue
-        key = (
-            payload.get("period"),
-            str(fiscal_year),
-            payload.get("reportedCurrency") or payload.get("currency") or "",
-        )
+        currency = _currency(payload)
+        key = (payload.get("period"), str(fiscal_year))
         for cluster in groups.setdefault(key, []):
-            if any(
+            currencies = {c for m in cluster if (c := _currency(m[0]))}
+            if (not currency or not currencies or currency in currencies) and any(
                 abs((day - (_day(m[0].get("date")) or day)).days)
                 < _CORRECTION_WINDOW_DAYS
                 for m in cluster
@@ -653,12 +657,13 @@ def dedupe_corrected_periods(
         else:
             groups[key].append([entry])
 
-    def _rank(entry: tuple[dict[str, Any], Any]) -> tuple[str, str, str]:
+    def _rank(entry: tuple[dict[str, Any], Any]) -> tuple[str, str, str, str]:
         payload, cached_at = entry
         return (
+            str(cached_at or ""),
             str(payload.get("acceptedDate") or ""),
             str(payload.get("filingDate") or ""),
-            str(cached_at or ""),
+            json.dumps(payload, sort_keys=True, default=str),
         )
 
     winners = [

@@ -1497,3 +1497,66 @@ def test_models_treat_empty_hit_as_answer_and_none_as_miss(
     assert out == [] and fmp.call_count == 0
     _, fmp = run(None)
     assert fmp.call_count == 1
+
+
+# --- #1415: dedupe rules (currency, ranking, tiebreak) -----------------------
+
+
+def _entry(date="2024-09-28", cached="2026-01-01", **extra):
+    payload = {"date": date, "period": "FY", "fiscalYear": "2024", **extra}
+    return payload, cached
+
+
+def test_dedupe_empty_or_null_currency_matches_a_corrected_currency():
+    dedupe = durable_cache.dedupe_corrected_periods
+    for blank in ("", None):
+        old = _entry(cached="2026-01-01", reportedCurrency=blank, tag="old")
+        new = _entry(cached="2026-01-02", reportedCurrency="USD", tag="new")
+        for entries in ([old, new], [new, old]):
+            assert [p["tag"] for p in dedupe(entries)] == ["new"]
+
+
+def test_dedupe_keeps_two_genuine_currencies():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            _entry(reportedCurrency="USD", cached="2026-01-01"),
+            _entry(reportedCurrency="EUR", cached="2026-01-02"),
+        ]
+    )
+    assert sorted(p["reportedCurrency"] for p in rows) == ["EUR", "USD"]
+
+
+def test_dedupe_ranks_by_cached_at_before_filing_dates():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            _entry(cached="2026-01-02", tag="newer-fetch", acceptedDate="2024-01-01"),
+            _entry(cached="2026-01-01", tag="later-filing", acceptedDate="2025-01-01"),
+        ]
+    )
+    assert [p["tag"] for p in rows] == ["newer-fetch"]
+
+
+def test_dedupe_falls_back_to_accepted_then_filing_date_on_equal_cached_at():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            _entry(tag="a", acceptedDate="2025-01-01"),
+            _entry(tag="b", acceptedDate="2025-02-01"),
+        ]
+    )
+    assert [p["tag"] for p in rows] == ["b"]
+
+
+def test_dedupe_keeps_rows_without_a_fiscal_year():
+    rows = durable_cache.dedupe_corrected_periods(
+        [
+            ({"date": "2024-09-28", "period": "FY", "tag": "a"}, "2026-01-01"),
+            ({"date": "2024-09-27", "period": "FY", "tag": "b"}, "2026-01-02"),
+        ]
+    )
+    assert len(rows) == 2
+
+
+def test_dedupe_fully_tied_rows_do_not_depend_on_input_order():
+    a, b = _entry(tag="a"), _entry(tag="b")
+    dedupe = durable_cache.dedupe_corrected_periods
+    assert dedupe([a, b]) == dedupe([b, a])
