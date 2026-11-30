@@ -305,9 +305,15 @@ class TestForceCloseCascade:
         orders = [e for e in events if isinstance(e, OrderEvent)]
         assert len(orders) == 2
 
-        # Long MSFT → CLOSE_LONG; short AAPL → CLOSE_SHORT
-        intents = {o.payload["symbol"]: o.payload["intent"] for o in orders}
-        assert intents == {"MSFT": "CLOSE_LONG", "AAPL": "CLOSE_SHORT"}
+        # Long MSFT -> market sell; short AAPL -> market buy_to_cover (real
+        # techtrade Orders, #1440 F1). The plan intent stays CLOSE_LONG/SHORT.
+        sides = {o.payload["symbol"]: o.payload["side"] for o in orders}
+        assert sides == {"MSFT": "sell", "AAPL": "buy_to_cover"}
+        plan_intents = {
+            c.args[0].symbol: c.args[0].intent
+            for c in rm.propose_trade.call_args_list
+        }
+        assert plan_intents == {"MSFT": "CLOSE_LONG", "AAPL": "CLOSE_SHORT"}
 
     def test_no_force_close_before_window(self, monkeypatch):
         """Before 15:55 the cascade is silent even if positions are open."""

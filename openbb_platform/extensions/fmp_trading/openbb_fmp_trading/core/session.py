@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from openbb_fmp_trading.models.journal_events import (
@@ -53,6 +54,11 @@ def _order_ref(order, fill) -> str | None:
     return f"{symbol}:{intent}" if symbol and intent else None
 
 
+#: Fill sides that add to the position; `sell` / `sell_short` subtract.
+_LONG_SIDES = frozenset({"buy", "buy_to_cover"})
+_SHORT_SIDES = frozenset({"sell", "sell_short"})
+
+
 @dataclass
 class IntradaySession:
     """Market-hours state machine — see module docstring for chokepoint contract."""
@@ -65,6 +71,13 @@ class IntradaySession:
     session_id: str = field(default_factory=_utc_now_stamp)
     _ticks_processed: int = 0
     _flat_window_open: bool = False
+    # Signed position book (+long / -short) derived from the fills this
+    # session received. techtrade `PaperBroker` is stateless by design
+    # (`positions()` is always `[]`), so the session, as the sole
+    # `broker.submit()` caller, is the one place that sees every fill.
+    _positions: dict[str, Decimal] = field(default_factory=dict)
+    #: Force-close attempts that raised; surfaced in the SessionEndEvent.
+    force_close_failures: list[dict[str, str]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Emit SessionStartEvent as soon as the session is constructed.
@@ -112,9 +125,37 @@ class IntradaySession:
                 payload={
                     "flat_at_close": flat_at_close,
                     "total_ticks": self._ticks_processed,
+                    "open_positions": {
+                        sym: str(qty) for sym, qty in self.open_positions().items()
+                    },
+                    "force_close_failures": list(self.force_close_failures),
                 },
             )
         )
+
+    def open_positions(self) -> dict[str, Decimal]:
+        """Return the non-flat signed positions (+long / -short) from booked fills."""
+        return {sym: qty for sym, qty in self._positions.items() if qty != 0}
+
+    def _book_fill(self, fill: Any) -> None:
+        """Apply a broker fill to the session's signed position book.
+
+        Only fills with a known side and a numeric quantity are booked, so a
+        malformed fill can never corrupt the book with a guessed sign.
+        """
+        side = getattr(fill, "side", None)
+        symbol = getattr(fill, "symbol", None)
+        raw_qty = getattr(fill, "quantity", None)
+        if not isinstance(symbol, str) or side not in _LONG_SIDES | _SHORT_SIDES:
+            return
+        if not isinstance(raw_qty, (Decimal, int, float, str)):
+            return
+        try:
+            qty = Decimal(str(raw_qty))
+        except InvalidOperation:
+            return
+        signed = qty if side in _LONG_SIDES else -qty
+        self._positions[symbol] = self._positions.get(symbol, Decimal(0)) + signed
 
     def _process_signal(self, plan: Any, tick: Any) -> list[Any]:
         """Run one plan through risk and the broker (the ONLY ``broker.submit()`` caller).
@@ -197,6 +238,7 @@ class IntradaySession:
             events.append(order_event)
             self.emit(order_event)
             if fill is not None:
+                self._book_fill(fill)
                 fill_event = FillEvent(
                     ts=tick.ts,
                     session_id=self.session_id,
