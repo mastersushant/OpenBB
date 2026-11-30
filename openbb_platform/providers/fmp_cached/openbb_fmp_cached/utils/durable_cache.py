@@ -662,7 +662,9 @@ def dedupe_corrected_periods(
         )
 
     winners = [
-        max(cluster, key=_rank)[0] for clusters in groups.values() for cluster in clusters
+        max(cluster, key=_rank)[0]
+        for clusters in groups.values()
+        for cluster in clusters
     ]
     return sorted(winners, key=lambda p: str(p.get("date") or ""), reverse=True)
 

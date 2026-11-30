@@ -14,8 +14,8 @@ from openbb_fmp.models.equity_profile import (
 from openbb_fmp_cached.utils.cache_schema import create_equity_profile_table
 from openbb_fmp_cached.utils.database import execute_query, init_database
 from openbb_fmp_cached.utils.durable_cache import (
-    order_by_request,
     STALE_OK_SECONDS,
+    order_by_request,
     serve_stored_or_raise,
     serve_stored_rows,
     symbols_missing_from,
