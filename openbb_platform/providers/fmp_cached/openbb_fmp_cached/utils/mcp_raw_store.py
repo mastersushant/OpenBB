@@ -175,40 +175,6 @@ def storable(path: str, status: int, body: bytes) -> bool:
         return False
 
 
-_pending: set[asyncio.Task[None]] = set()
-
-
-def _log_task_failure(task: asyncio.Task[None]) -> None:
-    _pending.discard(task)
-    if not task.cancelled() and task.exception() is not None:
-        logger.warning("fmp_cached: raw answer store task failed")
-
-
-def schedule_raw_answer(
-    path: str, sent: dict[str, Any], status: int, body: bytes
-) -> None:
-    """Store the answer in the background; the caller never waits on the store.
-
-    The task copies the caller's context (database override) and is referenced
-    until done so it is not garbage-collected. Without a running loop nothing
-    is stored.
-    """
-    try:
-        task = asyncio.get_running_loop().create_task(
-            store_raw_answer(path, sent, status, body)
-        )
-    except RuntimeError:
-        return
-    _pending.add(task)
-    task.add_done_callback(_log_task_failure)
-
-
-async def wait_pending() -> None:
-    """Wait for the scheduled background writes (tests, orderly shutdown)."""
-    while _pending:
-        await asyncio.gather(*list(_pending), return_exceptions=True)
-
-
 async def store_raw_answer(
     path: str, sent: dict[str, Any], status: int, body: bytes
 ) -> None:
@@ -229,9 +195,7 @@ __all__ = [
     "STORE_RETRY_S",
     "mcp_args",
     "mcp_route",
-    "schedule_raw_answer",
     "set_store_factory",
     "storable",
     "store_raw_answer",
-    "wait_pending",
 ]

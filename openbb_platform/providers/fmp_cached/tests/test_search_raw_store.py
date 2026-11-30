@@ -9,6 +9,7 @@ drops the fetched data, and the database override ContextVar is honoured.
 # ruff: noqa: D101, D102, D103, D107, D401
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 from typing import Any
@@ -131,7 +132,6 @@ def fmp(monkeypatch):
 async def _run(model: str, params: dict[str, Any]) -> Any:
     fetcher = fmp_cached_provider.fetcher_dict[model]
     result = await fetcher.fetch_data(params, _CREDS)
-    await mcp_raw_store.wait_pending()  # the store write is a background task
     return result
 
 
@@ -321,41 +321,76 @@ async def test_store_failure_keeps_the_fetched_data_and_backs_off(fmp, caplog):
     assert any("not stored" in r.getMessage() for r in caplog.records)
 
 
-# --- background write (C2) and missing extension (C3) -------------------------
+# --- bounded store write (C2) and missing extension (C3) ----------------------
 
 
-class _SlowDb(SqliteDatabase):
-    def __init__(self, delay: float) -> None:
-        super().__init__(":memory:")
-        self.delay = delay
-        self.calls = 0
+def _patch_store(monkeypatch, fake):
+    from openbb_fmp_cached.models import search_endpoints
 
-    def execute(self, sql: str, params: tuple = ()) -> int:
-        import time
+    monkeypatch.setattr(search_endpoints, "store_raw_answer", fake)
+    return search_endpoints
 
-        self.calls += 1
-        time.sleep(self.delay)
-        raise RuntimeError("store down")
+
+def test_raw_answer_stored_through_sdk_blocking_portal(fmp, monkeypatch):
+    """The SDK path (``run_async``) closes its loop after the call: the write
+    must be awaited, not left as a fire-and-forget task (#1306)."""
+    from openbb_core.provider.utils.helpers import run_async
+
+    stored: list[str] = []
+
+    async def fake(path, sent, status, body):
+        await asyncio.sleep(0.05)  # an async store step, as a real DB write has
+        stored.append(path)
+
+    from openbb_fmp_cached.models import search_endpoints
+
+    monkeypatch.setattr(mcp_raw_store, "store_raw_answer", fake)
+    monkeypatch.setattr(search_endpoints, "store_raw_answer", fake, raising=False)
+    fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
+    rows = run_async(fetcher.fetch_data, {"query": "AAPL"}, _CREDS)
+    assert [r.symbol for r in rows] == ["AAPL"]
+    assert stored == ["search-symbol"]
 
 
 @pytest.mark.asyncio
-async def test_slow_failing_store_does_not_delay_the_result(fmp):
-    import asyncio
+async def test_slow_store_is_bounded_and_data_intact(fmp, monkeypatch, caplog):
+    mod = _patch_store(monkeypatch, None)
+    monkeypatch.setattr(mod, "RAW_STORE_TIMEOUT_S", 0.3)
+    cancelled: list[bool] = []
 
-    db = _SlowDb(1.5)
-    mcp_raw_store.set_store_factory(lambda: Store(db, now=lambda: _NOW))
-    try:
-        fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
-        loop = asyncio.get_running_loop()
-        start = loop.time()
+    async def slow(path, sent, status, body):
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(mod, "store_raw_answer", slow)
+    fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    with caplog.at_level("WARNING"):
         rows = await fetcher.fetch_data({"query": "AAPL"}, _CREDS)
-        elapsed = loop.time() - start
-        assert [r.symbol for r in rows] == ["AAPL"]
-        assert elapsed < 1.0  # the 1.5 s store write runs in the background
-        await mcp_raw_store.wait_pending()
-        assert db.calls >= 1
-    finally:
-        mcp_raw_store.set_store_factory(None)
+    assert loop.time() - start < 1.0
+    assert [r.symbol for r in rows] == ["AAPL"]
+    assert cancelled == [True]
+    warnings = [r for r in caplog.records if "not stored" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_failing_store_keeps_data_and_warns_once(fmp, monkeypatch, caplog):
+    async def boom(path, sent, status, body):
+        raise RuntimeError("secret-body")
+
+    _patch_store(monkeypatch, boom)
+    fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
+    with caplog.at_level("WARNING"):
+        rows = await fetcher.fetch_data({"query": "AAPL"}, _CREDS)
+    assert [r.symbol for r in rows] == ["AAPL"]
+    warnings = [r for r in caplog.records if "not stored" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "secret-body" not in warnings[0].getMessage()
 
 
 def test_extension_missing_means_not_storable_and_fetch_succeeds(fmp, monkeypatch):
@@ -378,7 +413,6 @@ def test_extension_missing_means_not_storable_and_fetch_succeeds(fmp, monkeypatc
     async def go():
         fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
         rows = await fetcher.fetch_data({"query": "AAPL"}, _CREDS)
-        await mcp_raw_store.wait_pending()
         return rows
 
     assert [r.symbol for r in asyncio.run(go())] == ["AAPL"]
