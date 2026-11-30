@@ -1130,3 +1130,225 @@ def test_holidays_are_only_looked_up_for_equities():
         assert spy.call_count == 0
         eh._detect_missing_ranges(*args)
         assert 0 < spy.call_count <= 2  # once in the detector, once in the count
+
+
+# --------------------------------------------------------------------------
+# #1413: converge on holes FMP lacks; today's daily bar is provisional
+# --------------------------------------------------------------------------
+
+_FIVE = timedelta(minutes=5)
+_HOLE = (D(2025, 1, 6, 4, 0), D(2025, 1, 6, 8, 0))  # FMP has nothing inside
+
+
+def _holey(lo=D(2025, 1, 6, 0, 0), hi=D(2025, 1, 6, 12, 0)):
+    return _synthetic("BTCUSD", lo, hi, skip=lambda ts: _HOLE[0] < ts < _HOLE[1])
+
+
+def _fresh_holey(lo=D(2025, 1, 6, 0, 0), hi=D(2025, 1, 6, 12, 0)):
+    return [
+        row
+        for row in _fresh("BTCUSD", lo, hi, _FIVE)
+        if not _HOLE[0] < D.strptime(row["date"], "%Y-%m-%d %H:%M:%S") < _HOLE[1]
+    ]
+
+
+def _run_hole(fresh_values, moments, *, start=None, end=None, cached=None):
+    start = start or D(2025, 1, 6, 0, 0)
+    end = end or D(2025, 1, 6, 12, 0)
+    fetch = AsyncMock(side_effect=list(fresh_values))
+    q = _query("BTCUSD", "5min", start, end)
+    clock = [moments[0]]
+    with (
+        patch(EXEC, return_value=cached if cached is not None else _holey()),
+        patch.object(ei, "init_database"),
+        patch.object(ei, "_ny_now", side_effect=lambda: clock[0]),
+        patch.object(getattr(ei, FETCH), "aextract_data", fetch),
+        patch.object(ei, "_safe_upsert_intraday_rows", return_value=False),
+        patch.object(ei, "_invalidate_same_session_tail"),
+    ):
+        results = []
+        for moment in moments:
+            clock[0] = moment
+            results.append(
+                asyncio.run(
+                    ei.FMPCachedEquityIntradayHistoricalFetcher.aextract_data(q, None)
+                )
+            )
+    return fetch, results
+
+
+def test_hole_fmp_lacks_is_requested_once_then_not_within_recheck():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    fetch, _ = _run_hole([_fresh_holey()] * 3, [now, now + timedelta(hours=1)])
+    assert fetch.call_count == 1
+    ei._CONFIRMED_HOLES.clear()
+
+
+def test_confirmed_hole_is_rechecked_after_expiry_and_can_fill():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    later = now + ei._HISTORICAL_HOLE_RECHECK + timedelta(minutes=1)
+    full = _fresh("BTCUSD", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0), _FIVE)
+    fetch, results = _run_hole([_fresh_holey(), full], [now, later])
+    assert fetch.call_count == 2  # re-checked once the entry expired
+    inside = [r for r in results[1] if _HOLE[0] < _row_dt(r) < _HOLE[1]]
+    assert inside  # FMP gained the bars: they are returned
+    # the expired entry was evicted and the hole was not confirmed again
+    assert not any(ei._CONFIRMED_HOLES.values())
+    ei._CONFIRMED_HOLES.clear()
+
+
+def _row_dt(row):
+    value = row["date"]
+    return value if isinstance(value, D) else D.strptime(value, "%Y-%m-%d %H:%M:%S")
+
+
+def test_empty_or_one_sided_refetch_confirms_nothing():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    one_sided = [
+        r for r in _fresh_holey() if _row_dt(r) <= _HOLE[0]
+    ]  # nothing on the far side of the hole
+    fetch, _ = _run_hole([[], one_sided, []], [now, now, now])
+    assert fetch.call_count == 3
+    assert not any(ei._CONFIRMED_HOLES.values())
+
+
+def test_hole_outside_the_fetched_range_is_never_confirmed():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    q = _query("BTCUSD", "5min", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0))
+    fetch_q = _query("BTCUSD", "5min", D(2025, 1, 6, 6, 0), D(2025, 1, 6, 12, 0))
+    cached = [{"date": r["ts"]} for r in _holey()]
+    ei._confirm_holes("BTCUSD", q, fetch_q, cached, _fresh_holey(), now)
+    assert not any(ei._CONFIRMED_HOLES.values())
+    ei._confirm_holes("BTCUSD", q, q, cached, _fresh_holey(), now)
+    assert any(ei._CONFIRMED_HOLES.values())
+    ei._CONFIRMED_HOLES.clear()
+
+
+def test_confirmed_holes_are_bounded():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    for i in range(ei._MAX_CONFIRMED_HOLES + 10):
+        ei._remember_hole("BTCUSD", "5min", (D(2024, 1, 1) + i * _FIVE, D(2024, 2, 1)), now + timedelta(seconds=i))
+    assert sum(len(v) for v in ei._CONFIRMED_HOLES.values()) <= ei._MAX_CONFIRMED_HOLES
+    ei._CONFIRMED_HOLES.clear()
+
+
+_NY = ei._NEW_YORK
+
+
+def _daily_row(day, cached_at):
+    return {
+        "symbol": "X",
+        "date": day,
+        "open": 1,
+        "high": 1,
+        "low": 1,
+        "close": 1,
+        "volume": 1,
+        "change_amount": None,
+        "change_percent": None,
+        "vwap": None,
+        "dividend": None,
+        "is_filled": False,
+        "fill_source_date": None,
+        "fill_type": None,
+        "cached_at": cached_at,
+    }
+
+
+def _daily_missing(symbol, day, cached_at, now):
+    q = eh.FMPCachedEquityHistoricalQueryParams(
+        symbol=symbol, start_date=day, end_date=day, interval="1d"
+    )
+    with (
+        patch.object(eh, "execute_query", return_value=[_daily_row(day, cached_at)]),
+        patch.object(eh, "_local_tz", return_value=_NY),
+        patch.object(eh, "_now_local", return_value=now),
+    ):
+        data, missing = eh._analyze_cache_gaps(q)
+    assert len(data) == 1  # the provisional bar is still returned
+    return missing
+
+
+def test_partial_24h_daily_bar_is_refetched_once_the_day_is_over():
+    day = date(2025, 1, 4)  # Saturday: crypto trades
+    partial = D(2025, 1, 4, 10, 0)
+    assert _daily_missing("BTCUSD", day, partial, D(2025, 1, 4, 18, 0)) == []
+    assert _daily_missing("BTCUSD", day, partial, D(2025, 1, 5, 9, 0)) == [(day, day)]
+    # a bar cached after the day was over is final
+    assert _daily_missing("BTCUSD", day, D(2025, 1, 5, 9, 0), D(2025, 1, 9)) == []
+
+
+def test_partial_equity_daily_bar_is_refetched_after_the_close():
+    day = date(2025, 1, 6)
+    partial = D(2025, 1, 6, 11, 0)
+    assert _daily_missing("AAPL", day, partial, D(2025, 1, 6, 14, 0)) == []
+    assert _daily_missing("AAPL", day, partial, D(2025, 1, 7, 9, 0)) == [(day, day)]
+    assert _daily_missing("AAPL", day, D(2025, 1, 6, 18, 0), D(2025, 1, 9)) == []
+    assert _daily_missing("AAPL", day, None, D(2025, 1, 9)) == []  # legacy rows
+
+
+def test_refetched_daily_bar_refreshes_cached_at_so_it_becomes_final():
+    q = eh.FMPCachedEquityHistoricalQueryParams(
+        symbol="BTCUSD", start_date=date(2025, 1, 4), end_date=date(2025, 1, 4)
+    )
+    with patch.object(eh, "execute_many") as many:
+        eh._store_in_database_cache(q, [{"date": "2025-01-04", "close": 1.0}])
+    sql = many.call_args[0][0]
+    assert "cached_at = new_values.cached_at" in " ".join(sql.split())
+
+
+# F1 (#1413): a dense 24h symbol whose cached bars stop early in a past window
+_TAIL_END = D(2025, 1, 6, 18, 0)
+
+
+def _early_cache():
+    return _synthetic("BTCUSD", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0))
+
+
+def _early_fresh():
+    return _fresh("BTCUSD", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0), _FIVE)
+
+
+def test_dense_past_tail_fmp_lacks_is_not_refetched_within_recheck():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    fetch, _ = _run_hole(
+        [_early_fresh()] * 3,
+        [now, now + timedelta(hours=1)],
+        end=_TAIL_END,
+        cached=_early_cache(),
+    )
+    assert fetch.call_count == 1
+    ei._CONFIRMED_HOLES.clear()
+
+
+def test_dense_tail_of_window_ending_today_is_still_refetched():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 6, 20, 0)
+    fetch, _ = _run_hole(
+        [_early_fresh()] * 3,
+        [now, now + timedelta(minutes=30)],
+        end=_TAIL_END,
+        cached=_early_cache(),
+    )
+    assert fetch.call_count == 2
+    assert not any(ei._CONFIRMED_HOLES.values())
+
+
+def test_dense_confirmed_tail_expires_and_new_bars_are_returned():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    later = now + ei._HISTORICAL_HOLE_RECHECK + timedelta(minutes=1)
+    full = _fresh("BTCUSD", D(2025, 1, 6, 0, 0), _TAIL_END, _FIVE)
+    fetch, results = _run_hole(
+        [_early_fresh(), full], [now, later], end=_TAIL_END, cached=_early_cache()
+    )
+    assert fetch.call_count == 2
+    assert any(_row_dt(r) > D(2025, 1, 6, 12, 0) for r in results[1])
+    assert not any(ei._CONFIRMED_HOLES.values())
+    ei._CONFIRMED_HOLES.clear()
