@@ -15,6 +15,7 @@ discipline, or the tz-aware timestamp localization is caught.
 
 from __future__ import annotations
 
+import inspect
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -429,3 +430,19 @@ def test_simulate_market_entry_unchanged_by_limit_support():
         cancellations=cancels,
     )
     assert [f.order_ref for f in fills] == ["TEST:entry"] and not cancels
+
+
+def test_submit_keyword_bar_is_public_api():
+    """fmp_trading calls ``broker.submit(order, bar=...)``; the keyword must stay ``bar`` (#1437)."""
+    fill = PaperBroker().submit(_entry(), bar=_bar("100", "101", "99", "100"))
+    assert fill is not None
+
+
+def test_submit_parameter_named_bar_on_protocol_and_paperbroker():
+    """Pin the public parameter name on both the Protocol and the implementation (#1437)."""
+    for cls in (BrokerInterface, PaperBroker):
+        assert list(inspect.signature(cls.submit).parameters) == [
+            "self",
+            "order",
+            "bar",
+        ]
