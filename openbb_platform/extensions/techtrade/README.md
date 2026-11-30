@@ -264,7 +264,7 @@ as a **commit-pinned git submodule** at `external/pandas-ta-classic` and editabl
 into the dev venv.
 
 - **Pinned commit:** `cfda99036ba64a4983e5871d42d1865743b7c6a9`
-- **Bump policy:** advance the pin only via a reviewed PR (never auto-track `main`).
+- **Bump policy:** advance the pin only via a reviewed PR (never auto-track `main`), updating `EXPECTED_PIN` in `tests/unit/test_submodule_pin.py` and the pin above together in that same PR (the test fails otherwise).
 
 Smoke-tested by `tests/unit/test_pandas_ta_classic_smoke.py` (`import pandas_ta_classic`,
 `df.ta.rsi()`, and a candlestick pattern on sample OHLCV).

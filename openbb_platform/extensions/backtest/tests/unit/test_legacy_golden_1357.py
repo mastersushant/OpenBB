@@ -9,12 +9,27 @@ carry no experiment summary.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
-from . import legacy_scenarios_1357 as scenarios
+def _load_sibling(name: str):
+    """Load a sibling test module by path (no ``tests`` package; see #74)."""
+    path = Path(__file__).with_name(f"{name}.py")
+    key = f"_backtest_unit_{name}"
+    mod = sys.modules.get(key)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(key, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[key] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+scenarios = _load_sibling("legacy_scenarios_1357")
 
 GOLDEN = json.loads(
     (Path(__file__).parent / "fixtures" / "legacy_golden_1357.json").read_text("utf-8")

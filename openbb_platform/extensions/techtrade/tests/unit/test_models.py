@@ -253,3 +253,48 @@ def test_tuning_report_construction_with_realistic_values():
     assert report.candidate.macd_fast == DEFAULT_CONFIG.macd_fast == 12
     # Round-trip through dict (the OBBject pathway uses model_dump under the hood):
     assert report.model_dump()["reason"].startswith("verdict=")
+
+
+def test_tuning_report_candidate_is_typed_indicator_config():
+    """#77: candidate is annotated IndicatorConfig and the wire shape is unchanged."""
+    import dataclasses
+    import json
+    import typing
+
+    from openbb_techtrade.engine.indicators import DEFAULT_CONFIG, IndicatorConfig
+    from openbb_techtrade.models import TuningReport
+
+    hint = typing.get_type_hints(TuningReport, include_extras=False)["candidate"]
+    assert hint is IndicatorConfig
+
+    report = TuningReport(
+        segment="Information Technology",
+        as_of=date(2026, 6, 21),
+        candidate=IndicatorConfig(macd_fast=8, rsi_length=10),
+        persisted=False,
+        reason="verdict=fragile",
+        tuneta_version="0.2.3",
+        fit_seconds=1.5,
+        trials=10,
+        early_stop=2,
+    )
+    dumped = report.model_dump()
+    # candidate serialises to the plain dict of the dataclass fields (pre-#77 shape).
+    assert dumped["candidate"] == dataclasses.asdict(report.candidate)
+    # JSON round-trips unchanged.
+    blob = report.model_dump_json()
+    assert json.loads(blob)["candidate"] == dataclasses.asdict(report.candidate)
+    again = TuningReport.model_validate_json(blob)
+    assert again.model_dump() == dumped
+    assert DEFAULT_CONFIG == IndicatorConfig()
+
+
+def test_tuning_report_json_schema_candidate_unchanged():
+    """#77: typing candidate must not alter the generated OpenAPI/reference schema."""
+    from openbb_techtrade.models import TuningReport
+
+    for mode in ("validation", "serialization"):
+        prop = TuningReport.model_json_schema(mode=mode)["properties"]["candidate"]
+        assert prop.get("title") == "Candidate"
+        assert set(prop) == {"description", "title"}
+        assert "$ref" not in prop

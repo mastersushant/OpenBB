@@ -1,1 +1,0 @@
-"""techtrade extension test suite."""

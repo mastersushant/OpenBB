@@ -29,86 +29,23 @@ bodies (not at module top level) to keep importing this module light, matching t
 lazy-import convention used throughout the techtrade engine.
 """
 
+# pylint: disable=import-outside-toplevel,protected-access
+# Lazy imports keep module import light; _compute_*_ext helpers are same-package internals.
+
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Any
 
-from openbb_techtrade.models import IndicatorPanel
-
-
-@dataclass(frozen=True)
-class IndicatorConfig:
-    """Indicator periods for the panel builder (PRD §11 defaults).
-
-    A frozen, hashable bundle of the lookback periods / multipliers each
-    ``df.ta.*`` call is parameterised with. The defaults are the PRD §11 set;
-    pass a customised instance to :func:`build_indicator_panel` to override them.
-
-    Parameters
-    ----------
-    macd_fast : int
-        MACD fast EMA length (default ``12``).
-    macd_slow : int
-        MACD slow EMA length (default ``26``).
-    macd_signal : int
-        MACD signal EMA length (default ``9``).
-    adx_length : int
-        ADX smoothing length (default ``14``).
-    ema_fast : int
-        Fast trend-EMA length (default ``20``).
-    ema_slow : int
-        Slow trend-EMA length (default ``50``).
-    rsi_length : int
-        RSI length (default ``14``).
-    stoch_k : int
-        Stochastic ``%K`` length (default ``14``).
-    stoch_d : int
-        Stochastic ``%D`` smoothing length (default ``3``).
-    stoch_smooth_k : int
-        Stochastic ``%K`` smoothing length (default ``3``).
-    bb_length : int
-        Bollinger Bands length (default ``20``).
-    bb_std : float
-        Bollinger Bands standard-deviation multiple (default ``2.0``).
-    atr_length : int
-        Average True Range length (default ``14``).
-    kc_length : int
-        Keltner Channel length (default ``20``).
-    kc_scalar : float
-        Keltner Channel ATR multiple (default ``2.0``).
-    obv_slope_length : int
-        Look-back over which the OBV slope is measured (default ``10``).
-    cmf_length : int
-        Chaikin Money Flow length (default ``20``).
-    """
-
-    macd_fast: int = 12
-    macd_slow: int = 26
-    macd_signal: int = 9
-    adx_length: int = 14
-    ema_fast: int = 20
-    ema_slow: int = 50
-    rsi_length: int = 14
-    stoch_k: int = 14
-    stoch_d: int = 3
-    stoch_smooth_k: int = 3
-    bb_length: int = 20
-    bb_std: float = 2.0
-    atr_length: int = 14
-    kc_length: int = 20
-    kc_scalar: float = 2.0
-    obv_slope_length: int = 10
-    cmf_length: int = 20
-
+from openbb_techtrade.models import IndicatorConfig, IndicatorPanel
 
 #: The PRD §11 default indicator configuration used when no override is supplied.
 DEFAULT_CONFIG = IndicatorConfig()
 
 
-def _get(row: object, key: str) -> object:
+def _get(row: object, key: str) -> Any:
     """Read ``key`` from an OHLCV row exposing either dict keys or attributes.
 
     OHLCV rows arrive as provider data objects (attribute access) in the live path
@@ -172,7 +109,7 @@ def ohlcv_to_frame(rows: list) -> object:
     return pd.DataFrame(data, columns=["open", "high", "low", "close", "volume"])
 
 
-def _col(df: object, prefix: str) -> str | None:
+def _col(df: Any, prefix: str) -> str | None:
     """Return the first column of ``df`` whose name starts with ``prefix``.
 
     DataFrame-returning indicators are addressed by prefix rather than exact name
@@ -234,7 +171,7 @@ def _last_finite(series: object) -> float | None:
     return fvalue if math.isfinite(fvalue) else None
 
 
-def _df_last_finite(df: object, prefix: str) -> float | None:
+def _df_last_finite(df: Any, prefix: str) -> float | None:
     """Last finite value of the ``prefix``-matched column of ``df``.
 
     Convenience that combines :func:`_col` (prefix column selection) with
@@ -282,7 +219,7 @@ def _sign(value: float) -> int:
     return 0
 
 
-def _compute_trend(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_trend(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the trend family on the ``as_of`` bar (omitting non-finite values).
 
     Populates ``macd_hist`` (MACD histogram), ``adx``, ``ema_fast``, ``ema_slow``
@@ -333,7 +270,7 @@ def _compute_trend(df: object, config: IndicatorConfig) -> dict[str, float]:
     return out
 
 
-def _compute_momentum(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_momentum(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the momentum family on the ``as_of`` bar (omitting non-finite values).
 
     Populates ``rsi`` plus the Stochastic ``stoch_k`` / ``stoch_d``. All calls use
@@ -370,7 +307,7 @@ def _compute_momentum(df: object, config: IndicatorConfig) -> dict[str, float]:
     return out
 
 
-def _compute_volatility(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_volatility(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the volatility family on the ``as_of`` bar (omitting non-finite values).
 
     Populates Bollinger ``bb_pctb`` (%B), ``atr``, and the Keltner ``kc_upper`` /
@@ -414,7 +351,7 @@ def _compute_volatility(df: object, config: IndicatorConfig) -> dict[str, float]
     return out
 
 
-def _compute_volume(df: object, config: IndicatorConfig) -> dict[str, float]:
+def _compute_volume(df: Any, config: IndicatorConfig) -> dict[str, float]:
     """Compute the volume family on the ``as_of`` bar (omitting non-finite values).
 
     Populates ``obv_slope`` (the slope of On-Balance Volume over the configured
@@ -449,7 +386,7 @@ def _compute_volume(df: object, config: IndicatorConfig) -> dict[str, float]:
     return out
 
 
-def _compute_candles(df: object) -> dict[str, int]:
+def _compute_candles(df: Any) -> dict[str, int]:
     """Detect candlestick patterns firing on the ``as_of`` (last) bar.
 
     Runs ``df.ta.cdl_pattern(name="all")`` (no ``talib`` kwarg -- that call does not
@@ -547,7 +484,7 @@ def build_indicator_panel(
     file write, not per symbol). The lookup module imports neither ``tuneta`` nor
     ``openbb_backtest``, so it is safe to call on a bare techtrade install.
     """
-    import pandas_ta_classic  # noqa: F401 - registers the pandas ``.ta`` accessor
+    import pandas_ta_classic  # noqa: F401  # pylint: disable=unused-import  # registers the pandas ``.ta`` accessor
 
     if config is None:
         # Lazy import: avoids a hot-path import cycle if any future tuning module
@@ -596,7 +533,7 @@ def _default_ohlcv_fetcher(
     as_of: date,
     *,
     lookback: int = 260,
-    calendar: str = "XNYS",
+    calendar: str = "XNYS",  # pylint: disable=unused-argument  # kept for seam signature parity
 ) -> list:
     """Fetch a symbol's recent OHLCV history from live fmp_cached (integration-only).
 
