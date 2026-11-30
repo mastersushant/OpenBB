@@ -39,17 +39,6 @@ def _ts(minute: int) -> datetime:
     return datetime(2026, 7, 13, 14, minute, tzinfo=timezone.utc)
 
 
-class _SessionBroker:
-    """Adapts techtrade's PaperBroker.submit(order, candle) to the session's
-    ``submit(order, bar=...)`` call; fills and orders stay REAL objects."""
-
-    def __init__(self, inner):
-        self._inner = inner
-
-    def submit(self, order, bar=None):
-        return self._inner.submit(order, bar)
-
-
 def _session():
     from openbb_fmp_trading.core.session import IntradaySession
     from openbb_fmp_trading.models.config import RiskConfig
@@ -72,7 +61,7 @@ def _session():
         plan=plan,
         journal=MagicMock(),
         risk_manager=rm,
-        broker=_SessionBroker(PaperBroker(slippage_bps=Decimal("0"))),
+        broker=PaperBroker(slippage_bps=Decimal("0")),
         bandwidth=MagicMock(),
     )
 
@@ -111,7 +100,7 @@ def test_real_producer_sell_reduces_position(tmp_path):
     rows = _rows(_build(tmp_path, events)["PositionLedger"])
     assert [r[1] for r in rows] == ["DEMO"] * 3
     assert [r[2] for r in rows] == ["buy", "buy", "sell"]
-    assert [r[5] for r in rows] == ["100", "200", "50"]
+    assert [r[5] for r in rows] == [100, 200, 50]
 
 
 def _order(minute, ref, sym, side=None):
@@ -143,8 +132,8 @@ def test_fill_joined_to_order_by_order_ref(tmp_path):
     ]
     rows = _rows(_build(tmp_path, events)["PositionLedger"])
     assert [(r[1], r[2], r[5]) for r in rows] == [
-        ("AAA", "buy", "10"),
-        ("AAA", "sell", "6"),
+        ("AAA", "buy", 10),
+        ("AAA", "sell", 6),
     ]
 
 
@@ -165,7 +154,7 @@ def test_rows_sorted_by_ts_then_sequence(tmp_path):
     ]
     rows = _rows(_build(tmp_path, events)["PositionLedger"])
     assert [r[2] for r in rows] == ["buy", "sell"]
-    assert rows[1][5] == "6"
+    assert rows[1][5] == 6
 
 
 def test_same_ts_keeps_journal_sequence(tmp_path):
@@ -176,7 +165,7 @@ def test_same_ts_keeps_journal_sequence(tmp_path):
         _bare_fill(1, "r2", qty="10"),
     ]
     rows = _rows(_build(tmp_path, events)["PositionLedger"])
-    assert [r[5] for r in rows] == ["10", "0"]
+    assert [r[5] for r in rows] == [10, 0]
 
 
 def test_commission_column_and_avg_cost_excludes_fees(tmp_path):
@@ -193,7 +182,7 @@ def test_commission_column_and_avg_cost_excludes_fees(tmp_path):
     )
     ws = _build(tmp_path, [ev])["PositionLedger"]
     assert [c.value for c in ws[1]][-2:] == ["avg_cost", "commission"]
-    assert ws[2][6].value == "5" and ws[2][7].value == "1.5"
+    assert ws[2][6].value == 5 and ws[2][7].value == 1.5
 
 
 def test_formula_injection_neutralised(tmp_path):
@@ -221,7 +210,7 @@ def test_formula_injection_neutralised(tmp_path):
     fired = AlertFiredEvent(
         ts=_ts(3),
         session_id="s",
-        payload={"alert_id": "@cmd", "symbol": "-1", "condition": "=1+1"},
+        payload={"alert_id": "@cmd", "symbol": "-A1", "condition": "=1+1"},
     )
     ws = _build(tmp_path, [fired])["AlertLog"]
     for row in ws.iter_rows(min_row=2):
@@ -230,3 +219,81 @@ def test_formula_injection_neutralised(tmp_path):
                 assert cell.data_type == "s", cell.value
                 assert not cell.value.startswith(("=", "+", "-", "@")), cell.value
     assert ws[3][1].value == "'=HYPERLINK(\"http://x\",\"c\")"
+
+
+
+def test_short_position_is_numeric_cell(tmp_path):
+    ev = FillEvent(
+        ts=_ts(1),
+        session_id="s",
+        payload={
+            "symbol": "AAA",
+            "side": "sell_short",
+            "fill_qty": "5",
+            "fill_price": "2.50",
+            "commission": "0",
+        },
+    )
+    ws = _build(tmp_path, [ev])["PositionLedger"]
+    cell = ws[2][5]
+    assert cell.value == -5 and cell.data_type == "n"
+    assert ws[2][4].value == 2.5 and ws[2][4].data_type == "n"
+
+
+def test_formula_like_strings_are_literal_but_numbers_stay_numbers():
+    from openbb_fmp_trading.reporting.xlsx_builder import _safe_cell
+
+    assert _safe_cell(Decimal("-5")) == Decimal("-5")
+    assert _safe_cell(-5) == -5 and _safe_cell(-1.5) == -1.5
+    assert _safe_cell('=HYPERLINK("x")') == "'=HYPERLINK(\"x\")"
+    assert _safe_cell("@cmd") == "'@cmd"
+    assert _safe_cell("-5") == "-5"
+    assert _safe_cell("plain") == "plain"
+
+
+def test_legacy_sheets_use_safe_writer(tmp_path):
+    from openbb_fmp_trading.models.journal_events import VetoEvent
+
+    events = [
+        FillEvent(
+            ts=_ts(1),
+            session_id="s",
+            payload={
+                "symbol": "=1+1",
+                "side": "buy",
+                "qty": "1",
+                "fill_price": "1",
+                "realized_pnl": "-3.25",
+            },
+        ),
+        VetoEvent(
+            ts=_ts(2),
+            session_id="s",
+            payload={"symbol": "@x", "reason_code": "+r", "gate": "g", "plan": "-p"},
+        ),
+    ]
+    wb = _build(tmp_path, events)
+    fills = _rows(wb["IntradayFills"])
+    assert fills[0][1] == "'=1+1"
+    vetoes = _rows(wb["Vetoes"])
+    assert vetoes[0][1] == "'@x"
+    pnl = wb["PerSymbolPnL"][2]
+    assert pnl[1].value == -3.25 and pnl[1].data_type == "n"
+
+
+def test_real_session_journals_order_ref_and_ledger_joins_it(tmp_path):
+    events = _real_events([(1, "buy", "10", "5"), (2, "sell", "4", "6")])
+    refs = [(e.event_type, e.payload["order_ref"]) for e in events]
+    assert refs == [
+        ("order", "DEMO:entry"),
+        ("fill", "DEMO:entry"),
+        ("order", "DEMO:entry"),
+        ("fill", "DEMO:entry"),
+    ]
+    # strip symbol/side from the fills so the ledger MUST join via order_ref
+    for e in events:
+        if e.event_type == "fill":
+            e.payload.pop("symbol", None)
+            e.payload.pop("side", None)
+    rows = _rows(_build(tmp_path, events)["PositionLedger"])
+    assert [(r[2], r[5]) for r in rows] == [("buy", 10), ("sell", 6)]

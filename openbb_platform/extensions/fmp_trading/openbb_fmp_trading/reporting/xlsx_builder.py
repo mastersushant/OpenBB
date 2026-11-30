@@ -160,7 +160,8 @@ def _append_intraday_fills_sheet(wb, events):
     for e in events:
         if getattr(e, "event_type", None) == "fill":
             p = getattr(e, "payload", {}) or {}
-            ws.append(
+            _append_safe(
+                ws,
                 [
                     str(getattr(e, "ts", "")),
                     p.get("symbol", ""),
@@ -169,7 +170,7 @@ def _append_intraday_fills_sheet(wb, events):
                     p.get("fill_price", ""),
                     p.get("commission", ""),
                     p.get("slippage", ""),
-                ]
+                ],
             )
 
 
@@ -180,14 +181,15 @@ def _append_vetoes_sheet(wb, events):
     for e in events:
         if getattr(e, "event_type", None) == "veto":
             p = getattr(e, "payload", {}) or {}
-            ws.append(
+            _append_safe(
+                ws,
                 [
                     str(getattr(e, "ts", "")),
                     p.get("symbol", ""),
                     p.get("reason_code", ""),
                     p.get("gate", ""),
                     str(p.get("plan", "")),
-                ]
+                ],
             )
 
 
@@ -211,25 +213,37 @@ def _append_per_symbol_pnl_sheet(wb, events):
                 with contextlib.suppress(TypeError, ValueError):
                     per_symbol[sym]["pnl"] += Decimal(str(rp))
     for sym, data in sorted(per_symbol.items()):
-        # Write the Decimal as its string repr — openpyxl stores it as
-        # a string cell, giving exact display without float coercion.
-        ws.append([sym, str(data["pnl"]), data["fills"]])
+        # Decimal is a native openpyxl numeric type: written as a NUMBER
+        # cell with its exact decimal text (no float coercion).
+        _append_safe(ws, [sym, data["pnl"], data["fills"]])
 
 
 def _safe_cell(value: Any) -> Any:
     """Neutralise spreadsheet formula injection in string cells.
 
-    Strings starting with ``=``, ``+``, ``-`` or ``@`` get a leading
-    apostrophe so openpyxl stores them as text, never as a formula.
+    Numbers (int/float/Decimal) pass through untouched so they stay numeric
+    cells. Only genuine strings starting with ``=``, ``+``, ``-`` or ``@``
+    that do not parse as a number get a leading apostrophe.
     """
     if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
-        return "'" + value
+        try:
+            Decimal(value)
+        except (ArithmeticError, ValueError):
+            return "'" + value
     return value
 
 
 def _append_safe(ws, row: list) -> None:
     """``ws.append`` with every string cell passed through ``_safe_cell``."""
     ws.append([_safe_cell(v) for v in row])
+
+
+def _num(value: Any) -> Any:
+    """Decimal when ``value`` parses as a number, else the value unchanged."""
+    try:
+        return Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return value
 
 
 def _warn_empty(sheet: str, why: str) -> None:
@@ -348,22 +362,22 @@ def _position_ledger_fills(events) -> list[tuple[Any, int, dict]]:
     non-empty ``order_ref``. Sorted by fill timestamp, journal sequence
     (position in ``events``) as the tiebreak.
     """
+    # refs like "SYM:entry" repeat across a session, so each fill joins the
+    # most recent PRECEDING order with that ref (journal order), not the last.
     orders: dict[str, dict] = {}
-    fills: list[tuple[Any, int, dict]] = []
+    joined: list[tuple[Any, int, dict]] = []
     for seq, e in enumerate(events):
         kind = getattr(e, "event_type", None)
         p = getattr(e, "payload", {}) or {}
         if kind == "order" and p.get("order_ref"):
             orders[str(p["order_ref"])] = p
         elif kind == "fill":
-            fills.append((getattr(e, "ts", None), seq, dict(p)))
-    joined = []
-    for ts, seq, p in fills:
-        order = orders.get(str(p.get("order_ref") or ""), {})
-        for key in ("symbol", "side"):
-            if not p.get(key) and order.get(key):
-                p[key] = order[key]
-        joined.append((ts, seq, p))
+            fp = dict(p)
+            order = orders.get(str(fp.get("order_ref") or ""), {})
+            for key in ("symbol", "side"):
+                if not fp.get(key) and order.get(key):
+                    fp[key] = order[key]
+            joined.append((getattr(e, "ts", None), seq, fp))
     joined.sort(key=lambda t: (str(t[0]), t[1]))
     return joined
 
@@ -423,11 +437,11 @@ def _append_position_ledger_sheet(wb, events):
                 str(ts or ""),
                 sym,
                 side,
-                str(qty),
-                str(price),
-                str(new),
-                str(cost),
-                str(p.get("commission", "")),
+                qty,
+                price,
+                new,
+                cost,
+                _num(p.get("commission", "")),
             ],
         )
         rows += 1

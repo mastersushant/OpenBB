@@ -38,6 +38,21 @@ def _utc_now_stamp() -> str:
     return datetime.now(timezone.utc).strftime("s%Y%m%d%H%M%S")
 
 
+def _order_ref(order, fill) -> str | None:
+    """Return the identifier tying an order to its fill.
+
+    techtrade ``Order`` carries no ref; the paper broker stamps each ``Fill``
+    with ``order_ref = f"{symbol}:{intent}"``. Prefer the fill's value, else
+    derive the same key from the order so unfilled orders journal one too.
+    """
+    ref = getattr(fill, "order_ref", None) or getattr(order, "ref", None)
+    if ref:
+        return str(ref)
+    symbol = getattr(order, "symbol", None)
+    intent = getattr(order, "intent", None)
+    return f"{symbol}:{intent}" if symbol and intent else None
+
+
 @dataclass
 class IntradaySession:
     """Market-hours state machine — see module docstring for chokepoint contract."""
@@ -128,7 +143,7 @@ class IntradaySession:
 
         Args:
             plan:  A TradePlan-like object with ``.symbol``, ``.intent``, and
-                   ``.orders`` (each order has ``.ref``, ``.symbol``, ``.qty``,
+                   ``.orders`` (each order has ``.symbol``, ``.qty``,
                    ``.intent``). We don't type this strictly here so the
                    session stays decoupled from ``openbb_techtrade`` schema
                    churn — the chokepoint invariant is what matters.
@@ -167,11 +182,12 @@ class IntradaySession:
 
         for order in plan.orders:
             fill = self.broker.submit(order, bar=latest_bar)
+            order_ref = _order_ref(order, fill)
             order_event = OrderEvent(
                 ts=tick.ts,
                 session_id=self.session_id,
                 payload={
-                    "order_ref": getattr(order, "ref", None),
+                    "order_ref": order_ref,
                     "symbol": getattr(order, "symbol", None),
                     "side": getattr(order, "side", None),
                     "qty": str(getattr(order, "qty", getattr(order, "quantity", ""))),
@@ -185,7 +201,7 @@ class IntradaySession:
                     ts=tick.ts,
                     session_id=self.session_id,
                     payload={
-                        "order_ref": getattr(order, "ref", None),
+                        "order_ref": order_ref,
                         # symbol/side are additive (#147): the PositionLedger
                         # needs them and real fills carry both.
                         "symbol": getattr(fill, "symbol", None)

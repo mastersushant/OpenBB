@@ -148,7 +148,7 @@ class TestPerSymbolPnLDecimal:
         # (classic 0.1+0.2 IEEE754 artifact).
         pnl_row = wb["PerSymbolPnL"][2]  # header at row 1
         assert pnl_row[0].value == "MSFT"
-        assert pnl_row[1].value == "0.30", (
+        assert pnl_row[1].value == 0.3 and pnl_row[1].data_type == "n", (
             f"PerSymbolPnL P&L accumulation must use Decimal (P2). "
             f"Got {pnl_row[1].value!r} — float artifact suggests review "
             f"finding #3 wasn't fixed."

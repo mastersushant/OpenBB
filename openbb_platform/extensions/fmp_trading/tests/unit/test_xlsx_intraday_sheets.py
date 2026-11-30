@@ -134,8 +134,8 @@ def test_position_ledger_running_position(tmp_path):
         "commission",
     ]
     assert ws.max_row == 4
-    assert [ws[r][5].value for r in (2, 3, 4)] == ["100", "200", "50"]
-    assert [ws[r][6].value for r in (2, 3, 4)] == ["10", "15", "15"]
+    assert [ws[r][5].value for r in (2, 3, 4)] == [100, 200, 50]
+    assert [ws[r][6].value for r in (2, 3, 4)] == [10, 15, 15]
 
 
 def test_empty_sheets_warn_loudly(tmp_path, caplog):
