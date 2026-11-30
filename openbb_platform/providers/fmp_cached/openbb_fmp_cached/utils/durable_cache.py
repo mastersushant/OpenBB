@@ -727,6 +727,24 @@ def read_statement_cache(
 # ---------------------------------------------------------------------------
 
 
+def order_by_request(
+    rows: list[dict[str, Any]], symbols: list[str]
+) -> list[dict[str, Any]]:
+    """Order ``rows`` like the requested ``symbols`` (#1415).
+
+    The match ignores case and surrounding blanks (request ``aapl``, stored
+    ``AAPL``); a row whose symbol was not requested sorts last instead of
+    raising ``ValueError``. The sort is stable.
+    """
+    rank: dict[str, int] = {}
+    for index, name in enumerate(symbols):
+        rank.setdefault(str(name).strip().upper(), index)
+    return sorted(
+        rows,
+        key=lambda row: rank.get(str(row.get("symbol", "")).strip().upper(), len(rank)),
+    )
+
+
 def serve_stored_rows(
     label: str,
     symbols: Iterable[str],

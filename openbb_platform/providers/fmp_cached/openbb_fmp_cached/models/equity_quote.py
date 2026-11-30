@@ -17,6 +17,7 @@ from openbb_fmp_cached.utils.database import (
     init_database,
     replace_rows,
 )
+from openbb_fmp_cached.utils.durable_cache import order_by_request
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ class FMPCachedEquityQuoteFetcher(FMPEquityQuoteFetcher):
                     )
                 results.extend(fresh_data)
 
-        return sorted(results, key=lambda item: symbols.index(item.get("symbol", "")))
+        return order_by_request(results, symbols)
 
     @staticmethod
     def transform_data(

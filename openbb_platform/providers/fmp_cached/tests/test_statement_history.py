@@ -1378,3 +1378,12 @@ def test_dual_fiscal_year_rows_far_apart_are_both_served(seam):
     )
 
     assert [r["date"] for r in rows] == ["2023-12-31", "2023-06-30"]
+
+
+def test_order_by_request_tolerates_case_and_unrequested_symbols():
+    """#1415: ``symbols.index`` raised ValueError on a case/form mismatch."""
+    rows = [{"symbol": "MSFT"}, {"symbol": "ZZZ"}, {"symbol": "AAPL"}]
+
+    ordered = durable_cache.order_by_request(rows, ["aapl", " msft "])
+
+    assert [r["symbol"] for r in ordered] == ["AAPL", "MSFT", "ZZZ"]
