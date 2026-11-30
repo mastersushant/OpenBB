@@ -19,7 +19,9 @@ from openbb_fmp_cached import fmp_cached_provider
 from openbb_fmp_cached.utils import mcp_raw_store
 from openbb_fmp_cached.utils.database import _database_override, database_override
 
-pytest.importorskip("openbb_fmp_cached_mcp")
+pytest.importorskip(
+    "openbb_fmp_cached_mcp", reason="parity tests need the fmp_cached_mcp extension"
+)
 
 # pylint: disable=wrong-import-position,wrong-import-order
 from openbb_fmp_cached_mcp.endpoint_map import PARAM_RENAMES, endpoint_spec
@@ -46,7 +48,12 @@ CASES: list[tuple[str, dict[str, Any], str, dict[str, Any]]] = [
         "SearchSymbol",
         {"query": "AAPL", "limit": 3, "exchange": "NASDAQ"},
         "search",
-        {"endpoint": "search-symbol", "query": "AAPL", "limit": 3, "exchange": "NASDAQ"},
+        {
+            "endpoint": "search-symbol",
+            "query": "AAPL",
+            "limit": 3,
+            "exchange": "NASDAQ",
+        },
     ),
     (
         "SearchCik",
@@ -83,7 +90,12 @@ CASES: list[tuple[str, dict[str, Any], str, dict[str, Any]]] = [
             "to_date": "2025-06-30",
         },
     ),
-    ("StockQuote", {"symbol": "AAPL"}, "quote", {"endpoint": "quote", "symbol": "AAPL"}),
+    (
+        "StockQuote",
+        {"symbol": "AAPL"},
+        "quote",
+        {"endpoint": "quote", "symbol": "AAPL"},
+    ),
 ]
 _IDS = [f"{c[0]}-{i}" for i, c in enumerate(CASES)]
 
@@ -118,7 +130,9 @@ def fmp(monkeypatch):
 
 async def _run(model: str, params: dict[str, Any]) -> Any:
     fetcher = fmp_cached_provider.fetcher_dict[model]
-    return await fetcher.fetch_data(params, _CREDS)
+    result = await fetcher.fetch_data(params, _CREDS)
+    await mcp_raw_store.wait_pending()  # the store write is a background task
+    return result
 
 
 def _mcp_key(tool: str, args: dict[str, Any]) -> str:
@@ -133,7 +147,9 @@ class _DeadUpstream:
     secret = "MOCK_API_KEY"
 
     async def fetch(self, path: str, params: dict[str, str]):
-        raise AssertionError(f"MCP went to FMP for {path} {params}: not served from store")
+        raise AssertionError(
+            f"MCP went to FMP for {path} {params}: not served from store"
+        )
 
 
 # --- (1) key parity -----------------------------------------------------------
@@ -141,7 +157,9 @@ class _DeadUpstream:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model,params,tool,args", CASES, ids=_IDS)
-async def test_mcp_server_serves_the_stored_answer(store, fmp, model, params, tool, args):
+async def test_mcp_server_serves_the_stored_answer(
+    store, fmp, model, params, tool, args
+):
     await _run(model, params)
     key = _mcp_key(tool, args)
     stored = store.get_response(DOCUMENT_TABLE, key) or store.get_response(
@@ -161,7 +179,9 @@ async def test_mcp_server_serves_the_stored_answer(store, fmp, model, params, to
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model,params,tool,args", CASES, ids=_IDS)
-async def test_table_and_ttl_match_resolve_policy(store, fmp, model, params, tool, args):
+async def test_table_and_ttl_match_resolve_policy(
+    store, fmp, model, params, tool, args
+):
     await _run(model, params)
     policy = resolve_policy(tool, args, today=_NOW.date())
     table = EPHEMERAL_TABLE if policy.mode == "ephemeral" else DOCUMENT_TABLE
@@ -179,7 +199,9 @@ async def test_table_and_ttl_match_resolve_policy(store, fmp, model, params, too
 
 
 @pytest.mark.asyncio
-async def test_series_without_range_is_ephemeral_and_with_past_range_is_kept(store, fmp):
+async def test_series_without_range_is_ephemeral_and_with_past_range_is_kept(
+    store, fmp
+):
     await _run("HistoricalSectorPerformance", {"sector": "Energy"})
     assert store.count(DOCUMENT_TABLE) == 0
     assert store.count(EPHEMERAL_TABLE) == 1
@@ -297,3 +319,66 @@ async def test_store_failure_keeps_the_fetched_data_and_backs_off(fmp, caplog):
     assert [r.symbol for r in second] == ["AAPL"]
     assert db.calls == 1  # second write skipped while the scope backs off
     assert any("not stored" in r.getMessage() for r in caplog.records)
+
+
+# --- background write (C2) and missing extension (C3) -------------------------
+
+
+class _SlowDb(SqliteDatabase):
+    def __init__(self, delay: float) -> None:
+        super().__init__(":memory:")
+        self.delay = delay
+        self.calls = 0
+
+    def execute(self, sql: str, params: tuple = ()) -> int:
+        import time
+
+        self.calls += 1
+        time.sleep(self.delay)
+        raise RuntimeError("store down")
+
+
+@pytest.mark.asyncio
+async def test_slow_failing_store_does_not_delay_the_result(fmp):
+    import asyncio
+
+    db = _SlowDb(1.5)
+    mcp_raw_store.set_store_factory(lambda: Store(db, now=lambda: _NOW))
+    try:
+        fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        rows = await fetcher.fetch_data({"query": "AAPL"}, _CREDS)
+        elapsed = loop.time() - start
+        assert [r.symbol for r in rows] == ["AAPL"]
+        assert elapsed < 1.0  # the 1.5 s store write runs in the background
+        await mcp_raw_store.wait_pending()
+        assert db.calls >= 1
+    finally:
+        mcp_raw_store.set_store_factory(None)
+
+
+def test_extension_missing_means_not_storable_and_fetch_succeeds(fmp, monkeypatch):
+    import asyncio
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("openbb_fmp_cached_mcp"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert (
+        mcp_raw_store.storable("search-symbol", 200, json.dumps(_ROWS).encode())
+        is False
+    )
+
+    async def go():
+        fetcher = fmp_cached_provider.fetcher_dict["SearchSymbol"]
+        rows = await fetcher.fetch_data({"query": "AAPL"}, _CREDS)
+        await mcp_raw_store.wait_pending()
+        return rows
+
+    assert [r.symbol for r in asyncio.run(go())] == ["AAPL"]

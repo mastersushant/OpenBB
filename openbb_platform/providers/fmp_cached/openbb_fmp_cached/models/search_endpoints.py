@@ -49,7 +49,7 @@ from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import ConfigDict, Field
 
 from openbb_fmp_cached.models.available_directories import _resolve_api_key
-from openbb_fmp_cached.utils.mcp_raw_store import store_raw_answer
+from openbb_fmp_cached.utils.mcp_raw_store import schedule_raw_answer
 
 logger = logging.getLogger(__name__)
 
@@ -230,8 +230,9 @@ class _SearchFetcherBase:
                 f"{cls._path}: unexpected response shape from FMP: "
                 f"{type(payload).__name__}"
             )
-        # Share the raw answer with the MCP server's store (#1306); never raises.
-        await store_raw_answer(cls._path, sent, resp.status_code, resp.content)
+        # Share the raw answer with the MCP server's store (#1306) in the
+        # background: the result never waits on the store; never raises.
+        schedule_raw_answer(cls._path, sent, resp.status_code, resp.content)
         return payload
 
     @classmethod

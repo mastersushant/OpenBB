@@ -12,11 +12,11 @@ Parity with the MCP server comes from reusing its own code, not a copy:
 - the table and the TTL come from ``resolve_policy`` (``fmp_cached`` is a
   persistent store: only the ephemeral class expires; a series request without
   a date range is ephemeral there, so it is here);
-- error bodies are filtered by the server's own ``_is_error_body``.
+- error bodies are filtered by the server's own ``is_error_body``.
 
 Only 200 answers that are neither error bodies nor empty are stored. A store
-failure is logged and never drops the fetched data. Writes run in a worker
-thread with a copy of the caller's context, so the ``database_override``
+failure is logged and never drops the fetched data. Writes are scheduled in the background (the fetch never waits on the
+store) and run in a worker thread with a copy of the caller's context, so the ``database_override``
 ContextVar still selects the database; table readiness and "store down"
 back-off are tracked per database scope.
 
@@ -107,7 +107,7 @@ def _write(path: str, sent: dict[str, Any], body: bytes) -> None:
     """Store one good answer (worker thread; raises on store failures)."""
     # pylint: disable=import-outside-toplevel
     from openbb_fmp_cached_mcp.policy import resolve_policy
-    from openbb_fmp_cached_mcp.service import MAX_STORED_BODY_BYTES, _object_rows
+    from openbb_fmp_cached_mcp.service import MAX_STORED_BODY_BYTES, object_rows
     from openbb_fmp_cached_mcp.store import (
         DOCUMENT_TABLE,
         EPHEMERAL_TABLE,
@@ -148,7 +148,7 @@ def _write(path: str, sent: dict[str, Any], body: bytes) -> None:
             fresh_s=policy.refresh_s,
         )
         if policy.feed:
-            rows = _object_rows(body)
+            rows = object_rows(body)
             if rows:
                 store.put_feed_items(rest_path, rows)
     except Exception:
@@ -164,15 +164,49 @@ def storable(path: str, status: int, body: bytes) -> bool:
         return False
     try:
         # pylint: disable-next=import-outside-toplevel
-        from openbb_fmp_cached_mcp.service import _is_error_body
+        from openbb_fmp_cached_mcp.service import is_error_body
     except ImportError:
         return False
-    if body.strip() in _EMPTY_BODIES or _is_error_body("/" + path, body):
+    if body.strip() in _EMPTY_BODIES or is_error_body("/" + path, body):
         return False
     try:
         return json.loads(body) not in ([], {})
     except ValueError:
         return False
+
+
+_pending: set[asyncio.Task[None]] = set()
+
+
+def _log_task_failure(task: asyncio.Task[None]) -> None:
+    _pending.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("fmp_cached: raw answer store task failed")
+
+
+def schedule_raw_answer(
+    path: str, sent: dict[str, Any], status: int, body: bytes
+) -> None:
+    """Store the answer in the background; the caller never waits on the store.
+
+    The task copies the caller's context (database override) and is referenced
+    until done so it is not garbage-collected. Without a running loop nothing
+    is stored.
+    """
+    try:
+        task = asyncio.get_running_loop().create_task(
+            store_raw_answer(path, sent, status, body)
+        )
+    except RuntimeError:
+        return
+    _pending.add(task)
+    task.add_done_callback(_log_task_failure)
+
+
+async def wait_pending() -> None:
+    """Wait for the scheduled background writes (tests, orderly shutdown)."""
+    while _pending:
+        await asyncio.gather(*list(_pending), return_exceptions=True)
 
 
 async def store_raw_answer(
@@ -195,7 +229,9 @@ __all__ = [
     "STORE_RETRY_S",
     "mcp_args",
     "mcp_route",
+    "schedule_raw_answer",
     "set_store_factory",
     "storable",
     "store_raw_answer",
+    "wait_pending",
 ]
