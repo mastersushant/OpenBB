@@ -32,7 +32,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from types import SimpleNamespace
 from typing import Any
 
 from openbb_fmp_trading.core.data_provider import (
@@ -292,12 +291,19 @@ def _force_close_positions(session: Any, tick: Any) -> list[Any]:
     Partial-failure isolation (security-review MEDIUM #3): each symbol is
     attempted independently. A failure is logged at ERROR and recorded in
     ``session.force_close_failures`` (surfaced in the SessionEndEvent); the
-    symbol is retried on the next tick.
+    symbol is retried on the next tick. A RiskManager veto or a missing
+    fill counts as a failure too: the symbol is only marked done once every
+    closing order filled. Failures are kept one entry per symbol (latest
+    error plus an ``attempts`` count), not one per tick.
     """
     import logging  # pylint: disable=import-outside-toplevel
 
     from openbb_techtrade.models import (  # pylint: disable=import-outside-toplevel
         Order,
+    )
+
+    from openbb_fmp_trading.core.risk_manager import (  # pylint: disable=import-outside-toplevel
+        ClosePlan,
     )
 
     logger = logging.getLogger(__name__)
@@ -316,21 +322,27 @@ def _force_close_positions(session: Any, tick: Any) -> list[Any]:
 
         exit_intent = "CLOSE_LONG" if qty > 0 else "CLOSE_SHORT"
         try:
+            position_qty = Decimal(str(qty))
             exit_order = Order(
                 symbol=symbol,
                 side="sell" if qty > 0 else "buy_to_cover",
-                quantity=abs(Decimal(str(qty))),
+                quantity=abs(position_qty),
                 order_type="market",
                 intent="exit_time",
             )
-            exit_plan = SimpleNamespace(
-                symbol=symbol, intent=exit_intent, orders=[exit_order]
+            exit_plan = ClosePlan(
+                symbol=symbol,
+                intent=exit_intent,
+                position_qty=position_qty,
+                orders=[exit_order],
             )
-            events.extend(
-                session._process_signal(  # pylint: disable=protected-access
-                    exit_plan, tick
-                )
+            result = session._process_signal(  # pylint: disable=protected-access
+                exit_plan, tick
             )
+            events.extend(result)
+            problem = _close_result_problem(result, len(exit_plan.orders))
+            if problem is not None:
+                raise RuntimeError(problem)
             session._forceclose_done.add(dedup_key)  # pylint: disable=protected-access
         except Exception as exc:  # pylint: disable=broad-exception-caught
             # End of day: never propagate, but never fail silently either.
@@ -341,14 +353,42 @@ def _force_close_positions(session: Any, tick: Any) -> list[Any]:
                 exc,
                 exc_info=True,
             )
-            failures = getattr(session, "force_close_failures", None)
-            if isinstance(failures, list):
-                failures.append(
-                    {
-                        "symbol": str(symbol),
-                        "qty": str(qty),
-                        "ts": str(getattr(tick, "ts", "")),
-                        "error": f"{type(exc).__name__}: {exc}",
-                    }
-                )
+            _record_force_close_failure(session, symbol, qty, tick, exc)
     return events
+
+
+def _close_result_problem(events: list[Any], n_orders: int) -> str | None:
+    """Return why a force-close attempt did not fully fill, or None."""
+    for event in events:
+        if getattr(event, "event_type", None) == "veto":
+            payload = getattr(event, "payload", None) or {}
+            return (
+                f"rejected by {payload.get('reason_code')} "
+                f"({payload.get('gate')}): {payload.get('reason')}"
+            )
+    fills = sum(1 for e in events if getattr(e, "event_type", None) == "fill")
+    if fills < n_orders:
+        return f"only {fills} of {n_orders} closing orders filled"
+    return None
+
+
+def _record_force_close_failure(
+    session: Any, symbol: Any, qty: Any, tick: Any, exc: Exception
+) -> None:
+    """Keep one failure entry per symbol: latest error plus attempt count."""
+    failures = getattr(session, "force_close_failures", None)
+    if not isinstance(failures, list):
+        return
+    entry = {
+        "symbol": str(symbol),
+        "qty": str(qty),
+        "ts": str(getattr(tick, "ts", "")),
+        "error": f"{type(exc).__name__}: {exc}",
+        "attempts": "1",
+    }
+    for existing in failures:
+        if existing.get("symbol") == entry["symbol"]:
+            entry["attempts"] = str(int(existing.get("attempts", "1")) + 1)
+            existing.update(entry)
+            return
+    failures.append(entry)
