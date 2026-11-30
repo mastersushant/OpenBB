@@ -49,7 +49,7 @@ discovery empty, quarter not published, DB/write error in bulk), 2 usage error.
    clears the cursor. `--max-runtime` and `--limit` stop early and keep the cursor.
 4. **Headers unverified against a real SEC data set** (names written from memory; no local authoritative
    source). Each TSV is checked for its required columns (`REQUIRED_COLUMNS`); a missing one raises
-   `RuntimeError` naming it, nothing is written.
+   `RuntimeError` naming it, nothing is written. Error isolation for bulk mode (one bad filing should not abort the quarter) is tracked in #1432.
 5. Assumption: the holdings TSV is grouped by accession. Bulk tickers are not populated
    (see `enrich_nport_isin_tickers`, #66).
 
