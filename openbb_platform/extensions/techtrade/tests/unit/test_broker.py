@@ -187,6 +187,19 @@ def test_short_stop_and_target_mirrored():
     assert target_fill.price == Decimal("113.80") + _slip(Decimal("113.80"))
 
 
+def test_fill_timestamp_accepts_ts_field_of_fmp_trading_intraday_bar():
+    """Assert a bar stamped via ``ts`` (fmp_trading IntradayBar) resolves the fill stamp (#1440)."""
+    bar = {
+        "open": Decimal("100.00"),
+        "high": Decimal("101"),
+        "low": Decimal("99"),
+        "close": Decimal("100"),
+        "ts": datetime(2024, 1, 16, 14, 30, tzinfo=timezone.utc),
+    }
+    fill = PaperBroker().submit(_entry("buy"), bar)
+    assert fill.timestamp == datetime(2024, 1, 16, 14, 30, tzinfo=timezone.utc)
+
+
 def test_fill_timestamp_localizes_date_only_bar_to_1600_et_utc():
     """Assert a date-only bar localizes the fill stamp to 16:00 America/New_York -> UTC (Q-F)."""
     bar = {

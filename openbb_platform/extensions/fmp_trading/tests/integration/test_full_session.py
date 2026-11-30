@@ -15,7 +15,7 @@ Design decisions:
   * **Inline stateful test-broker.** The shipped ``techtrade.PaperBroker``
     is stateless (its ``positions()`` returns []); we need position
     tracking here to exercise the force-close cascade. Building a small
-    ``StatefulTestBroker`` inline is honest about the test surface — it
+    ``PositionTrackingPaperBroker`` inline is honest about the test surface — it
     keeps the E2E harness self-contained and makes the P&L bookkeeping
     inspectable in one file.
   * **Real IntradaySession + real run_tick.** Only the network-facing
@@ -37,7 +37,7 @@ Marked ``@pytest.mark.integration`` — excluded from the default unit run.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -47,6 +47,9 @@ from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
+from openbb_fmp_trading.models.market_data import IntradayBar, SessionStatus
+from openbb_techtrade.execution.broker import PaperBroker
+from openbb_techtrade.models import Order
 
 _ET = ZoneInfo("America/New_York")
 
@@ -56,58 +59,58 @@ _ET = ZoneInfo("America/New_York")
 # ---------------------------------------------------------------------------
 
 
+_INTENT_TO_SIDE = {
+    "OPEN_LONG": "buy",
+    "OPEN_SHORT": "sell_short",
+    "CLOSE_LONG": "sell",
+    "CLOSE_SHORT": "buy_to_cover",
+}
+
+
+class PositionTrackingPaperBroker:
+    """Real techtrade ``PaperBroker`` plus the position book the paper broker lacks.
+
+    ``PaperBroker`` is stateless (``positions()`` is always ``[]``), so the
+    force-close cascade would have nothing to flatten. Every fill price,
+    slippage, commission and timestamp here comes from the REAL
+    ``PaperBroker.submit(order, bar=...)``; this wrapper only translates the
+    session's duck-typed ``qty`` / ``OPEN_*`` / ``CLOSE_*`` orders into real
+    techtrade ``Order`` models and records the signed position from the fill.
+    """
+
+    def __init__(self) -> None:
+        self._broker = PaperBroker()
+        self._positions: dict[str, Decimal] = {}
+        self.fills: list[Any] = []
+
+    def submit(self, order: Any, bar: Any = None) -> Any:
+        intent = order.intent
+        real_order = Order(
+            symbol=order.symbol,
+            side=_INTENT_TO_SIDE[intent],
+            quantity=Decimal(str(order.qty)),
+            order_type="market",
+            intent="entry" if intent.startswith("OPEN_") else "exit_signal",
+        )
+        fill = self._broker.submit(real_order, bar=bar)
+        if fill is None:
+            return None
+        signed = fill.quantity if real_order.side in ("buy", "buy_to_cover") else -fill.quantity
+        total = self._positions.get(order.symbol, Decimal(0)) + signed
+        if intent.startswith("CLOSE_"):
+            total = Decimal(0)
+        self._positions[order.symbol] = total
+        self.fills.append(fill)
+        return fill
+
+    def positions(self) -> list[_Position]:
+        return [_Position(symbol=s, qty=q) for s, q in self._positions.items() if q != 0]
+
+
 @dataclass
-class _StatefulPosition:
+class _Position:
     symbol: str
     qty: Decimal
-
-
-@dataclass
-class _StatefulFill:
-    price: Decimal
-    qty: Decimal
-    commission: Decimal
-
-
-@dataclass
-class StatefulTestBroker:
-    """Tracks positions so ``positions()`` returns real state and the
-    force-close cascade has something to close.
-
-    Fill semantics kept minimal: OPEN_LONG at bar.open, CLOSE_LONG at
-    bar.open. Slippage=0, commission=1.0 flat per order. The E2E test
-    isn't chasing fill-price accuracy — it's chasing journal shape."""
-
-    _positions: dict[str, Decimal] = field(default_factory=dict)
-    submitted: list[dict[str, Any]] = field(default_factory=list)
-
-    def submit(self, order: Any, bar: Any = None) -> _StatefulFill | None:
-        # Extract price: prefer bar.open, fall back to bar.close, else 100.
-        price = Decimal("100")
-        if bar is not None:
-            price = Decimal(str(getattr(bar, "open", None) or getattr(bar, "close", price)))
-
-        qty_signed = Decimal(str(order.qty))
-        intent = order.intent
-        if intent == "OPEN_LONG":
-            self._positions[order.symbol] = self._positions.get(order.symbol, Decimal(0)) + qty_signed
-        elif intent == "OPEN_SHORT":
-            self._positions[order.symbol] = self._positions.get(order.symbol, Decimal(0)) - qty_signed
-        elif intent in ("CLOSE_LONG", "CLOSE_SHORT"):
-            # Zero the position; sign matches whichever direction was open
-            self._positions.pop(order.symbol, None)
-
-        self.submitted.append({
-            "ts": None,  # timestamp is recorded via the OrderEvent, not here
-            "symbol": order.symbol,
-            "qty": str(qty_signed),
-            "intent": intent,
-            "price": str(price),
-        })
-        return _StatefulFill(price=price, qty=qty_signed, commission=Decimal("1.00"))
-
-    def positions(self) -> list[_StatefulPosition]:
-        return [_StatefulPosition(symbol=s, qty=q) for s, q in self._positions.items() if q != 0]
 
 
 # ---------------------------------------------------------------------------
@@ -148,14 +151,14 @@ def _make_plan():
     )
 
 
-def _five_min_bars_for_msft() -> list[SimpleNamespace]:
+def _five_min_bars_for_msft() -> list[IntradayBar]:
     """78 bars from 09:30 → 15:55 ET (5-min interval)."""
     bars = []
     start = datetime(2026, 7, 6, 13, 30, tzinfo=timezone.utc)  # 09:30 ET
     for i in range(78):
         ts = start + timedelta(minutes=5 * i)
         px = Decimal(f"{430 + i * 0.05:.2f}")
-        bars.append(SimpleNamespace(
+        bars.append(IntradayBar(
             symbol="MSFT", interval="5min", ts=ts,
             open=px, high=px + Decimal("0.50"),
             low=px - Decimal("0.10"), close=px + Decimal("0.25"),
@@ -235,7 +238,12 @@ class TestAC1FullSession:
         monkeypatch.setattr(tick_loop, "_fetch_recent_bars", _fetch_bars_stub)
         monkeypatch.setattr(
             tick_loop, "_fetch_session_status",
-            lambda exchange: SimpleNamespace(is_market_open=True, exchange=exchange),
+            lambda exchange: SessionStatus(
+                exchange=exchange, is_market_open=True, is_pre_market=False,
+                is_after_market=False, is_early_close_day=False,
+                next_open=datetime(2026, 7, 7, 13, 30, tzinfo=timezone.utc),
+                next_close=datetime(2026, 7, 6, 20, 0, tzinfo=timezone.utc),
+            ),
         )
         monkeypatch.setattr(tick_loop, "_run_techtrade_signals", _signals_stub)
         monkeypatch.setattr(tick_loop, "_build_techtrade_plan", _plan_stub)
@@ -246,7 +254,7 @@ class TestAC1FullSession:
         rm.propose_trade.return_value = SimpleNamespace(
             verdict="APPROVED", reason_code=None, gate=None, reason=None,
         )
-        broker = StatefulTestBroker()
+        broker = PositionTrackingPaperBroker()
         journal_path = tmp_path / "ac1_session.ndjson"
 
         session = IntradaySession(
