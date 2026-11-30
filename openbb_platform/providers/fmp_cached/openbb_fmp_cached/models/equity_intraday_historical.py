@@ -212,6 +212,15 @@ class FMPCachedEquityIntradayHistoricalFetcher(
                     )
                 ):
                     _note_no_new_bars(symbol, query.interval, tail_from, _ny_now())
+                if (
+                    fresh
+                    and tail_from is not None
+                    and is_24h_symbol(symbol)
+                    and not is_sparse_symbol(symbol)
+                ):
+                    _confirm_end_hole(
+                        symbol, single_query, cached_rows, fresh, tail_from, _ny_now()
+                    )
                 if fresh and tail_from is None and is_24h_symbol(symbol):
                     _confirm_holes(
                         symbol, single_query, fetch_query, cached_rows, fresh, _ny_now()
@@ -815,6 +824,44 @@ def _confirm_holes(  # pylint: disable=too-many-arguments,too-many-positional-ar
         recheck = (
             _HISTORICAL_HOLE_RECHECK
             if now - hi > _HISTORICAL_WINDOW_AGE
+            else max(delta, _RECENT_HOLE_RECHECK)
+        )
+        _remember_hole(symbol, query.interval, hole, now + recheck)
+
+
+def _confirm_end_hole(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    symbol: str,
+    query: FMPCachedEquityIntradayHistoricalQueryParams,
+    cached: list[dict[str, Any]],
+    fresh: list[dict[str, Any]],
+    tail_from: datetime,
+    now: datetime,
+) -> None:
+    """Remember the end hole after ``tail_from`` that a tail refetch proved empty.
+
+    Only for a window that ended before today (new bars may still arrive
+    today), and only when the response has a bar at or before ``tail_from``
+    and none after it inside the window. An empty response proves nothing.
+    """
+    _evict_expired_holes(now)
+    bounds = _requested_bounds(query)
+    if bounds is None or not cached or bounds[1].date() >= now.date():
+        return
+    start, end = bounds
+    stamps = [ts for ts in (_row_ts(row) for row in fresh) if ts is not None]
+    if not any(ts <= tail_from for ts in stamps):
+        return  # nothing on the near side of the hole
+    if any(tail_from < ts <= end for ts in stamps):
+        return  # FMP has bars after the cached tail now
+    delta = _interval_delta(query.interval)
+    for hole in _continuous_holes(
+        cached, start=start, end=end, delta=delta, symbol=symbol, now=now
+    ):
+        if hole[0] != tail_from or hole[1] <= end:
+            continue  # only the end hole, which runs past the window edge
+        recheck = (
+            _HISTORICAL_HOLE_RECHECK
+            if now - hole[1] > _HISTORICAL_WINDOW_AGE
             else max(delta, _RECENT_HOLE_RECHECK)
         )
         _remember_hole(symbol, query.interval, hole, now + recheck)

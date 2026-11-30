@@ -1300,3 +1300,55 @@ def test_refetched_daily_bar_refreshes_cached_at_so_it_becomes_final():
         eh._store_in_database_cache(q, [{"date": "2025-01-04", "close": 1.0}])
     sql = many.call_args[0][0]
     assert "cached_at = new_values.cached_at" in " ".join(sql.split())
+
+
+# F1 (#1413): a dense 24h symbol whose cached bars stop early in a past window
+_TAIL_END = D(2025, 1, 6, 18, 0)
+
+
+def _early_cache():
+    return _synthetic("BTCUSD", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0))
+
+
+def _early_fresh():
+    return _fresh("BTCUSD", D(2025, 1, 6, 0, 0), D(2025, 1, 6, 12, 0), _FIVE)
+
+
+def test_dense_past_tail_fmp_lacks_is_not_refetched_within_recheck():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    fetch, _ = _run_hole(
+        [_early_fresh()] * 3,
+        [now, now + timedelta(hours=1)],
+        end=_TAIL_END,
+        cached=_early_cache(),
+    )
+    assert fetch.call_count == 1
+    ei._CONFIRMED_HOLES.clear()
+
+
+def test_dense_tail_of_window_ending_today_is_still_refetched():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 6, 20, 0)
+    fetch, _ = _run_hole(
+        [_early_fresh()] * 3,
+        [now, now + timedelta(minutes=30)],
+        end=_TAIL_END,
+        cached=_early_cache(),
+    )
+    assert fetch.call_count == 2
+    assert not any(ei._CONFIRMED_HOLES.values())
+
+
+def test_dense_confirmed_tail_expires_and_new_bars_are_returned():
+    ei._CONFIRMED_HOLES.clear()
+    now = D(2025, 1, 10, 9, 0)
+    later = now + ei._HISTORICAL_HOLE_RECHECK + timedelta(minutes=1)
+    full = _fresh("BTCUSD", D(2025, 1, 6, 0, 0), _TAIL_END, _FIVE)
+    fetch, results = _run_hole(
+        [_early_fresh(), full], [now, later], end=_TAIL_END, cached=_early_cache()
+    )
+    assert fetch.call_count == 2
+    assert any(_row_dt(r) > D(2025, 1, 6, 12, 0) for r in results[1])
+    assert not any(ei._CONFIRMED_HOLES.values())
+    ei._CONFIRMED_HOLES.clear()
