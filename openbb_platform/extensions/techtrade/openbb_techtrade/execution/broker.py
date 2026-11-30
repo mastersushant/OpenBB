@@ -56,8 +56,12 @@ class BrokerInterface(Protocol):
     the contract structurally, with no inheritance coupling.
     """
 
-    def submit(self, order: Order, candle: object) -> Fill | None:
-        """Attempt to fill ``order`` against ``candle``; return ``None`` when it does not fill."""
+    def submit(
+        self, order: Order, bar: object
+    ) -> (
+        Fill | None
+    ):  # pylint: disable=disallowed-name  # public keyword API used by fmp_trading
+        """Attempt to fill ``order`` against ``bar``; return ``None`` when it does not fill."""
 
     def cancel(self, order_ref: str) -> None:
         """Cancel a resting order by reference (a no-op once filled)."""
@@ -143,8 +147,12 @@ class PaperBroker:
     commission_per_share: Decimal = Decimal("0")
     slippage_bps: Decimal = Decimal("5")
 
-    def submit(self, order: Order, candle: object) -> Fill | None:
-        """Fill ``order`` against ``candle``, or return ``None`` when it does not trigger.
+    def submit(
+        self, order: Order, bar: object
+    ) -> (
+        Fill | None
+    ):  # pylint: disable=disallowed-name  # public keyword API used by fmp_trading
+        """Fill ``order`` against ``bar``, or return ``None`` when it does not trigger.
 
         A ``market`` order references the bar's ``open`` and always fills; a ``stop`` / ``limit``
         exit references its level and fills only when the bar touches it intrabar (§3.1/§3.2). The
@@ -155,7 +163,7 @@ class PaperBroker:
         ----------
         order : Order
             The order leg to fill; its ``order_type`` / ``side`` / level drive the trigger + price.
-        candle : object
+        bar : object
             A duck-typed OHLCV bar (dict or attribute object) carrying ``open`` / ``high`` / ``low``
             and a ``timestamp`` or ``date``.
 
@@ -164,6 +172,7 @@ class PaperBroker:
         Fill | None
             The realized fill, or ``None`` when a contingent exit's level is not touched.
         """
+        candle = bar
         reference = self._reference_price(order, candle)
         if reference is None:
             return None
