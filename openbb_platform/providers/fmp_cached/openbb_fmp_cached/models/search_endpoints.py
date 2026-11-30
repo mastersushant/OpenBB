@@ -9,6 +9,10 @@ unbounded (any user-typed string), so unlike the directory batches
 results are cached per-query in a keyed JSON-blob table with an
 optional TTL for future hardening.
 
+**Raw answers (#1306):** every good answer is also written to the MCP
+server's store tables (``utils/mcp_raw_store.py``), keyed and retained as
+the MCP server would; reads still go live.
+
 **Current behaviour:** live pass-through. The DB write path is wired
 but the read path is not — every call hits FMP. This is intentional
 for the first ship: search queries have no upper bound on cardinality
@@ -45,6 +49,7 @@ from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import ConfigDict, Field
 
 from openbb_fmp_cached.models.available_directories import _resolve_api_key
+from openbb_fmp_cached.utils.mcp_raw_store import store_raw_answer
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +230,8 @@ class _SearchFetcherBase:
                 f"{cls._path}: unexpected response shape from FMP: "
                 f"{type(payload).__name__}"
             )
+        # Share the raw answer with the MCP server's store (#1306); never raises.
+        await store_raw_answer(cls._path, sent, resp.status_code, resp.content)
         return payload
 
     @classmethod
