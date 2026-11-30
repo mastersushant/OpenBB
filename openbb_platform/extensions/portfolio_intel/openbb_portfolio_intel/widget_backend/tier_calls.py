@@ -988,7 +988,7 @@ def _slice_rows_to_range(rows: list[dict], range_: str) -> list[dict]:
 
     ``rows`` are ``{date, ...}`` dicts sorted ascending by date (as produced by
     the provider). Rows older than the range cutoff are dropped. Unknown /
-    unparseable dates are kept (never silently discarded), and an all-unparseable
+    unparsable dates are kept (never silently discarded), and an all-unparsable
     input returns ``rows`` unchanged so a date-format drift degrades to "show
     everything" rather than "show nothing" (loud-empty avoidance, #1950).
     """
@@ -1283,9 +1283,11 @@ def _financials_fmp_cached(*, symbol: str) -> list[dict]:
 #
 # A valuation matrix over the ticker + its peers. Fetches the peer list
 # (equity.compare.peers) and, per symbol, the latest valuation ratios/metrics,
-# emitting {symbol, pe_ttm, pe_fwd, ev_ebitda, ps_ttm}. ``pe_fwd`` is None
-# pending an fmp_cached forward-P/E source (gh #1922, area:fmp-cached-gap);
-# the trailing multiples are live.
+# emitting {symbol, pe_ttm, pe_fwd, ev_ebitda, ps_ttm}. The trailing multiples
+# come from the fmp_cached TTM routes ``fmp_cached.ratios_ttm`` /
+# ``fmp_cached.key_metrics_ttm`` (gh #205). ``pe_fwd`` is derived as
+# last price / next-fiscal-year consensus EPS (gh #204), reusing the key-stats
+# ``_fetch_forward_eps`` source.
 
 #: Max peers appended after the self symbol (bounds the fan-out cost).
 _PEER_CAP = 4
@@ -1322,14 +1324,17 @@ def _fetch_peer_symbols(symbol: str) -> list[str]:
 
 
 def _fetch_valuation(sym: str) -> tuple[dict, dict]:
-    """Fetch the latest ratios + metrics rows for ``sym`` as plain dicts.
+    """Fetch the trailing-twelve-month ratios + key-metrics rows for ``sym``.
 
-    Each may be ``{}`` when the provider returns nothing for that symbol.
+    Uses the fmp_cached TTM routes (``ratios_ttm`` / ``key_metrics_ttm``) so
+    the ``pe_ttm`` / ``ps_ttm`` / ``ev_ebitda`` columns are truly trailing,
+    not a fiscal-year snapshot. Each may be ``{}`` when the provider returns
+    nothing for that symbol.
     """
 
     def _latest(kind: str) -> dict:
-        fetch = getattr(_obb().equity.fundamental, kind)
-        res = fetch(symbol=sym, provider="fmp_cached", limit=1)
+        fetch = getattr(_obb().fmp_cached, kind)
+        res = fetch(symbol=sym, provider="fmp_cached")
         rows = getattr(res, "results", res)
         if not rows:
             return {}
@@ -1340,22 +1345,63 @@ def _fetch_valuation(sym: str) -> tuple[dict, dict]:
             return r
         return dict(r)
 
-    return _latest("ratios"), _latest("metrics")
+    return _latest("ratios_ttm"), _latest("key_metrics_ttm")
 
 
-def _shape_peer_row(symbol: str, ratios: dict, metrics: dict) -> dict:
-    """Map one symbol's ratios/metrics to the widget row (pure, no I/O).
+def _currencies_match(quote: dict, forward_eps: dict) -> bool:
+    """Return False only when both rows state a currency and they differ."""
+    qc = quote.get("currency")
+    ec = forward_eps.get("currency") or forward_eps.get("reported_currency")
+    if not qc or not ec:
+        return True
+    return str(qc).strip().upper() == str(ec).strip().upper()
 
-    ``pe_fwd`` is always None until an fmp_cached forward-P/E source lands
-    (gh #1922). The remaining multiples come from live provider fields.
+
+def _forward_pe(quote: dict, forward_eps: dict) -> float | None:
+    """Price / next-fiscal-year mean EPS, or None when not meaningful.
+
+    None for a missing price/estimate, a non-positive price or EPS (a
+    negative-earnings multiple is not meaningful), or a quote vs estimate
+    currency mismatch (the ratio would be mixed-currency).
+    """
+    price = _as_float(quote.get("last_price"))
+    eps = _as_float(forward_eps.get("mean"))
+    if price is None or price <= 0 or eps is None or eps <= 0:
+        return None
+    if not _currencies_match(quote, forward_eps):
+        return None
+    return round(price / eps, 2)
+
+
+def _shape_peer_row(
+    symbol: str,
+    ratios: dict,
+    metrics: dict,
+    *,
+    quote: dict | None = None,
+    forward_eps: dict | None = None,
+) -> dict:
+    """Map one symbol's TTM ratios/metrics + forward EPS to the widget row.
+
+    Pure, no I/O. ``pe_fwd`` is last price / forward EPS (see
+    :func:`_forward_pe`); the trailing multiples read the TTM field names.
     """
     return {
         "symbol": symbol,
-        "pe_ttm": _as_float(ratios.get("price_to_earnings")),
-        "pe_fwd": None,
-        "ev_ebitda": _as_float(metrics.get("ev_to_ebitda")),
-        "ps_ttm": _as_float(ratios.get("price_to_sales")),
+        "pe_ttm": _as_float(ratios.get("priceToEarningsRatioTTM")),
+        "pe_fwd": _forward_pe(quote or {}, forward_eps or {}),
+        "ev_ebitda": _as_float(metrics.get("evToEBITDATTM")),
+        "ps_ttm": _as_float(ratios.get("priceToSalesRatioTTM")),
     }
+
+
+def _peer_quote(sym: str) -> dict:
+    """Best-effort live quote for the forward-P/E price leg (``{}`` on failure)."""
+    try:
+        return _fetch_quote(sym)
+    except Exception:  # noqa: BLE001 - enrichment source is best-effort
+        logger.warning("peer-multiples quote fetch failed for %s", sym)
+        return {}
 
 
 def _peer_multiples_fmp_cached(*, symbol: str) -> list[dict]:
@@ -1375,7 +1421,21 @@ def _peer_multiples_fmp_cached(*, symbol: str) -> list[dict]:
     out: list[dict] = []
     for sym in symbols:
         ratios, metrics = _fetch_valuation(sym)
-        out.append(_shape_peer_row(sym, ratios, metrics))
+        row = _shape_peer_row(
+            sym,
+            ratios,
+            metrics,
+            quote=_peer_quote(sym),
+            forward_eps=_fetch_forward_eps(sym),
+        )
+        out.append(row)
+    if out and all(r["pe_fwd"] is None for r in out):
+        logger.warning(
+            "peer-multiples forward P/E unavailable for ALL %d symbols of %s "
+            "(no forward EPS estimate / price) — pe_fwd column is empty",
+            len(out),
+            symbol,
+        )
     return out
 
 

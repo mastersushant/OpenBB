@@ -2421,7 +2421,7 @@ def equity_peer_multiples(
 
     Live-served from ``fmp_cached`` via the ``equity/peer-multiples`` tier call
     (#1923): fetches the peer list and per-symbol valuation ratios/metrics.
-    ``pe_fwd`` is None pending an fmp_cached forward-P/E source (gh #1922).
+    Trailing multiples use the fmp_cached TTM routes; ``pe_fwd`` is price / next-FY EPS.
     This stub body is the loud fallback when no tier serves.
     """
     _require_auth(request)

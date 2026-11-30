@@ -2417,22 +2417,36 @@ def test_financials_fmp_cached_live() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_shape_peer_row_maps_ratios_and_metrics() -> None:
-    """pe_ttm/ps_ttm come from ratios, ev_ebitda from metrics; pe_fwd is None."""
-    ratios = {"price_to_earnings": 32.1, "price_to_sales": 8.7}
-    metrics = {"ev_to_ebitda": 24.8}
-    row = tier_calls._shape_peer_row("AAPL", ratios, metrics)
+_TTM_RATIOS = {"priceToEarningsRatioTTM": 39.53, "priceToSalesRatioTTM": 10.66}
+_TTM_METRICS = {"evToEBITDATTM": 30.32}
+
+
+def test_shape_peer_row_maps_ttm_ratios_and_metrics() -> None:
+    """#1925: pe_ttm/ps_ttm read the TTM ratio keys, ev_ebitda the TTM metric."""
+    row = tier_calls._shape_peer_row("AAPL", _TTM_RATIOS, _TTM_METRICS)
     assert row == {
         "symbol": "AAPL",
-        "pe_ttm": 32.1,
+        "pe_ttm": 39.53,
         "pe_fwd": None,
-        "ev_ebitda": 24.8,
-        "ps_ttm": 8.7,
+        "ev_ebitda": 30.32,
+        "ps_ttm": 10.66,
     }
 
 
+def test_shape_peer_row_ignores_annual_keys() -> None:
+    """The annual field names must no longer feed the trailing columns."""
+    row = tier_calls._shape_peer_row(
+        "AAPL",
+        {"price_to_earnings": 32.1, "price_to_sales": 8.7},
+        {"ev_to_ebitda": 24.8},
+    )
+    assert row["pe_ttm"] is None
+    assert row["ps_ttm"] is None
+    assert row["ev_ebitda"] is None
+
+
 def test_shape_peer_row_missing_fields_are_none() -> None:
-    """Absent provider fields yield None (no KeyError), pe_fwd always None."""
+    """Absent provider fields yield None (no KeyError)."""
     row = tier_calls._shape_peer_row("XYZ", {}, {})
     assert row["symbol"] == "XYZ"
     assert row["pe_ttm"] is None
@@ -2444,10 +2458,114 @@ def test_shape_peer_row_missing_fields_are_none() -> None:
 def test_shape_peer_row_coerces_numeric_strings() -> None:
     """Numeric-ish strings are coerced to float; junk becomes None."""
     row = tier_calls._shape_peer_row(
-        "AAPL", {"price_to_earnings": "15.5", "price_to_sales": "n/a"}, {}
+        "AAPL",
+        {"priceToEarningsRatioTTM": "15.5", "priceToSalesRatioTTM": "n/a"},
+        {},
     )
     assert row["pe_ttm"] == 15.5
     assert row["ps_ttm"] is None
+
+
+def test_shape_peer_row_forward_pe_is_price_over_next_year_eps() -> None:
+    """#1922: pe_fwd = last price / forward (next fiscal year) mean EPS."""
+    row = tier_calls._shape_peer_row(
+        "AAPL",
+        _TTM_RATIOS,
+        _TTM_METRICS,
+        quote={"last_price": 280.0, "currency": "USD"},
+        forward_eps={"mean": 8.0, "date": "2027-09-30"},
+    )
+    assert row["pe_fwd"] == 35.0
+
+
+@pytest.mark.parametrize(
+    ("quote", "forward_eps"),
+    [
+        ({"last_price": 280.0}, {}),
+        ({"last_price": 280.0}, {"mean": None}),
+        ({}, {"mean": 8.0}),
+        ({"last_price": 0.0}, {"mean": 8.0}),
+        ({"last_price": 280.0}, {"mean": -1.5}),
+        ({"last_price": 280.0}, {"mean": 0.0}),
+        (
+            {"last_price": 280.0, "currency": "USD"},
+            {"mean": 8.0, "currency": "TWD"},
+        ),
+    ],
+    ids=[
+        "no-estimate",
+        "null-mean",
+        "no-price",
+        "zero-price",
+        "negative-eps",
+        "zero-eps",
+        "currency-mismatch",
+    ],
+)
+def test_shape_peer_row_forward_pe_none_edge_cases(
+    quote: dict, forward_eps: dict
+) -> None:
+    """Missing / non-positive inputs and currency mismatches never fabricate."""
+    row = tier_calls._shape_peer_row(
+        "AAPL", _TTM_RATIOS, _TTM_METRICS, quote=quote, forward_eps=forward_eps
+    )
+    assert row["pe_fwd"] is None
+
+
+def test_shape_peer_row_forward_pe_same_currency_case_insensitive() -> None:
+    """Matching currencies (any case) still compute."""
+    row = tier_calls._shape_peer_row(
+        "X",
+        {},
+        {},
+        quote={"last_price": 100.0, "currency": "usd"},
+        forward_eps={"mean": 4.0, "currency": "USD"},
+    )
+    assert row["pe_fwd"] == 25.0
+
+
+def _fake_ttm_obb(calls: list[str], ratio_rows: list, metric_rows: list) -> object:
+    class _Res:
+        def __init__(self, rows: list) -> None:
+            self.results = rows
+
+    class _Fmp:
+        def ratios_ttm(self, **kwargs: object) -> _Res:
+            calls.append(f"ratios_ttm:{kwargs.get('symbol')}")
+            return _Res(ratio_rows)
+
+        def key_metrics_ttm(self, **kwargs: object) -> _Res:
+            calls.append(f"key_metrics_ttm:{kwargs.get('symbol')}")
+            return _Res(metric_rows)
+
+    class _OBB:
+        fmp_cached = _Fmp()
+
+    return _OBB()
+
+
+def test_fetch_valuation_uses_ttm_routes_not_annual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1925: _fetch_valuation calls fmp_cached ratios_ttm/key_metrics_ttm."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        tier_calls,
+        "_obb",
+        lambda: _fake_ttm_obb(calls, [dict(_TTM_RATIOS)], [dict(_TTM_METRICS)]),
+    )
+    ratios, metrics = tier_calls._fetch_valuation("AAPL")
+    assert calls == ["ratios_ttm:AAPL", "key_metrics_ttm:AAPL"]
+    assert ratios["priceToEarningsRatioTTM"] == 39.53
+    assert metrics["evToEBITDATTM"] == 30.32
+
+
+def test_fetch_valuation_empty_rows_are_empty_dicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No TTM rows -> ({}, {}) so the row shaper emits Nones."""
+    monkeypatch.setattr(tier_calls, "_obb", lambda: _fake_ttm_obb([], [], []))
+    assert tier_calls._fetch_valuation("ZZZZ") == ({}, {})
 
 
 def test_fetch_peer_symbols_caps_and_dedupes_self_first(
@@ -2479,6 +2597,25 @@ def test_fetch_peer_symbols_caps_and_dedupes_self_first(
     assert len(out) == len(set(out)), "duplicates present"
 
 
+def _patch_valuation(
+    monkeypatch: pytest.MonkeyPatch, eps: dict | None = None, price: float = 300.0
+) -> None:
+    monkeypatch.setattr(
+        tier_calls,
+        "_fetch_valuation",
+        lambda sym: (
+            {"priceToEarningsRatioTTM": 30.0, "priceToSalesRatioTTM": 8.0},
+            {"evToEBITDATTM": 20.0},
+        ),
+    )
+    monkeypatch.setattr(tier_calls, "_fetch_quote", lambda sym: {"last_price": price})
+    monkeypatch.setattr(
+        tier_calls,
+        "_fetch_forward_eps",
+        lambda sym: {"mean": 10.0} if eps is None else eps,
+    )
+
+
 def test_peer_multiples_tier_call_composes_symbols_and_valuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2486,19 +2623,51 @@ def test_peer_multiples_tier_call_composes_symbols_and_valuation(
     monkeypatch.setattr(
         tier_calls, "_fetch_peer_symbols", lambda symbol: ["AAPL", "MSFT"]
     )
-    monkeypatch.setattr(
-        tier_calls,
-        "_fetch_valuation",
-        lambda sym: (
-            {"price_to_earnings": 30.0, "price_to_sales": 8.0},
-            {"ev_to_ebitda": 20.0},
-        ),
-    )
+    _patch_valuation(monkeypatch)
     call = _TIER_CALLS[("equity/peer-multiples", "fmp_cached")]
     out = call(symbol="AAPL")
     assert [r["symbol"] for r in out] == ["AAPL", "MSFT"]
     assert out[0]["pe_ttm"] == 30.0
-    assert out[0]["pe_fwd"] is None
+    assert out[0]["pe_fwd"] == 30.0
+
+
+def test_peer_multiples_forward_pe_missing_for_all_peers_is_loud(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No forward EPS for ANY symbol -> pe_fwd None everywhere + WARNING."""
+    monkeypatch.setattr(
+        tier_calls, "_fetch_peer_symbols", lambda symbol: ["AAPL", "MSFT"]
+    )
+    _patch_valuation(monkeypatch, eps={})
+    call = _TIER_CALLS[("equity/peer-multiples", "fmp_cached")]
+    with caplog.at_level(logging.WARNING, logger=tier_calls.logger.name):
+        out = call(symbol="AAPL")
+    assert [r["pe_fwd"] for r in out] == [None, None]
+    assert out[0]["pe_ttm"] == 30.0
+    assert any(
+        "forward P/E" in r.getMessage() and r.levelno == logging.WARNING
+        for r in caplog.records
+    )
+
+
+def test_peer_multiples_forward_pe_partial_missing_is_not_loud(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One symbol lacking an estimate is quiet (None); others still compute."""
+    monkeypatch.setattr(
+        tier_calls, "_fetch_peer_symbols", lambda symbol: ["AAPL", "MSFT"]
+    )
+    _patch_valuation(monkeypatch)
+    monkeypatch.setattr(
+        tier_calls,
+        "_fetch_forward_eps",
+        lambda sym: {"mean": 10.0} if sym == "AAPL" else {},
+    )
+    call = _TIER_CALLS[("equity/peer-multiples", "fmp_cached")]
+    with caplog.at_level(logging.WARNING, logger=tier_calls.logger.name):
+        out = call(symbol="AAPL")
+    assert [r["pe_fwd"] for r in out] == [30.0, None]
+    assert not any("forward P/E" in r.getMessage() for r in caplog.records)
 
 
 def test_peer_multiples_tier_call_loud_empty(
@@ -2531,8 +2700,13 @@ def test_peer_multiples_endpoint_serves_from_tier_not_stub(
     monkeypatch.setattr(
         tier_calls,
         "_fetch_valuation",
-        lambda sym: ({"price_to_earnings": 11.1, "price_to_sales": 2.2}, {}),
+        lambda sym: (
+            {"priceToEarningsRatioTTM": 11.1, "priceToSalesRatioTTM": 2.2},
+            {},
+        ),
     )
+    monkeypatch.setattr(tier_calls, "_fetch_quote", lambda sym: {})
+    monkeypatch.setattr(tier_calls, "_fetch_forward_eps", lambda sym: {})
     resp = _client.get("/pi/equity/peer-multiples?symbol=AAPL")
     assert resp.status_code == 200
     rows = resp.json()
@@ -2553,6 +2727,8 @@ def test_peer_multiples_endpoint_forwards_normalized_symbol_to_tier(
 
     monkeypatch.setattr(tier_calls, "_fetch_peer_symbols", _capture)
     monkeypatch.setattr(tier_calls, "_fetch_valuation", lambda sym: ({}, {}))
+    monkeypatch.setattr(tier_calls, "_fetch_quote", lambda sym: {})
+    monkeypatch.setattr(tier_calls, "_fetch_forward_eps", lambda sym: {})
     resp = _client.get("/pi/equity/peer-multiples?symbol=+aapl+")
     assert resp.status_code == 200
     assert seen["symbol"] == "AAPL", f"raw symbol leaked: {seen['symbol']!r}"
@@ -2574,9 +2750,14 @@ def test_peer_multiples_fmp_cached_live() -> None:
     symbols = tier_calls._fetch_peer_symbols("AAPL")
     assert symbols and symbols[0] == "AAPL", "peers not resolved — wiring broken"
     ratios, metrics = tier_calls._fetch_valuation("AAPL")
-    row = tier_calls._shape_peer_row("AAPL", ratios, metrics)
+    row = tier_calls._shape_peer_row(
+        "AAPL",
+        ratios,
+        metrics,
+        quote=tier_calls._fetch_quote("AAPL"),
+        forward_eps=tier_calls._fetch_forward_eps("AAPL"),
+    )
     assert set(row) == {"symbol", "pe_ttm", "pe_fwd", "ev_ebitda", "ps_ttm"}
-    assert row["pe_fwd"] is None
     # At least one trailing multiple should be live.
     assert (
         row["pe_ttm"] is not None
