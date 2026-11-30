@@ -102,7 +102,10 @@ def _resolve_credentials(credentials: dict[str, str] | None) -> dict[str, str] |
         return {"fmp_api_key": credentials["fmp_cached_api_key"]}
 
     try:
-        from openbb_core.app.service.user_service import UserService
+        # Lazy: loading user settings at import time would read ~/.openbb_platform on import.
+        from openbb_core.app.service.user_service import (  # pylint: disable=import-outside-toplevel
+            UserService,
+        )
 
         user_settings = UserService().default_user_settings
         api_key = getattr(user_settings.credentials, "fmp_api_key", None)
