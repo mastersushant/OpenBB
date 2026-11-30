@@ -1,7 +1,8 @@
 # Intraday bars on the DST fall-back night (#1386)
 
-Status: phase 1 shipped (detection + UTC key derivation); phase 2 (key change and
-migration) designed here, not yet implemented.
+Status: phase 1 shipped (detection + UTC key derivation). Phase 2 (runtime,
+new-table DDL and migration script) built and tested offline on 2026-11-30;
+not yet applied to any live database (needs owner approval after a dry run).
 
 ## Problem
 
@@ -50,6 +51,42 @@ import, fetch or startup:
       non-unique `(symbol, interval_type, ts)` index for reads.
    No row is deleted at any step.
 3. Fresh tables get the new DDL directly.
+
+### As built
+
+- `openbb_fmp_cached/utils/intraday_utc.py` holds the UTC mapping and reads
+  the table's state from `information_schema.COLUMNS` on every call until it
+  is migrated (then cached): `old` (no `ts_utc`), `mid` (nullable, unique key
+  still on `ts`), `utc` (NOT NULL, unique key on `ts_utc`). The runtime never
+  alters the table.
+- Writes fill `ts_utc` in `mid` and `utc`. Reads select it when present and
+  sort by `COALESCE(ts_utc, ts as fold=0)`. `_merge_tail` keys on the UTC
+  instant. The 24h interior gap check measures UTC holes only in `utc`
+  state; before that a lost fall-back hour cannot be stored, so it would
+  refetch forever.
+- New tables (`cache_schema`) are created in the final state: `ts_utc NOT
+  NULL`, `UNIQUE (symbol, interval_type, ts_utc)`, plus the existing
+  non-unique `idx_symbol_interval_ts`.
+- The script aborts before any change when the dry-run survey finds
+  potential collisions, and again before the key swap when any
+  `(symbol, interval_type, ts_utc)` group has two rows. Key swap and
+  NOT NULL are one `ALTER TABLE`.
+
+## Operator runbook (phase 2)
+
+Run from a checkout with this change, using the project venv. Nothing below
+has been run against the live database.
+
+1. Dry run (read-only, prints counts only):
+   `python scripts/fmp_cached_migrate_intraday_utc.py --database openbb_fmp_cache_test`
+2. Back up the table (the script only prints this reminder):
+   `mysqldump --single-transaction openbb_fmp_cache_test equity_intraday_historical > equity_intraday_historical-pre-1386.sql`
+3. Apply (owner approval required):
+   `python scripts/fmp_cached_migrate_intraday_utc.py --apply --database openbb_fmp_cache_test --batch-size 5000`
+   Exit 0 = migrated; exit 2 = aborted (database mismatch or collisions;
+   the unique key is unchanged). A crash mid-backfill is safe: rerun the
+   same command. A rerun after success does nothing.
+4. Running fetchers pick up each state on their next call; no restart.
 
 ## Lost hours
 

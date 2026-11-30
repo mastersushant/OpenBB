@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -39,6 +39,15 @@ from openbb_fmp.models.equity_intraday_historical import (
 from openbb_fmp.utils.definitions import AvailableExchanges
 
 from openbb_fmp_cached.utils.database import execute_many, execute_query, init_database
+from openbb_fmp_cached.utils.intraday_utc import (
+    _UPSERT_SQL,
+    _UPSERT_SQL_UTC,
+    _parse_ts,
+    _to_bars,
+    _ts_utc_state,
+    _utc_keys,
+    _utc_sort_key,
+)
 from openbb_fmp_cached.utils.session_calendar import (
     classify_symbol,
     forex_is_closed,
@@ -332,10 +341,17 @@ def _row_ts(row: dict[str, Any]) -> datetime | None:
 def _merge_tail(
     cached: list[dict[str, Any]], tail: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Merge cached valid bars with the refetched tail (tail wins on a shared ts)."""
-    merged = {_row_ts(row): row for row in cached}
-    merged.update({_row_ts(row): row for row in tail})
-    return [merged[ts] for ts in sorted(k for k in merged if k is not None)]
+    """Merge cached valid bars with the refetched tail (tail wins on a shared bar).
+
+    Bars are keyed on their UTC instant, so both fall-back hours survive.
+    """
+    merged: dict[datetime, dict[str, Any]] = {}
+    for rows in (cached, tail):
+        stamped = [(row, _row_ts(row)) for row in rows]
+        valid = [(row, ts) for row, ts in stamped if ts is not None]
+        keys = _utc_keys([ts for _, ts in valid])
+        merged.update({key: row for (row, _), key in zip(valid, keys)})
+    return [merged[key] for key in sorted(merged)]
 
 
 def _tail_start(
@@ -375,18 +391,6 @@ def _analyze_intraday_cache_detail(
     bar grid instead of NYSE sessions (#1304). ``now`` only bounds that
     check so bars that cannot exist yet are not demanded.
     """
-    sql = """
-    SELECT symbol, interval_type, ts,
-           open_price, high_price, low_price, close_price, volume,
-           is_extended, is_valid
-    FROM equity_intraday_historical
-    WHERE symbol = %s
-      AND interval_type = %s
-      AND ts >= %s
-      AND ts < %s
-      AND (%s = TRUE OR is_extended = FALSE)
-    ORDER BY ts ASC
-    """
     start = _local_naive(query.start_date)
     end = _local_naive(query.end_date)
     if start is None or end is None:
@@ -397,50 +401,22 @@ def _analyze_intraday_cache_detail(
     end_exclusive = (
         end + timedelta(days=1) if end_date_only else end + timedelta(seconds=1)
     )
-    rows = execute_query(
-        sql,
-        (
-            query.symbol,
-            query.interval,
-            start,
-            end_exclusive,
-            # 24h assets have no regular/extended split; legacy rows may
-            # carry is_extended=TRUE from before they were exempted.
-            query.extended_hours or is_24h_symbol(query.symbol),
-        ),
+    state = _ts_utc_state()
+    rows = _read_cached_rows(
+        str(query.symbol),
+        query.interval,
+        start,
+        end_exclusive,
+        # 24h assets have no regular/extended split; legacy rows may
+        # carry is_extended=TRUE from before they were exempted.
+        bool(query.extended_hours or is_24h_symbol(query.symbol)),
+        state=state,
     )
     if not rows:
         return [], True, None
 
-    cached: list[dict[str, Any]] = []
-    invalid_ts: list[datetime] = []
-    for row in rows:
-        if not row["is_valid"]:
-            invalid_ts.append(row["ts"])
-            continue
-        cached.append(
-            {
-                "symbol": row["symbol"],
-                "interval": row["interval_type"],
-                "date": row["ts"],
-                "open": (
-                    float(row["open_price"]) if row["open_price"] is not None else None
-                ),
-                "high": (
-                    float(row["high_price"]) if row["high_price"] is not None else None
-                ),
-                "low": (
-                    float(row["low_price"]) if row["low_price"] is not None else None
-                ),
-                "close": (
-                    float(row["close_price"])
-                    if row["close_price"] is not None
-                    else None
-                ),
-                "volume": int(row["volume"]) if row["volume"] is not None else None,
-                "is_extended": bool(row["is_extended"]),
-            }
-        )
+    cached = _to_bars([row for row in rows if row["is_valid"]])
+    invalid_ts: list[datetime] = [row["ts"] for row in rows if not row["is_valid"]]
     has_invalid = bool(invalid_ts)
     if not cached:
         return [], True, None
@@ -461,6 +437,7 @@ def _analyze_intraday_cache_detail(
                 symbol=symbol,
                 now=at,
                 check_end_edge=check_end_edge,
+                utc=state == "utc",
             )
 
         accepted = (
@@ -534,91 +511,68 @@ def _upsert_intraday_rows(
     """
     if not rows:
         return
-    sql = """
-    INSERT INTO equity_intraday_historical
-        (symbol, interval_type, ts, open_price, high_price, low_price,
-         close_price, volume, is_extended, is_valid)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)
-    ON DUPLICATE KEY UPDATE
-        open_price = VALUES(open_price),
-        high_price = VALUES(high_price),
-        low_price = VALUES(low_price),
-        close_price = VALUES(close_price),
-        volume = VALUES(volume),
-        is_extended = VALUES(is_extended),
-        is_valid = TRUE,
-        updated_at = CURRENT_TIMESTAMP
-    """
-    params_list = []
     stamps = [_parse_ts(r.get("date") or r.get("ts")) for r in rows]
-    _warn_fallback_collisions(symbol, interval, stamps)
-    for r, ts in zip(rows, stamps):
+    state = _ts_utc_state()
+    if state != "utc":
+        _warn_fallback_collisions(symbol, interval, stamps)
+    utc_column = state != "old"
+    sql = _UPSERT_SQL_UTC if utc_column else _UPSERT_SQL
+    utc_by_index: dict[int, datetime] = {}
+    if utc_column:
+        dated = [i for i, ts in enumerate(stamps) if isinstance(ts, datetime)]
+        utc_by_index = dict(zip(dated, _utc_keys([stamps[i] for i in dated])))
+    params_list = []
+    for i, (r, ts) in enumerate(zip(rows, stamps)):
         is_extended = _is_extended_row(r, ts=ts, symbol=symbol)
-        params_list.append(
-            (
-                symbol,
-                interval,
-                ts,
-                r.get("open"),
-                r.get("high"),
-                r.get("low"),
-                r.get("close"),
-                r.get("volume"),
-                bool(is_extended),
-            )
+        params: tuple = (
+            symbol,
+            interval,
+            ts,
+            r.get("open"),
+            r.get("high"),
+            r.get("low"),
+            r.get("close"),
+            r.get("volume"),
+            bool(is_extended),
         )
+        if utc_column:
+            params += (utc_by_index.get(i),)
+        params_list.append(params)
     execute_many(sql, params_list)
 
 
-def _parse_ts(value: Any) -> Any:
-    """Parse FMP's naive New York ``YYYY-MM-DD HH:MM:SS`` bar start."""
-    if isinstance(value, str):
-        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
-    return value
-
-
-def _is_ambiguous(value: datetime) -> bool:
-    """Return True for New York wall-clock times that occur twice (fall-back)."""
-    first = value.replace(tzinfo=_NEW_YORK, fold=0).utcoffset()
-    second = value.replace(tzinfo=_NEW_YORK, fold=1).utcoffset()
-    return first != second
-
-
-def _utc_keys(stamps: list[datetime]) -> list[datetime]:
-    """Map naive New York bar starts to naive UTC instants (#1386).
-
-    The repeated fall-back hour is resolved by response order: FMP sends a
-    time-ordered series, so within one fall-back night the clock running
-    backwards (or repeating) marks the start of the second, standard-time
-    hour. Bars before that point, or with no earlier repeat in the batch,
-    keep the first (daylight-time) reading.
+def _read_cached_rows(
+    symbol: str,
+    interval: str,
+    start: datetime,
+    end_exclusive: datetime,
+    include_extended: bool,
+    *,
+    state: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read cached rows in ``[start, end_exclusive)``, ordered by UTC instant."""
+    state = state or _ts_utc_state()
+    sql = """
+    SELECT symbol, interval_type, ts,
+           open_price, high_price, low_price, close_price, volume,
+           is_extended, is_valid
+    FROM equity_intraday_historical
+    WHERE symbol = %s
+      AND interval_type = %s
+      AND ts >= %s
+      AND ts < %s
+      AND (%s = TRUE OR is_extended = FALSE)
+    ORDER BY ts ASC
     """
-    order = list(range(len(stamps)))
-    if len(stamps) > 1 and stamps[0] > stamps[-1]:
-        order.reverse()
-    folds = [0] * len(stamps)
-    second_hour_dates: set = set()
-    prev: datetime | None = None
-    for i in order:
-        ts = stamps[i]
-        if _is_ambiguous(ts):
-            if ts.date() in second_hour_dates:
-                folds[i] = 1
-            elif (
-                prev is not None
-                and prev.date() == ts.date()
-                and _is_ambiguous(prev)
-                and ts <= prev
-            ):
-                second_hour_dates.add(ts.date())
-                folds[i] = 1
-        prev = ts
-    return [
-        ts.replace(tzinfo=_NEW_YORK, fold=fold)
-        .astimezone(timezone.utc)
-        .replace(tzinfo=None)
-        for ts, fold in zip(stamps, folds)
-    ]
+    if state != "old":
+        sql = sql.replace("is_valid\n", "is_valid, ts_utc\n", 1)
+    rows = list(
+        execute_query(sql, (symbol, interval, start, end_exclusive, include_extended))
+        or []
+    )
+    if all(isinstance(row.get("ts"), datetime) for row in rows):
+        rows.sort(key=_utc_sort_key)
+    return rows
 
 
 def _warn_fallback_collisions(
@@ -814,8 +768,12 @@ def _has_continuous_gap(
     symbol: str,
     now: datetime,
     check_end_edge: bool = True,
+    utc: bool = False,
 ) -> bool:
     """Gap check for 24h assets: bars every ``delta`` while the market is open.
+
+    ``utc`` (set once the table is keyed on ``ts_utc``, #1386) measures
+    interior holes between UTC instants, so a lost fall-back hour is a hole.
 
     Crypto is open continuously. Forex skips its closures (weekly, plus the
     New Year window). The grid is anchored at midnight, like the bars FMP
@@ -843,6 +801,8 @@ def _has_continuous_gap(
         _floor_to_grid(now, delta),
     )
     timestamps = [row["date"] for row in rows]
+    # Forex is closed over the fall-back night; only crypto needs UTC holes.
+    utc_keys = _utc_keys(timestamps) if utc and not forex else None
 
     def shortfall(earlier: datetime, later: datetime) -> timedelta:
         """Missing time between two instants: open, non-thin time for forex."""
@@ -854,11 +814,18 @@ def _has_continuous_gap(
         return True
     if check_end_edge and shortfall(timestamps[-1], expected_last) > tolerances.end:
         return True
-    for current, following in zip(timestamps, timestamps[1:]):
+    for i, (current, following) in enumerate(zip(timestamps, timestamps[1:])):
         expected_next = current + delta
         if forex and forex_is_closed(expected_next):
             expected_next = forex_next_open(expected_next)
-        if shortfall(expected_next, following) > tolerances.interior:
+        # Migrated table (#1386): both fall-back hours can be cached, so a
+        # missing repeat hour is a real hole in elapsed UTC time.
+        hole = (
+            utc_keys[i + 1] - (utc_keys[i] + delta)
+            if utc_keys is not None
+            else shortfall(expected_next, following)
+        )
+        if hole > tolerances.interior:
             return True
     return False
 
