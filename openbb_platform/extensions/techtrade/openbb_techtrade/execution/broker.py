@@ -99,6 +99,9 @@ def _fill_timestamp(candle: object) -> datetime:
     raw = _get(candle, "timestamp")
     if raw is None:
         raw = _get(candle, "date")
+    if raw is None:
+        # fmp_trading's IntradayBar names its bar-start stamp ``ts``.
+        raw = _get(candle, "ts")
     raw = _coerce_temporal(raw)
     if isinstance(raw, datetime):
         localized = raw if raw.tzinfo is not None else raw.replace(tzinfo=_MARKET_TZ)
@@ -109,7 +112,7 @@ def _fill_timestamp(candle: object) -> datetime:
         )
         return close.astimezone(timezone.utc)
     raise ValueError(
-        "Bar must carry a 'timestamp' (datetime) or 'date' (date) for the fill stamp."
+        "Bar must carry a 'timestamp' / 'ts' (datetime) or 'date' (date) for the fill stamp."
     )
 
 

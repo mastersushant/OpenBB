@@ -1,6 +1,11 @@
 # openbb-fmp-trading
 
+![version](https://img.shields.io/badge/version-0.1.0-blue)
+![python](https://img.shields.io/badge/python-3.10--3.13-blue)
+![license](https://img.shields.io/badge/license-AGPL--3.0-green)
+
 Intraday day-trading automation extension for the OpenBB Platform.
+See [CHANGELOG.md](CHANGELOG.md) for delivered features.
 
 Deterministic execution core (Phase 2) with an opt-in agentic discovery
 layer (Phase 3, `[agent]` extra) and post-session reporting + replay
@@ -20,7 +25,7 @@ layer (Phase 3, `[agent]` extra) and post-session reporting + replay
 | Phase 1 — Core primitives | ✅ | `openbb_core_journal`, RiskManager (8 gates), BandwidthMeter, doctor |
 | Phase 2 — Market-hours execution | ✅ | Tier-1 caching, `IntradaySession`, tick loop, flat-by-close, AC-1/5/6 |
 | Phase 3 — Agentic discovery | ✅ | `[agent]` extra, PreOpen + PostClose turns, MCP server (closes #84 + #85) |
-| Phase 4 — AlertManager | ⏸️ | Deferred |
+| Phase 4 — AlertManager | ✅ | Price/percent/volume alerts, alert CLI + router, NG7 dual sink |
 | Phase 5 — Reporting + polish | ✅ | `report()` (MD + XLSX + JSON), `replay()`, README |
 | Phase 6 — Validation, launch | ⏸️ | Backtest bridge, live-integration validation |
 
@@ -32,6 +37,9 @@ pip install -e openbb_platform/extensions/fmp_trading
 
 # With the [agent] extra (adds Claude backend + MCP server + Jinja narrator)
 pip install -e "openbb_platform/extensions/fmp_trading[agent]"
+
+# Optional extras: [xlsxwriter] richer Excel engine, [validation] backtest bridge
+pip install -e "openbb_platform/extensions/fmp_trading[xlsxwriter,validation]"
 ```
 
 Both trigger the platform rebuild (`obb.build()`) automatically.

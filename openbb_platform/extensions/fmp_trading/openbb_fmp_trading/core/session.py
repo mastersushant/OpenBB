@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from openbb_fmp_trading.models.journal_events import (
@@ -38,6 +39,26 @@ def _utc_now_stamp() -> str:
     return datetime.now(timezone.utc).strftime("s%Y%m%d%H%M%S")
 
 
+def _order_ref(order, fill) -> str | None:
+    """Return the identifier tying an order to its fill.
+
+    techtrade ``Order`` carries no ref; the paper broker stamps each ``Fill``
+    with ``order_ref = f"{symbol}:{intent}"``. Prefer the fill's value, else
+    derive the same key from the order so unfilled orders journal one too.
+    """
+    ref = getattr(fill, "order_ref", None) or getattr(order, "ref", None)
+    if ref:
+        return str(ref)
+    symbol = getattr(order, "symbol", None)
+    intent = getattr(order, "intent", None)
+    return f"{symbol}:{intent}" if symbol and intent else None
+
+
+#: Fill sides that add to the position; `sell` / `sell_short` subtract.
+_LONG_SIDES = frozenset({"buy", "buy_to_cover"})
+_SHORT_SIDES = frozenset({"sell", "sell_short"})
+
+
 @dataclass
 class IntradaySession:
     """Market-hours state machine — see module docstring for chokepoint contract."""
@@ -50,6 +71,13 @@ class IntradaySession:
     session_id: str = field(default_factory=_utc_now_stamp)
     _ticks_processed: int = 0
     _flat_window_open: bool = False
+    # Signed position book (+long / -short) derived from the fills this
+    # session received. techtrade `PaperBroker` is stateless by design
+    # (`positions()` is always `[]`), so the session, as the sole
+    # `broker.submit()` caller, is the one place that sees every fill.
+    _positions: dict[str, Decimal] = field(default_factory=dict)
+    #: Force-close attempts that raised; surfaced in the SessionEndEvent.
+    force_close_failures: list[dict[str, str]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Emit SessionStartEvent as soon as the session is constructed.
@@ -88,7 +116,8 @@ class IntradaySession:
 
     def close(self, flat_at_close: bool) -> None:
         """Emit SessionEndEvent. Called by the session runner at market close
-        or on abnormal shutdown."""
+        or on abnormal shutdown.
+        """
         self.journal.write(
             SessionEndEvent(
                 ts=datetime.now(timezone.utc),
@@ -96,12 +125,40 @@ class IntradaySession:
                 payload={
                     "flat_at_close": flat_at_close,
                     "total_ticks": self._ticks_processed,
+                    "open_positions": {
+                        sym: str(qty) for sym, qty in self.open_positions().items()
+                    },
+                    "force_close_failures": list(self.force_close_failures),
                 },
             )
         )
 
+    def open_positions(self) -> dict[str, Decimal]:
+        """Return the non-flat signed positions (+long / -short) from booked fills."""
+        return {sym: qty for sym, qty in self._positions.items() if qty != 0}
+
+    def _book_fill(self, fill: Any) -> None:
+        """Apply a broker fill to the session's signed position book.
+
+        Only fills with a known side and a numeric quantity are booked, so a
+        malformed fill can never corrupt the book with a guessed sign.
+        """
+        side = getattr(fill, "side", None)
+        symbol = getattr(fill, "symbol", None)
+        raw_qty = getattr(fill, "quantity", None)
+        if not isinstance(symbol, str) or side not in _LONG_SIDES | _SHORT_SIDES:
+            return
+        if not isinstance(raw_qty, (Decimal, int, float, str)):
+            return
+        try:
+            qty = Decimal(str(raw_qty))
+        except InvalidOperation:
+            return
+        signed = qty if side in _LONG_SIDES else -qty
+        self._positions[symbol] = self._positions.get(symbol, Decimal(0)) + signed
+
     def _process_signal(self, plan: Any, tick: Any) -> list[Any]:
-        """The ONLY caller of ``self.broker.submit()`` in the entire codebase.
+        """Run one plan through risk and the broker (the ONLY ``broker.submit()`` caller).
 
         Chokepoint contract (PRD §8.6 / P7): every proposed order funnels
         through ``RiskManager.propose_trade()`` here — no other path submits.
@@ -127,7 +184,7 @@ class IntradaySession:
 
         Args:
             plan:  A TradePlan-like object with ``.symbol``, ``.intent``, and
-                   ``.orders`` (each order has ``.ref``, ``.symbol``, ``.qty``,
+                   ``.orders`` (each order has ``.symbol``, ``.qty``,
                    ``.intent``). We don't type this strictly here so the
                    session stays decoupled from ``openbb_techtrade`` schema
                    churn — the chokepoint invariant is what matters.
@@ -166,26 +223,37 @@ class IntradaySession:
 
         for order in plan.orders:
             fill = self.broker.submit(order, bar=latest_bar)
+            order_ref = _order_ref(order, fill)
             order_event = OrderEvent(
                 ts=tick.ts,
                 session_id=self.session_id,
                 payload={
-                    "order_ref": getattr(order, "ref", None),
+                    "order_ref": order_ref,
                     "symbol": getattr(order, "symbol", None),
-                    "qty": str(getattr(order, "qty", "")),
+                    "side": getattr(order, "side", None),
+                    "qty": str(getattr(order, "qty", getattr(order, "quantity", ""))),
                     "intent": getattr(order, "intent", None),
                 },
             )
             events.append(order_event)
             self.emit(order_event)
             if fill is not None:
+                self._book_fill(fill)
                 fill_event = FillEvent(
                     ts=tick.ts,
                     session_id=self.session_id,
                     payload={
-                        "order_ref": getattr(order, "ref", None),
+                        "order_ref": order_ref,
+                        # symbol/side are additive (#147): the PositionLedger
+                        # needs them and real fills carry both.
+                        "symbol": getattr(fill, "symbol", None)
+                        or getattr(order, "symbol", None),
+                        "side": getattr(fill, "side", None)
+                        or getattr(order, "side", None),
                         "fill_price": str(getattr(fill, "price", "")),
-                        "fill_qty": str(getattr(fill, "qty", "")),
+                        "fill_qty": str(
+                            getattr(fill, "qty", getattr(fill, "quantity", ""))
+                        ),
                         "commission": str(getattr(fill, "commission", "")),
                     },
                 )

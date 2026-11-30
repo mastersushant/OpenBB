@@ -24,9 +24,14 @@ call will be picked up by ``LiveDataProvider`` because it dispatches
 through the module attribute at call time.
 """
 
+# Lazy ``obb`` imports are the deliberate monkeypatch seams described above, and
+# the session's ``_process_signal`` is the broker chokepoint this loop drives.
+# pylint: disable=import-outside-toplevel,protected-access
+
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from openbb_fmp_trading.core.data_provider import (
@@ -59,9 +64,7 @@ def run_tick(
         provider = DEFAULT_LIVE_PROVIDER
 
     events: list[Any] = []
-    quotes = provider.fetch_batch_quote(
-        session.plan.watchlist, provider="fmp_cached"
-    )
+    quotes = provider.fetch_batch_quote(session.plan.watchlist, provider="fmp_cached")
     tick = _build_tick_data(session, tick_ts, quotes, provider)
     tick_event = TickEvent(
         ts=tick_ts,
@@ -87,6 +90,7 @@ def run_tick(
     # and route them through _process_signal (the chokepoint) so the same
     # RiskManager + journal path applies — no bypass.
     from openbb_fmp_trading.core.flat_by_close import WindowState, enter_flat_window
+
     window = enter_flat_window(tick_ts)
     if window == WindowState.FORCE_CLOSE:
         events.extend(_force_close_positions(session, tick))
@@ -179,7 +183,9 @@ def _run_techtrade_signals(plan: Any, tick: Any) -> list[Any]:
     from openbb import obb
 
     result = obb.techtrade.signals(
-        symbols=plan.watchlist, preset=plan.preset, bars=tick.bars_recent,
+        symbols=plan.watchlist,
+        preset=plan.preset,
+        bars=tick.bars_recent,
     )
     return list(result.results)
 
@@ -224,8 +230,10 @@ def _build_tick_data(
     )
 
 
-def _is_signal_bar_close(tick_ts: datetime, preset: str) -> bool:
-    """True when tick_ts lands on a 5-min bar close (default preset cadence).
+def _is_signal_bar_close(
+    tick_ts: datetime, preset: str  # pylint: disable=unused-argument
+) -> bool:
+    """Return True when tick_ts lands on a 5-min bar close (default preset cadence).
 
     Presets may override this in the future (e.g. 1-min for scalping,
     15-min for slower confluence). Keeping the preset arg in the signature
@@ -247,80 +255,140 @@ def _to_float_or_none(v: Any) -> float | None:
         return None
 
 
+def _open_positions(session: Any) -> list[tuple[Any, Any]]:
+    """Return ``(symbol, signed_qty)`` pairs to flatten.
+
+    A stateful broker that reports positions is authoritative. The techtrade
+    ``PaperBroker`` is stateless by design (``positions()`` is always ``[]``),
+    so when the broker reports nothing the session's own fill-derived book is
+    used instead.
+    """
+    broker: Any = getattr(session, "broker", None)
+    reported = list(broker.positions() or []) if hasattr(broker, "positions") else []
+    if reported:
+        return [(getattr(p, "symbol", None), getattr(p, "qty", None)) for p in reported]
+    if hasattr(session, "open_positions"):
+        return list(session.open_positions().items())
+    return []
+
+
 def _force_close_positions(session: Any, tick: Any) -> list[Any]:
     """Route every open position through _process_signal as a synthetic exit.
 
     Called during the FORCE_CLOSE window (P4). We do NOT bypass
-    _process_signal — the whole point of the chokepoint is that even
-    end-of-day flatten operations go through RiskManager (which will
-    approve exits regardless of gates that block opens).
+    _process_signal: even end-of-day flatten operations go through the
+    RiskManager (which approves exits regardless of gates that block opens).
 
-    Position source: ``session.broker.positions()`` returns an iterable of
-    Position-like objects with ``.symbol`` and ``.qty`` (signed: positive=long,
-    negative=short). Each becomes a one-order synthetic plan.
+    Position source: see :func:`_open_positions` (signed qty: positive=long,
+    negative=short). Each becomes a one-order plan holding a REAL techtrade
+    ``Order``: a market ``sell`` for a long, a market ``buy_to_cover`` for a
+    short, for the full open quantity.
 
-    Duplicate-order guard (security-review HIGH #2): once we've queued a
-    force-close for ``(symbol, session-date)`` during this session, we skip
-    subsequent ticks for the same symbol. Without this, every tick in the
-    FORCE_CLOSE window (12+ per minute at 5s cadence) would resubmit exit
-    orders and stack up duplicates in the broker's order queue.
+    Duplicate-order guard (security-review HIGH #2): once a force-close for
+    ``(symbol, session-date)`` went through the chokepoint, later ticks skip
+    it, so the 5-second FORCE_CLOSE cadence cannot stack duplicate exits.
 
-    Partial-failure isolation (security-review MEDIUM #3): each per-position
-    _process_signal call is wrapped in try/except so one bad symbol cannot
-    prevent flattening the rest of the book. Failures are journaled as
-    VetoEvent-like entries via the standard log path in the session.
+    Partial-failure isolation (security-review MEDIUM #3): each symbol is
+    attempted independently. A failure is logged at ERROR and recorded in
+    ``session.force_close_failures`` (surfaced in the SessionEndEvent); the
+    symbol is retried on the next tick. A RiskManager veto or a missing
+    fill counts as a failure too: the symbol is only marked done once every
+    closing order filled. Failures are kept one entry per symbol (latest
+    error plus an ``attempts`` count), not one per tick.
     """
-    import logging
-    from types import SimpleNamespace
+    import logging  # pylint: disable=import-outside-toplevel
+
+    from openbb_techtrade.models import (  # pylint: disable=import-outside-toplevel
+        Order,
+    )
+
+    from openbb_fmp_trading.core.risk_manager import (  # pylint: disable=import-outside-toplevel
+        ClosePlan,
+    )
 
     logger = logging.getLogger(__name__)
 
     events: list[Any] = []
-    if not hasattr(session, "broker") or not hasattr(session.broker, "positions"):
-        return events
-
-    # Session-scoped idempotency ledger. Attribute-hasattr keeps the check
-    # backward-compatible with any IntradaySession stubs in tests that don't
-    # pre-populate the field.
     if not hasattr(session, "_forceclose_done"):
-        session._forceclose_done = set()  # type: ignore[attr-defined]
-
+        session._forceclose_done = set()  # pylint: disable=protected-access
     session_date = tick.ts.date() if hasattr(tick, "ts") else None
 
-    positions = list(session.broker.positions() or [])
-    for pos in positions:
-        qty = getattr(pos, "qty", None)
-        symbol = getattr(pos, "symbol", None)
+    for symbol, qty in _open_positions(session):
         if not symbol or qty is None or qty == 0:
             continue
-
-        # Skip symbols already queued for force-close this session-date
         dedup_key = (symbol, session_date)
-        if dedup_key in session._forceclose_done:
+        if dedup_key in session._forceclose_done:  # pylint: disable=protected-access
             continue
 
         exit_intent = "CLOSE_LONG" if qty > 0 else "CLOSE_SHORT"
-        exit_order = SimpleNamespace(
-            ref=f"forceclose-{symbol}",
-            symbol=symbol,
-            qty=abs(qty),
-            intent=exit_intent,
-        )
-        exit_plan = SimpleNamespace(
-            symbol=symbol,
-            intent=exit_intent,
-            orders=[exit_order],
-        )
         try:
-            events.extend(session._process_signal(exit_plan, tick))
-            # Only mark done after a successful chokepoint call. If the
-            # RiskManager unexpectedly vetoes (shouldn't for exits, but
-            # defense-in-depth), we still want to retry next tick.
-            session._forceclose_done.add(dedup_key)
-        except Exception as exc:  # noqa: BLE001 — end-of-day: never propagate
-            logger.warning(
-                "force-close for symbol=%s failed: %s; continuing with rest of book",
-                symbol,
-                exc,
+            position_qty = Decimal(str(qty))
+            exit_order = Order(
+                symbol=symbol,
+                side="sell" if qty > 0 else "buy_to_cover",
+                quantity=abs(position_qty),
+                order_type="market",
+                intent="exit_time",
             )
+            exit_plan = ClosePlan(
+                symbol=symbol,
+                intent=exit_intent,
+                position_qty=position_qty,
+                orders=[exit_order],
+            )
+            result = session._process_signal(  # pylint: disable=protected-access
+                exit_plan, tick
+            )
+            events.extend(result)
+            problem = _close_result_problem(result, len(exit_plan.orders))
+            if problem is not None:
+                raise RuntimeError(problem)
+            session._forceclose_done.add(dedup_key)  # pylint: disable=protected-access
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            # End of day: never propagate, but never fail silently either.
+            logger.error(
+                "FORCE-CLOSE FAILED for symbol=%s qty=%s: %s; position left open",
+                symbol,
+                qty,
+                exc,
+                exc_info=True,
+            )
+            _record_force_close_failure(session, symbol, qty, tick, exc)
     return events
+
+
+def _close_result_problem(events: list[Any], n_orders: int) -> str | None:
+    """Return why a force-close attempt did not fully fill, or None."""
+    for event in events:
+        if getattr(event, "event_type", None) == "veto":
+            payload = getattr(event, "payload", None) or {}
+            return (
+                f"rejected by {payload.get('reason_code')} "
+                f"({payload.get('gate')}): {payload.get('reason')}"
+            )
+    fills = sum(1 for e in events if getattr(e, "event_type", None) == "fill")
+    if fills < n_orders:
+        return f"only {fills} of {n_orders} closing orders filled"
+    return None
+
+
+def _record_force_close_failure(
+    session: Any, symbol: Any, qty: Any, tick: Any, exc: Exception
+) -> None:
+    """Keep one failure entry per symbol: latest error plus attempt count."""
+    failures = getattr(session, "force_close_failures", None)
+    if not isinstance(failures, list):
+        return
+    entry = {
+        "symbol": str(symbol),
+        "qty": str(qty),
+        "ts": str(getattr(tick, "ts", "")),
+        "error": f"{type(exc).__name__}: {exc}",
+        "attempts": "1",
+    }
+    for existing in failures:
+        if existing.get("symbol") == entry["symbol"]:
+            entry["attempts"] = str(int(existing.get("attempts", "1")) + 1)
+            existing.update(entry)
+            return
+    failures.append(entry)
