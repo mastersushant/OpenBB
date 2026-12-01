@@ -9,7 +9,7 @@ Features:
     - Creates sp500_constituents table if needed (no database creation)
     - Reads from sp500_constituents table in MySQL
     - Configurable cache TTL (default: 7 days for constituent lists)
-    - Supports sp500, dowjones, nasdaq indices
+    - Supports sp500, dowjones, nasdaq indices; iwm / acwi via ETF holdings (#186)
     - Historical additions/removals support
     - Falls back to direct FMP API call on DB errors
     - populate_cache() for seeding from API or another database
@@ -77,8 +77,13 @@ class FMPCachedIndexConstituentsQueryParams(IndexConstituentsQueryParams):
     Source: https://site.financialmodelingprep.com/developer/docs#sp-500
     """
 
-    symbol: Literal["dowjones", "sp500", "nasdaq"] = Field(
+    symbol: Literal["dowjones", "sp500", "nasdaq", "iwm", "acwi"] = Field(
         default="sp500",
+        description=(
+            "Index to retrieve. 'iwm' (Russell 2000) and 'acwi' (MSCI ACWI) "
+            "have no FMP constituents endpoint and are sourced from the "
+            "holdings of the IWM / ACWI ETFs (#186)."
+        ),
     )
     historical: bool = Field(
         default=False,
@@ -127,6 +132,13 @@ class FMPCachedIndexConstituentsData(IndexConstituentsData):
     founded: dateType | str | None = Field(
         default=None,
         description="When the company was founded.",
+    )
+    weight: float | None = Field(
+        default=None,
+        description=(
+            "Portfolio weight in percent (0-100); only set for ETF-sourced "
+            "indices (iwm, acwi)."
+        ),
     )
     removed_symbol: str | None = Field(
         default=None,
@@ -687,6 +699,53 @@ async def _fetch_from_fmp_api(
 # ---------------------------------------------------------------------------
 
 
+# Indices FMP has no constituents endpoint for; map to the proxy ETF whose
+# holdings (durable ``etf_holdings`` store, per-ETF key) define the index.
+ETF_PROXY_INDICES = {"iwm": "IWM", "acwi": "ACWI"}
+
+
+async def _fetch_from_etf_holdings(
+    query: FMPCachedIndexConstituentsQueryParams,
+    credentials: dict[str, str] | None,
+    **kwargs: Any,
+) -> list[dict[str, Any]]:
+    """Source iwm/acwi constituents from the proxy ETF's holdings (#186)."""
+    from openbb_fmp.models.etf_holdings import (
+        FMPEtfHoldingsQueryParams,
+    )
+
+    from openbb_fmp_cached.models.etf_holdings import FMPCachedEtfHoldingsFetcher
+
+    etf = ETF_PROXY_INDICES[query.symbol]
+    holdings = await FMPCachedEtfHoldingsFetcher.aextract_data(
+        FMPEtfHoldingsQueryParams(symbol=etf), credentials, **kwargs
+    )
+    holdings = list(holdings or [])
+    out = [
+        {
+            "symbol": str(h["symbol"]).strip().upper(),
+            "name": h.get("name"),
+            "weight": h.get("weight"),
+        }
+        for h in holdings
+        if h.get("symbol") and str(h["symbol"]).strip()
+    ]
+    if not holdings:
+        logger.warning(
+            "index_constituents %s: %s holdings came back empty from every tier",
+            query.symbol,
+            etf,
+        )
+    elif not out:
+        logger.warning(
+            "index_constituents %s: dropped all %d %s holdings (no symbol)",
+            query.symbol,
+            len(holdings),
+            etf,
+        )
+    return out
+
+
 class FMPCachedIndexConstituentsFetcher(
     Fetcher[
         FMPCachedIndexConstituentsQueryParams,
@@ -715,6 +774,14 @@ class FMPCachedIndexConstituentsFetcher(
             fmp_credentials = {"fmp_api_key": credentials["fmp_cached_api_key"]}
         else:
             fmp_credentials = credentials  # type: ignore[assignment]
+
+        if query.symbol in ETF_PROXY_INDICES:
+            if query.historical:
+                raise ValueError(
+                    f"historical constituents are not available for "
+                    f"'{query.symbol}' (ETF-holdings sourced, #186)"
+                )
+            return await _fetch_from_etf_holdings(query, credentials, **kwargs)
 
         # Historical queries always go to API (not cached)
         if query.historical:
