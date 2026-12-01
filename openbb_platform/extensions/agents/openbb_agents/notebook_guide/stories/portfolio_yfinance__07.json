@@ -4,7 +4,7 @@
   "family": "portfolio/07",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/07-offline-recording-and-end-to-end.ipynb",
-  "source_sha256": "f1a250dc450ba23de2814775a5e22cb258d67979a5e1ce4d068f4f8f0c72d83d",
+  "source_sha256": "41bff15b1c8bfbb24bb86299a4fa704d2f0bb6ac0f722501da659ff5948d07e3",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

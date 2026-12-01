@@ -4,7 +4,7 @@
   "family": "portfolio/06",
   "variant": "portfolio",
   "notebook_path": "notebooks/portfolio/06-backtest-and-validation.ipynb",
-  "source_sha256": "1e1596f71636a6bae852d3cbfdcf96722af647287f0bc1fff1e4125d2323ec44",
+  "source_sha256": "57e2e25c9c4415bbd1a2fc53a66239b169d9c4bf20fd6ef138384834cb20911b",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

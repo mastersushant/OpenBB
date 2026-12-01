@@ -4,7 +4,7 @@
   "family": "portfolio/02",
   "variant": "portfolio",
   "notebook_path": "notebooks/portfolio/02-single-name-deep-dive.ipynb",
-  "source_sha256": "b21477fd232fb7eed525e7663c78ac6c3a16394cb6e2ef4bf8339da1de03c0bf",
+  "source_sha256": "8e56a1c669bd8da78834f08d66c8f238b1c7252e31c5baa5789d044c308d48b7",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

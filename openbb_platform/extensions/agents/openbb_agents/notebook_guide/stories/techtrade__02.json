@@ -4,7 +4,7 @@
   "family": "techtrade/02",
   "variant": "techtrade",
   "notebook_path": "notebooks/techtrade/02-morning-scan.ipynb",
-  "source_sha256": "4cbfbc560ad5b7ecd943d0cb70f8864ba821671f3ede4895a8908198000e693b",
+  "source_sha256": "adb0da1af8b306aa8449106ca6f98b068842efbc5c2aaa746b805dd450cace58",
   "stages": [
     {
       "id": "learning-objectives",

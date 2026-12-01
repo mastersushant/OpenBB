@@ -4,7 +4,7 @@
   "family": "portfolio/03",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/03-basket-xray-and-risk.ipynb",
-  "source_sha256": "044c5b46e5faa609051ec67e517a3f8ac83a3e811280ee3ba76321de4ac1efa0",
+  "source_sha256": "44da3e86d3988cfae40fce82212441f7c471e983a58c67003ca14ae2026ed69c",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

@@ -4,7 +4,7 @@
   "family": "portfolio/08",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/08-analyst-recommendations-basket.ipynb",
-  "source_sha256": "d74a1d7cde70101da86f52a9164ffe60ca480e5dbc2261404ed366f99d4a0915",
+  "source_sha256": "6d9ab9abd2c56708a699d8b15c93e5fd2f80c6006e718963224427d3eb4d2ddc",
   "stages": [
     {
       "id": "where-this-notebook-fits-track-b",

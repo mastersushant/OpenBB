@@ -4,7 +4,7 @@
   "family": "portfolio/04",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/04-events-and-smart-money.ipynb",
-  "source_sha256": "98816d11c8afd40409e0596bdf9d48244c6e4cc49812a2ea245c06c3d945d0e2",
+  "source_sha256": "77079307213e41816f7d0e43d2678591cde7f572f1ee1a86cb7b94f35730b9f0",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

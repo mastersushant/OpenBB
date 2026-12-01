@@ -4,7 +4,7 @@
   "family": "portfolio/01",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/01-getting-started-and-providers.ipynb",
-  "source_sha256": "04a0b52f38688f156ee1b0ee8b4ba361f8bd536401f8d5443ddeab9dbbd08bdf",
+  "source_sha256": "59f48b394559d61f6b200fa811c5b1a9623a718694d3f2da34bb3e81cd641627",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

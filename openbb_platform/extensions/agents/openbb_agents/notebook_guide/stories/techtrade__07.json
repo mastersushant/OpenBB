@@ -52,7 +52,7 @@
         "1-why-t5-is-file-drop-manual-placement"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_order_batch"
       ],
       "inputs": [],
       "outputs": [
@@ -74,7 +74,7 @@
         "2-orderticket-the-executable-unit"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_order_batch"
       ],
       "inputs": [],
       "outputs": [
@@ -94,7 +94,7 @@
         "3-orderbatch-a-set-of-tickets-provenance"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_batch_artifacts"
       ],
       "inputs": [],
       "outputs": [

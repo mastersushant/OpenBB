@@ -4,7 +4,7 @@
   "family": "techtrade/03",
   "variant": "techtrade",
   "notebook_path": "notebooks/techtrade/03-single-position-deep-dive.ipynb",
-  "source_sha256": "9d208608c8436e085963a23418a5cc09d8ca19cda6f76c23c34b98db65c7870a",
+  "source_sha256": "f6fc1be1f618bf98a3f88f014d3f54d71772ef634e657d31c4e1c200ae707efe",
   "stages": [
     {
       "id": "learning-objectives",

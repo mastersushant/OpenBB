@@ -224,7 +224,7 @@ REVIEWED_BINDINGS: dict[tuple[str, str], tuple[tuple[str, ...], bool]] = {
             ),
             (
                 "portfolio/05",
-                "3-what-if-diff-pr-905-https-github-com-rashmijain02",
+                "3-what-if-diff-pr-legacy-issue-905",
                 (_WHATIF,),
             ),
             ("portfolio/05", "4-reading-a-what-if", (_WHATIF,)),
@@ -497,8 +497,73 @@ JOB_BINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
         _INDICATOR_CONFIG,
     ),
 }
+
+_SB_CREATE = "platform:story_paper_sandbox_create"
+_SB_LIST = "platform:story_paper_sandbox_list"
+_SB_STATE = "platform:story_paper_state"
+_PREPARE = "platform:story_paper_prepare"
+_REQUEST = "platform:story_paper_request"
+_APPLY = "platform:story_paper_apply"
+_ORDER_BATCH = "platform:story_paper_order_batch"
+_BATCH_ARTIFACTS = "platform:story_paper_batch_artifacts"
+# An approved action: prepare it, read its request, apply it once, read the
+# sandbox back. A person approves out of band; no tool does.
+_ACT = (_PREPARE, _REQUEST, _APPLY, _SB_STATE)
+# Reviewed in N09d (#238): the paper tools each stage needs in place of
+# story:paper. Every stage that still carries story:paper must be listed.
+# Building a batch and writing its artifacts submit nothing; only the
+# approved apply does.
+PAPER_BINDINGS: dict[tuple[str, str], tuple[str, ...]] = {
+    # Chapter 5 opens a Portfolio sandbox, places the seeded trades through the
+    # approval gate, then trips the low-buying-power alert in the same sandbox.
+    **{
+        (story, stage): (_SB_CREATE, *_ACT)
+        for story, stage in (
+            ("portfolio/05", "6-paper-blotter-placing-the-trades-without-capit"),
+            (
+                "portfolio_yfinance/05",
+                "5-paper-blotter-placing-trades-without-capital-c",
+            ),
+        )
+    },
+    ("portfolio/05", "7-low-bp-alert-deliberately-trigger-one"): _ACT,
+    ("portfolio_yfinance/05", "6-low-bp-alert-deliberately-trigger-one"): _ACT,
+    # Chapter 7 builds tickets and batches and writes the paired CSV and XLSX.
+    ("techtrade/07", "2-orderticket-the-executable-unit"): (_ORDER_BATCH,),
+    ("techtrade/07", "3-orderbatch-a-set-of-tickets-provenance"): (_ORDER_BATCH,),
+    ("techtrade/07", "4-writing-the-paired-csv-xlsx"): (_BATCH_ARTIFACTS,),
+    # Chapter 8 walks the paper engine: open it, submit, fill, cancel, restart.
+    ("techtrade/08", "2-opening-the-engine"): (_SB_CREATE, _SB_LIST),
+    **{
+        ("techtrade/08", stage): _ACT
+        for stage in (
+            "3-submit-a-batch-pending-orders",
+            "4-record-a-full-fill-on-order-1-filled",
+            "5-partial-fill-on-order-2-partial-then-filled",
+            "6-cancel-order-3-cancelled-then-idempotent",
+            "7-fifo-realized-p-l-a-two-lot-close",
+            "8-loud-rejection-matrix",
+        )
+    },
+    ("techtrade/08", "9-persistence-across-process-restart"): (_SB_LIST, _SB_STATE),
+    # Chapter 9 runs plan to fills: batch, artifacts, checklist, submit, fills.
+    ("techtrade/09", "2-compose-the-orderbatch"): (_ORDER_BATCH,),
+    ("techtrade/09", "3-write-the-artifact"): (_BATCH_ARTIFACTS,),
+    ("techtrade/09", "4-print-the-operator-s-type-this-at-fidelity-che"): (
+        _ORDER_BATCH,
+    ),
+    ("techtrade/09", "5-submit-the-batch-to-the-paper-engine"): (_SB_CREATE, *_ACT),
+    ("techtrade/09", "6-simulate-the-operator-s-fidelity-workflow"): _ACT,
+    ("techtrade/09", "7-position-p-l-after-the-fills"): (_SB_STATE,),
+    ("techtrade/09", "8-partial-close-scenario-take-profit-on-msft"): _ACT,
+    ("techtrade/09", "9-end-of-day-review"): (_SB_STATE,),
+}
 # Planned bridges whose stages are each bound by a reviewed table.
-REVIEWED_BRIDGES = {"story:artifacts": ARTIFACT_BINDINGS, "story:jobs": JOB_BINDINGS}
+REVIEWED_BRIDGES = {
+    "story:artifacts": ARTIFACT_BINDINGS,
+    "story:jobs": JOB_BINDINGS,
+    "story:paper": PAPER_BINDINGS,
+}
 
 KIND_BY_CAPABILITY = {
     "story:paper": "paper",
@@ -531,6 +596,7 @@ ANALYSIS_TOOL_PREFIXES = (
 PRIVATE_TOOL_PREFIXES = ("portfolio_portfolio_", "portfolio_espp_")
 ARTIFACT_TOOL_PREFIXES = ("story_artifact_",)
 JOB_TOOL_PREFIXES = ("story_job_",)
+PAPER_TOOL_PREFIXES = ("story_paper_",)
 # Imports whose stage is an opt-in personal-data step, never mandatory.
 OPTIONAL_IMPORTS = frozenset({"portfolio_snapshot_importer"})
 _HEADING = re.compile(r"^##\s+(.+?)\s*$")
@@ -594,6 +660,8 @@ def _capability_kind(name: str) -> str:
             return "artifact"
         if tool.startswith(JOB_TOOL_PREFIXES):
             return "job"
+        if tool.startswith(PAPER_TOOL_PREFIXES):
+            return "paper"
         return "analysis" if tool.startswith(ANALYSIS_TOOL_PREFIXES) else "retrieval"
     return "analysis"
 
@@ -815,6 +883,8 @@ def build_catalog(manifests: list[dict]) -> dict:
     for tool in sorted(tools):
         if tool.startswith(ARTIFACT_TOOL_PREFIXES):
             access = "artifact"
+        elif tool.startswith(PAPER_TOOL_PREFIXES):
+            access = "paper"
         elif tool.startswith(ANALYSIS_TOOL_PREFIXES + JOB_TOOL_PREFIXES):
             access = "analysis"
         elif tool.startswith(PRIVATE_TOOL_PREFIXES):

@@ -4,7 +4,7 @@
   "family": "portfolio/06",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/06-backtest-and-validation.ipynb",
-  "source_sha256": "37e3dff7176e77ffb4072d799a5f86b0b629f475457654cb423262c6f48c88ef",
+  "source_sha256": "40e0dfd9fc67cd6fd0f83715083f5ebf01438355c16478903eb788d6714de02b",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",
