@@ -6635,3 +6635,107 @@ class TestReverseDcfBoundaryClamp:
         ), f"interior root should be ~0.10 (not clamped to boundary); got {implied}"
         # Not a boundary edge
         assert -0.099 < implied < 0.299
+
+
+class TestEstimatesRevision3mPct:
+    """GH #91 / D1 — magnitude of the 3m consensus-EPS revision."""
+
+    NOW = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+
+    @staticmethod
+    def _hist(eps_base, eps_now, *, base_days=95):
+        """Two consensus snapshots (fmp_cached analyst-estimates shape)."""
+        now = TestEstimatesRevision3mPct.NOW
+        rows = []
+        for snap, eps in (
+            (now - datetime.timedelta(days=base_days), eps_base),
+            (now - datetime.timedelta(days=1), eps_now),
+        ):
+            for fy, mult in (("2026-09-30", 1.0), ("2027-09-30", 1.2)):
+                rows.append(
+                    {
+                        "snapshot_date": snap,
+                        "date": fy,
+                        "estimated_eps_avg": None if eps is None else eps * mult,
+                        "number_analysts_estimated_eps": 30,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _calc(self, df):
+        from stock_analysis import _compute_estimates_revision_3m_pct
+
+        return _compute_estimates_revision_3m_pct(df, now=self.NOW)
+
+    def test_positive_revision_magnitude(self):
+        assert self._calc(self._hist(10.0, 11.0)) == pytest.approx(10.0)
+
+    def test_negative_revision_magnitude(self):
+        assert self._calc(self._hist(10.0, 9.0)) == pytest.approx(-10.0)
+
+    def test_negative_baseline_narrowing_loss_is_positive(self):
+        assert self._calc(self._hist(-2.0, -1.0)) == pytest.approx(50.0)
+
+    def test_zero_baseline_none_and_warns(self, caplog):
+        with caplog.at_level("WARNING"):
+            assert self._calc(self._hist(0.0, 1.0)) is None
+        assert "unusable EPS" in caplog.text
+
+    def test_nan_eps_none_and_warns(self, caplog):
+        with caplog.at_level("WARNING"):
+            assert self._calc(self._hist(None, 1.0)) is None
+        assert "unusable EPS" in caplog.text
+
+    def test_empty_none_and_warns(self, caplog):
+        with caplog.at_level("WARNING"):
+            assert self._calc(pd.DataFrame()) is None
+        assert "empty/None" in caplog.text
+
+    def test_no_history_columns_none_and_warns(self, caplog):
+        df = pd.DataFrame({"date": ["2026-09-30"], "estimated_eps_avg": [1.0]})
+        with caplog.at_level("WARNING"):
+            assert self._calc(df) is None
+        assert "snapshot_date" in caplog.text
+
+    def test_no_baseline_snapshot_none_and_warns(self, caplog):
+        with caplog.at_level("WARNING"):
+            assert self._calc(self._hist(10.0, 11.0, base_days=30)) is None
+        assert "no snapshot at/before" in caplog.text
+
+    def test_flag_default_off(self):
+        assert AnalysisFeatureFlags().use_estimates_revision_magnitude is False
+        assert (
+            AnalysisFeatureFlags().as_dict()["use_estimates_revision_magnitude"]
+            is False
+        )
+
+    def _run_p1(self, monkeypatch, flag):
+        import sys
+        from unittest.mock import MagicMock
+
+        fake = MagicMock()
+        calls = []
+        fake.obb.equity.estimates.historical.side_effect = (
+            lambda **kw: calls.append(kw) or MagicMock()
+        )
+        monkeypatch.setitem(sys.modules, "openbb", fake)
+        import stock_analysis as sa
+
+        monkeypatch.setattr(
+            sa, "_compute_estimates_revision_3m_pct", lambda df, **k: 7.5
+        )
+        cfg = AnalysisConfig(
+            symbol="MSFT",
+            feature_flags=AnalysisFeatureFlags(use_estimates_revision_magnitude=flag),
+        )
+        return sa.phase1_company_profile(cfg), calls
+
+    def test_flag_off_invariance_no_fetch_and_none(self, monkeypatch):
+        p1, calls = self._run_p1(monkeypatch, False)
+        assert p1.estimates_revision_3m_pct is None
+        assert calls == []
+
+    def test_flag_on_wires_value_via_fmp_cached(self, monkeypatch):
+        p1, calls = self._run_p1(monkeypatch, True)
+        assert p1.estimates_revision_3m_pct == 7.5
+        assert calls and calls[0]["provider"] == "fmp_cached"
