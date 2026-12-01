@@ -152,12 +152,12 @@ def test_close_side_must_reduce_position():
         assert (d.verdict, d.reason_code) == ("REJECTED", "GX"), plan
 
 
-def test_bare_mapping_close_intent_without_position_rejected():
+def test_bare_mapping_close_intent_is_not_exempt_and_rejected():
     d = _risk_manager().propose_trade(
         {"symbol": "MSFT", "intent": "CLOSE_LONG", "notional": Decimal("1")},
         _tick(_FC_TS),
     )
-    assert (d.verdict, d.reason_code) == ("REJECTED", "GX")
+    assert (d.verdict, d.reason_code) == ("REJECTED", "G1")
 
 
 def test_rejected_close_is_failure_not_done_and_retried():

@@ -87,6 +87,8 @@ class IntradaySession:
         that ever existed — including ones that crash before their first
         tick. That guarantee is what makes the P7 golden-test replay work.
         """
+        # GX close_reduces_only checks closes against this session's own book.
+        self.risk_manager.position_book = self.open_positions
         self.journal.write(
             SessionStartEvent(
                 ts=datetime.now(timezone.utc),
