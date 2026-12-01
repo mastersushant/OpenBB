@@ -2043,3 +2043,83 @@ def test_fmp_executive_compensation_benchmark_fetcher(credentials=test_credentia
     fetcher = FMPExecutiveCompensationBenchmarkFetcher()
     result = fetcher.test({"year": 2023}, credentials)
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# #180 coverage-debt drain. Cassettes are copies of the recorded FMP
+# responses already used by the matching fmp_cached tests (same URLs).
+# ---------------------------------------------------------------------------
+@pytest.mark.record_http
+def test_fmp_aftermarket_quote_fetcher(credentials=test_credentials):
+    """Test FMP aftermarket quote fetcher (#180)."""
+    from openbb_fmp.models.aftermarket_quote import FMPAftermarketQuoteFetcher
+
+    fetcher = FMPAftermarketQuoteFetcher()
+    assert fetcher.test({"symbol": "AAPL"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_aftermarket_trade_fetcher(credentials=test_credentials):
+    """Test FMP aftermarket trade fetcher (#180)."""
+    from openbb_fmp.models.aftermarket_trade import FMPAftermarketTradeFetcher
+
+    fetcher = FMPAftermarketTradeFetcher()
+    assert fetcher.test({"symbol": "AAPL"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_equity_intraday_historical_fetcher(credentials=test_credentials):
+    """Test FMP equity intraday historical fetcher (#180)."""
+    from datetime import datetime
+
+    from openbb_fmp.models.equity_intraday_historical import (
+        FMPEquityIntradayHistoricalFetcher,
+    )
+
+    fetcher = FMPEquityIntradayHistoricalFetcher()
+    params = {
+        "symbol": "AAPL",
+        "start_date": datetime(2024, 1, 22),
+        "end_date": datetime(2024, 1, 23),
+        "interval": "1hour",
+    }
+    assert fetcher.test(params, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_equity_quote_batch_short_fetcher(credentials=test_credentials):
+    """Test FMP equity quote batch short fetcher (#180)."""
+    from openbb_fmp.models.equity_quote_batch_short import (
+        FMPEquityQuoteBatchShortFetcher,
+    )
+
+    fetcher = FMPEquityQuoteBatchShortFetcher()
+    assert fetcher.test({"symbol": "AAPL"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_exchange_market_hours_fetcher(credentials=test_credentials):
+    """Test FMP exchange market hours fetcher (#180)."""
+    from openbb_fmp.models.exchange_market_hours import FMPExchangeMarketHoursFetcher
+
+    fetcher = FMPExchangeMarketHoursFetcher()
+    assert fetcher.test({"exchange": "NYSE"}, credentials) is None
+
+
+@pytest.mark.record_http
+def test_fmp_technical_indicator_intraday_fetcher(credentials=test_credentials):
+    """Test FMP technical indicator intraday fetcher (#180)."""
+    from openbb_fmp.models.technical_indicator_intraday import (
+        FMPTechnicalIndicatorIntradayFetcher,
+    )
+
+    fetcher = FMPTechnicalIndicatorIntradayFetcher()
+    params = {
+        "symbol": "AAPL",
+        "start_date": date(2024, 1, 22),
+        "end_date": date(2024, 1, 23),
+        "interval": "1hour",
+        "indicator": "SMA",
+        "length": 20,
+    }
+    assert fetcher.test(params, credentials) is None

@@ -129,6 +129,9 @@ class TestCacheManager:
 @pytest.mark.record_http
 def test_fmp_cached_equity_historical_fetcher(credentials=test_credentials):
     """Test FMP cached equity historical fetcher."""
+    from openbb_fmp_cached.models.equity_historical import (
+        FMPCachedEquityHistoricalFetcher,
+    )
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["EquityHistorical"]
@@ -140,7 +143,8 @@ def test_fmp_cached_equity_historical_fetcher(credentials=test_credentials):
         "interval": "1d",
     }
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedEquityHistoricalFetcher
+    fetcher = FMPCachedEquityHistoricalFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -148,13 +152,15 @@ def test_fmp_cached_equity_historical_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_balance_sheet_fetcher(credentials=test_credentials):
     """Test FMP cached balance sheet fetcher."""
+    from openbb_fmp_cached.models.balance_sheet import FMPCachedBalanceSheetFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["BalanceSheet"]
 
     params = {"symbol": "AAPL", "limit": 1}
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedBalanceSheetFetcher
+    fetcher = FMPCachedBalanceSheetFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -162,13 +168,15 @@ def test_fmp_cached_balance_sheet_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_equity_quote_fetcher(credentials=test_credentials):
     """Test FMP cached equity quote fetcher."""
+    from openbb_fmp_cached.models.equity_quote import FMPCachedEquityQuoteFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["EquityQuote"]
 
     params = {"symbol": "AAPL"}
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedEquityQuoteFetcher
+    fetcher = FMPCachedEquityQuoteFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -176,13 +184,17 @@ def test_fmp_cached_equity_quote_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_income_statement_fetcher(credentials=test_credentials):
     """Test FMP cached income statement fetcher."""
+    from openbb_fmp_cached.models.income_statement import (
+        FMPCachedIncomeStatementFetcher,
+    )
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["IncomeStatement"]
 
     params = {"symbol": "AAPL", "limit": 1}
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedIncomeStatementFetcher
+    fetcher = FMPCachedIncomeStatementFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -308,13 +320,15 @@ if __name__ == "__main__":
 @pytest.mark.record_http
 def test_fmp_cached_equity_profile_fetcher(credentials=test_credentials):
     """Test FMP cached equity profile fetcher (#508)."""
+    from openbb_fmp_cached.models.equity_profile import FMPCachedEquityProfileFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["EquityInfo"]
 
     params = {"symbol": "AAPL"}
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedEquityProfileFetcher
+    fetcher = FMPCachedEquityProfileFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -322,13 +336,15 @@ def test_fmp_cached_equity_profile_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_etf_holdings_fetcher(credentials=test_credentials):
     """Test FMP cached ETF holdings fetcher (#508)."""
+    from openbb_fmp_cached.models.etf_holdings import FMPCachedEtfHoldingsFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["EtfHoldings"]
 
     params = {"symbol": "SPY"}
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedEtfHoldingsFetcher
+    fetcher = FMPCachedEtfHoldingsFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -378,13 +394,17 @@ def test_fmp_cached_etf_countries_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_financial_ratios_fetcher(credentials=test_credentials):
     """Test FMP cached financial ratios fetcher (#508)."""
+    from openbb_fmp_cached.models.financial_ratios import (
+        FMPCachedFinancialRatiosFetcher,
+    )
     from openbb_fmp_cached import fmp_cached_provider
 
     cached_fetcher_class = fmp_cached_provider.fetcher_dict["FinancialRatios"]
 
     params = {"symbol": "AAPL", "limit": 1}
 
-    fetcher = cached_fetcher_class()
+    assert cached_fetcher_class is FMPCachedFinancialRatiosFetcher
+    fetcher = FMPCachedFinancialRatiosFetcher()
     result = fetcher.test(params, credentials)
     assert result is None
 
@@ -397,10 +417,14 @@ def test_fmp_cached_financial_ratios_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_analyst_estimates_fetcher(credentials=test_credentials):
     """Test FMP cached analyst estimates fetcher (#955)."""
+    from openbb_fmp_cached.models.analyst_estimates import (
+        FMPCachedAnalystEstimatesFetcher,
+    )
     from openbb_fmp_cached import fmp_cached_provider
 
     cls = fmp_cached_provider.fetcher_dict["AnalystEstimates"]
-    fetcher = cls()
+    assert cls is FMPCachedAnalystEstimatesFetcher
+    fetcher = FMPCachedAnalystEstimatesFetcher()
     assert fetcher.test({"symbol": "AAPL"}, credentials) is None
 
 
@@ -417,10 +441,12 @@ def test_fmp_cached_balance_sheet_growth_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_cash_flow_fetcher(credentials=test_credentials):
     """Test FMP cached cash flow statement fetcher (#955)."""
+    from openbb_fmp_cached.models.cash_flow import FMPCachedCashFlowStatementFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cls = fmp_cached_provider.fetcher_dict["CashFlowStatement"]
-    fetcher = cls()
+    assert cls is FMPCachedCashFlowStatementFetcher
+    fetcher = FMPCachedCashFlowStatementFetcher()
     assert fetcher.test({"symbol": "AAPL", "limit": 1}, credentials) is None
 
 
@@ -447,10 +473,12 @@ def test_fmp_cached_income_statement_growth_fetcher(credentials=test_credentials
 @pytest.mark.record_http
 def test_fmp_cached_key_metrics_fetcher(credentials=test_credentials):
     """Test FMP cached key metrics fetcher (#955)."""
+    from openbb_fmp_cached.models.key_metrics import FMPCachedKeyMetricsFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cls = fmp_cached_provider.fetcher_dict["KeyMetrics"]
-    fetcher = cls()
+    assert cls is FMPCachedKeyMetricsFetcher
+    fetcher = FMPCachedKeyMetricsFetcher()
     assert fetcher.test({"symbol": "AAPL", "limit": 1}, credentials) is None
 
 
@@ -612,10 +640,12 @@ def test_fmp_cached_historical_employees_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_equity_peers_fetcher(credentials=test_credentials):
     """Test FMP cached equity peers fetcher (#955)."""
+    from openbb_fmp_cached.models.equity_peers import FMPCachedEquityPeersFetcher
     from openbb_fmp_cached import fmp_cached_provider
 
     cls = fmp_cached_provider.fetcher_dict["EquityPeers"]
-    fetcher = cls()
+    assert cls is FMPCachedEquityPeersFetcher
+    fetcher = FMPCachedEquityPeersFetcher()
     assert fetcher.test({"symbol": "AAPL"}, credentials) is None
 
 
@@ -722,10 +752,14 @@ def test_fmp_cached_treasury_rates_fetcher(credentials=test_credentials):
 @pytest.mark.record_http
 def test_fmp_cached_aftermarket_quote_fetcher(credentials=test_credentials):
     """Test FMP cached aftermarket quote fetcher (#955)."""
+    from openbb_fmp_cached.models.aftermarket_quote import (
+        FMPCachedAftermarketQuoteFetcher,
+    )
     from openbb_fmp_cached import fmp_cached_provider
 
     cls = fmp_cached_provider.fetcher_dict["AftermarketQuote"]
-    fetcher = cls()
+    assert cls is FMPCachedAftermarketQuoteFetcher
+    fetcher = FMPCachedAftermarketQuoteFetcher()
     assert fetcher.test({"symbol": "AAPL"}, credentials) is None
 
 
@@ -931,10 +965,14 @@ def test_fmp_cached_equity_intraday_historical_fetcher(credentials=test_credenti
     """
     from datetime import datetime  # local import to keep this test self-contained
 
+    from openbb_fmp_cached.models.equity_intraday_historical import (
+        FMPCachedEquityIntradayHistoricalFetcher,
+    )
     from openbb_fmp_cached import fmp_cached_provider
 
     cls = fmp_cached_provider.fetcher_dict["EquityIntradayHistorical"]
-    fetcher = cls()
+    assert cls is FMPCachedEquityIntradayHistoricalFetcher
+    fetcher = FMPCachedEquityIntradayHistoricalFetcher()
     assert (
         fetcher.test(
             {
