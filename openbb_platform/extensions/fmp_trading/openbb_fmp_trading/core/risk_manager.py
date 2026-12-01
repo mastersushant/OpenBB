@@ -30,7 +30,7 @@ so a close can never add or flip exposure.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, time, timezone
 from decimal import Decimal
@@ -85,9 +85,14 @@ class ClosePlan(Mapping[str, Any]):
 
 
 def _plan_intent(plan: Any) -> Any:
-    if isinstance(plan, Mapping):
-        return plan.get("intent")
-    return getattr(plan, "intent", None)
+    """Return the close intent only for a genuine :class:`ClosePlan` (#1444).
+
+    A dict or plain object carrying CLOSE_LONG / CLOSE_SHORT is not a close
+    plan and gets no exemption: it runs G1..G8 like any opening plan.
+    """
+    if isinstance(plan, ClosePlan):
+        return plan.intent
+    return None
 
 
 @dataclass
@@ -114,6 +119,10 @@ class RiskManager:
     open_positions_by_sector: dict[str, int] = field(default_factory=dict)
     total_notional: Decimal = Decimal("0")
     day_pnl: Decimal = Decimal("0")
+    #: The owning session's signed position book (+long / -short). When
+    #: bound (``IntradaySession`` does it), GX checks closes against it
+    #: rather than the ``position_qty`` the plan states (#1444).
+    position_book: Callable[[], Mapping[str, Decimal]] | None = None
 
     def propose_trade(self, plan: TradePlan, tick: TickData) -> TradeDecision:
         """Run gates G1..G8 in order; return first REJECT or an APPROVED decision.
@@ -165,7 +174,11 @@ class RiskManager:
         ``|position_qty|``. This keeps the open-risk gate exemption from
         ever adding or flipping exposure.
         """
-        problem = _close_problem(plan)
+        if self.position_book is None:
+            problem: str | None = "no position book bound; cannot verify position"
+        else:
+            held = self.position_book().get(str(plan.get("symbol")), Decimal(0))
+            problem = _close_problem(plan, held)
         if problem is None:
             return None
         return TradeDecision(
@@ -330,11 +343,11 @@ class RiskManager:
         return None
 
 
-def _close_problem(plan: TradePlan) -> str | None:
+def _close_problem(plan: TradePlan, stated_position: Any) -> str | None:
     """Return why a close plan could add exposure, or None when it is safe."""
     intent = plan.get("intent")
     try:
-        position = Decimal(str(plan.get("position_qty")))
+        position = Decimal(str(stated_position))
     except ArithmeticError:
         return "position_qty missing or not numeric"
     if not position.is_finite() or position == 0:

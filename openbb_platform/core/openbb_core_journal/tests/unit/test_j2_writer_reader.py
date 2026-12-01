@@ -192,3 +192,21 @@ class TestReaderLogHygiene:
         with p.open("a", encoding="utf-8") as fh:
             fh.write('[1, 2]\n42\n"str"\n')
         assert [e.event_type for e in JournalReader(p).read_all()] == ["good1"]
+
+
+def test_schema_version_error_does_not_leak_directory(tmp_path: Path):
+    """#1428: the error names the journal file, never its full path."""
+    p = tmp_path / "secret-dir" / "j.ndjson"
+    p.parent.mkdir()
+    future = {
+        "schema_version": CURRENT_SCHEMA_VERSION + 1,
+        "ts": "2026-07-08T12:00:00+00:00",
+        "session_id": "s1",
+        "event_type": "future",
+        "payload": {},
+    }
+    p.write_text(json.dumps(future) + "\n", encoding="utf-8")
+    with pytest.raises(SchemaVersionError) as err:
+        JournalReader(p).read_all()
+    assert "secret-dir" not in str(err.value)
+    assert "j.ndjson line 1" in str(err.value)
