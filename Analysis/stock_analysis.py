@@ -49,6 +49,7 @@ import datetime
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -517,6 +518,7 @@ class AnalysisConfig:
 def _fmt(x, dp=2, pct=False, money=False):
     """Format a scalar for a phase summary; 'n/a' for None/NaN/non-numeric."""
     import math
+
     try:
         if x is None:
             return "n/a"
@@ -1306,6 +1308,12 @@ def _compute_earnings_revision_3m_direction(
     return "up" if net_ratio > 0 else "down"
 
 
+# Seam for GH #91 follow-up: a callable ``(symbol, provider) -> snapshot
+# history`` (columns snapshot_date/date/estimated_eps_avg). ``None`` until a
+# dated estimate-snapshot source exists.
+_estimates_snapshot_fetcher: Callable[[str, str], Any] | None = None
+
+
 def _compute_estimates_revision_3m_pct(
     estimates_df: pd.DataFrame | None,
     *,
@@ -1357,6 +1365,7 @@ def _compute_estimates_revision_3m_pct(
         )
         return None
     base_snap = base_candidates["_snap"].max()
+    df = df.drop_duplicates(subset=["_snap", "date"], keep="last")
     cur = df[df["_snap"] == latest_snap].set_index("date")["_eps"]
     base = df[df["_snap"] == base_snap].set_index("date")["_eps"]
     common = cur.index.intersection(base.index)
@@ -1937,12 +1946,21 @@ def phase1_company_profile(cfg: AnalysisConfig) -> Phase1Result:
     # fmp_cached only. Off => no extra provider call, field stays None.
     estimates_revision_3m_pct: float | None = None
     if cfg.feature_flags.use_estimates_revision_magnitude:
-        try:
-            est_df = _to_df(obb.equity.estimates.historical(symbol=sym, provider=prv))
-        except Exception:  # noqa: BLE001
-            logger.warning("phase1: analyst estimates fetch failed", exc_info=True)
-            est_df = pd.DataFrame()
-        estimates_revision_3m_pct = _compute_estimates_revision_3m_pct(est_df)
+        if _estimates_snapshot_fetcher is None:
+            # obb.equity.estimates.historical carries no snapshot_date, so
+            # a live fetch could never yield a value. Skip until a dated
+            # snapshot source is plugged into _estimates_snapshot_fetcher.
+            logger.info(
+                "estimates_revision_3m_pct needs dated estimate snapshots "
+                "(follow-up); skipped"
+            )
+        else:
+            try:
+                est_df = _to_df(_estimates_snapshot_fetcher(sym, prv))
+            except Exception:  # noqa: BLE001
+                logger.warning("phase1: analyst estimates fetch failed", exc_info=True)
+                est_df = pd.DataFrame()
+            estimates_revision_3m_pct = _compute_estimates_revision_3m_pct(est_df)
 
     return Phase1Result(
         profile_df=profile_df,

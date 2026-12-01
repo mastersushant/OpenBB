@@ -6735,7 +6735,37 @@ class TestEstimatesRevision3mPct:
         assert p1.estimates_revision_3m_pct is None
         assert calls == []
 
-    def test_flag_on_wires_value_via_fmp_cached(self, monkeypatch):
+    def test_flag_on_without_snapshot_source_skips_fetch_and_logs_once(
+        self, monkeypatch, caplog
+    ):
+        with caplog.at_level("INFO"):
+            p1, calls = self._run_p1(monkeypatch, True)
+        assert calls == []
+        assert p1.estimates_revision_3m_pct is None
+        msgs = [
+            r for r in caplog.records if "needs dated estimate snapshots" in r.message
+        ]
+        assert len(msgs) == 1
+        assert "skipped" in msgs[0].message
+
+    def test_flag_on_with_injected_snapshot_fetcher_wires_value(self, monkeypatch):
+        import stock_analysis as sa
+
+        seen = []
+        monkeypatch.setattr(
+            sa,
+            "_estimates_snapshot_fetcher",
+            lambda sym, prv: seen.append((sym, prv)) or pd.DataFrame(),
+        )
         p1, calls = self._run_p1(monkeypatch, True)
         assert p1.estimates_revision_3m_pct == 7.5
-        assert calls and calls[0]["provider"] == "fmp_cached"
+        assert seen and seen[0][1] == "fmp_cached"
+        assert calls == []
+
+    def test_duplicate_date_rows_in_snapshot_do_not_raise(self):
+        df = self._hist(10.0, 11.0)
+        dup = df.iloc[[-1]].copy()
+        dup["estimated_eps_avg"] = 11.0 * 2
+        df = pd.concat([df, dup], ignore_index=True)  # same snapshot+date twice
+        # latest period 2027: base 12.0, now = last duplicate (22.0)
+        assert self._calc(df) == pytest.approx((22.0 - 12.0) / 12.0 * 100.0)
