@@ -30,10 +30,26 @@ def test_plain_object_close_intent_is_not_exempt():
     )
     try:
         d = _risk_manager().propose_trade(plan, _tick(_FC_TS))
-    except (TypeError, AttributeError):
-        return  # not a plan the gates can read: fails closed, never exempted
+    except TypeError as exc:
+        # Not a plan the gates can read: fails closed, never exempted.
+        assert "not iterable" in str(exc)
+        return
     assert d.verdict == "REJECTED"
     assert d.gate != "close_reduces_only"
+
+
+def test_close_plan_without_bound_position_book_is_vetoed():
+    rm = _risk_manager()
+    assert rm.position_book is None
+    d = rm.propose_trade(
+        _close("MSFT", "CLOSE_LONG", "10", "sell", "10"), _tick(_FC_TS)
+    )
+    assert (d.verdict, d.reason_code, d.gate) == (
+        "REJECTED",
+        "GX",
+        "close_reduces_only",
+    )
+    assert "no position book" in d.reason
 
 
 def test_dict_with_close_intent_runs_g1_to_g8_before_cutoff():

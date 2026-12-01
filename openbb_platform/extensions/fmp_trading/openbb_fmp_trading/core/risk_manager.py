@@ -162,12 +162,6 @@ class RiskManager:
     # loop over them; most read only the plan.
     # pylint: disable=unused-argument
 
-    def _book_position(self, plan: TradePlan) -> Any:
-        """Return the position GX trusts: the session book, else the plan's."""
-        if self.position_book is None:
-            return plan.get("position_qty")
-        return self.position_book().get(str(plan.get("symbol")), Decimal(0))
-
     # ------------------------------------------------------------------ GX
     def _gx_close_reduces_only(
         self, plan: TradePlan, tick: TickData
@@ -180,7 +174,11 @@ class RiskManager:
         ``|position_qty|``. This keeps the open-risk gate exemption from
         ever adding or flipping exposure.
         """
-        problem = _close_problem(plan, self._book_position(plan))
+        if self.position_book is None:
+            problem: str | None = "no position book bound; cannot verify position"
+        else:
+            held = self.position_book().get(str(plan.get("symbol")), Decimal(0))
+            problem = _close_problem(plan, held)
         if problem is None:
             return None
         return TradeDecision(

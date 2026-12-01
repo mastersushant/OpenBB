@@ -34,6 +34,14 @@ def _risk_manager():
     return RiskManager(config=RiskConfig(), starting_equity=Decimal("100000"))
 
 
+def _bound_risk_manager(book=None):
+    """RiskManager with a bound position book (GX fails closed without one)."""
+    rm = _risk_manager()
+    held = {"MSFT": Decimal("10"), "AAPL": Decimal("-5")} if book is None else book
+    rm.position_book = lambda: held
+    return rm
+
+
 def _session(broker=None):
     from openbb_fmp_trading.core.session import IntradaySession
     from openbb_fmp_trading.models.config import RiskConfig
@@ -128,25 +136,25 @@ def _close(symbol, intent, position_qty, side, qty):
 
 
 def test_close_intent_passes_g1_cutoff():
-    d = _risk_manager().propose_trade(
+    d = _bound_risk_manager().propose_trade(
         _close("MSFT", "CLOSE_LONG", "10", "sell", "10"), _tick(_FC_TS)
     )
     assert d.verdict == "APPROVED"
 
 
 def test_close_cannot_exceed_open_position():
-    d = _risk_manager().propose_trade(
+    d = _bound_risk_manager().propose_trade(
         _close("MSFT", "CLOSE_LONG", "10", "sell", "11"), _tick(_FC_TS)
     )
     assert (d.verdict, d.reason_code) == ("REJECTED", "GX")
 
 
 def test_close_side_must_reduce_position():
-    rm = _risk_manager()
+    rm = _bound_risk_manager()
     for plan in (
         _close("MSFT", "CLOSE_LONG", "10", "buy", "10"),  # adds to the long
         _close("AAPL", "CLOSE_SHORT", "-5", "sell_short", "5"),  # adds to short
-        _close("MSFT", "CLOSE_LONG", "-10", "sell", "10"),  # intent vs sign
+        _close("MSFT", "CLOSE_SHORT", "10", "buy", "10"),  # intent vs book sign
     ):
         d = rm.propose_trade(plan, _tick(_FC_TS))
         assert (d.verdict, d.reason_code) == ("REJECTED", "GX"), plan
