@@ -159,3 +159,46 @@ def test_connection_error_log_omits_driver_message(caplog):
     text = caplog.text
     assert "secret-user" not in text and "secret-host" not in text
     assert "OperationalError 1045" in text
+
+
+@pytest.mark.parametrize(
+    "call",
+    ["_ensure", "migration_ran", "record_migration", "list_migrations"],
+)
+def test_migration_helpers_log_sanitized_errors(call, caplog):
+    """#1426: warnings carry the exception type, never user@host or DSNs."""
+    import logging
+
+    from openbb_fmp_cached.utils import database as db
+
+    msg = (
+        "Can't connect to MySQL server on 'db.internal.example' (10061) "
+        "user 'bob'@'10.1.2.3' mysql://bob:pw@db.internal.example:3306/x "
+        "host=db.internal.example:3306"
+    )
+
+    def boom(*_a, **_k):
+        raise RuntimeError(msg)
+
+    funcs = {
+        "_ensure": lambda: db._ensure_schema_version_table(),
+        "migration_ran": lambda: db.migration_ran("v1"),
+        "record_migration": lambda: db.record_migration("v1"),
+        "list_migrations": db.list_migrations,
+    }
+    with patch.object(db, "execute_query", boom), caplog.at_level(logging.WARNING):
+        funcs[call]()
+    text = caplog.text
+    for secret in ("db.internal.example", "10.1.2.3", "bob", "3306", "mysql://"):
+        assert secret not in text
+    assert "RuntimeError" in text
+
+
+def test_sanitize_exception_strips_host_fragments():
+    from openbb_fmp_cached.utils.database import sanitize_exception
+
+    out = sanitize_exception(
+        OSError("failed bob@10.1.2.3 via pymysql://u:p@h.example:3306/db")
+    )
+    assert out.startswith("OSError")
+    assert "bob" not in out and "h.example" not in out and "3306" not in out

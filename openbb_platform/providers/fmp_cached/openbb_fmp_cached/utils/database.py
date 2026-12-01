@@ -7,6 +7,7 @@
 import json
 import logging
 import os
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -14,6 +15,31 @@ from typing import Any
 import pymysql.cursors
 
 logger = logging.getLogger(__name__)
+
+
+_SENSITIVE_PATTERNS = (
+    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+"),  # DSN / URL
+    re.compile(r"'?[^\s'@]+'?@'?[^\s']+'?"),  # user@host
+    re.compile(r"(?i)\b(?:host|server|dsn|user|password|pwd)\s*=\s*\S+"),
+    re.compile(r"[\w.\-]+:\d{2,5}\b"),  # host:port
+    re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),  # IPv4
+    re.compile(r"(?i)\b(?:on|to|for|at)\s+'[^']*'"),  # on 'host'
+)
+
+
+def sanitize_exception(exc: BaseException) -> str:
+    """Return ``Type code`` plus a message stripped of hosts, users and DSNs.
+
+    Driver messages can carry ``user@host``, ``host:port`` or a DSN, so log this
+    instead of ``%s`` of the exception (#1426).
+    """
+    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+    msg = str(exc.args[1]) if len(exc.args) > 1 else str(exc)
+    for pattern in _SENSITIVE_PATTERNS:
+        msg = pattern.sub("<redacted>", msg)
+    head = f"{type(exc).__name__} {code}" if code is not None else type(exc).__name__
+    return f"{head}: {msg[:200]}"
+
 
 # The single definition of the auto-create setting (#1293). Both
 # ``init_database()`` and ``cache_schema.should_auto_create()`` read it via
@@ -299,12 +325,10 @@ def execute_many(query: str, params_list: list) -> int:
 #   empty (bd-ihdn / n3sf / 2650 / gykp / hyzu).
 
 
-import re as _re  # local alias — module already imports os but not re
-
 # MySQL 8.x unquoted identifier grammar (SQL-92 subset): 1-64 chars,
 # leading letter/underscore, alphanumeric+underscore body. Rejects the
 # entire universe of "identifiers-that-are-actually-SQL-fragments".
-_IDENTIFIER_ALLOWLIST = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_IDENTIFIER_ALLOWLIST = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 def safe_identifier(name: str) -> str:
@@ -701,7 +725,9 @@ def _ensure_schema_version_table() -> bool:
         execute_query(_SCHEMA_VERSION_DDL)
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.warning("schema_version table create failed: %s", exc)
+        logger.warning(
+            "schema_version table create failed: %s", sanitize_exception(exc)
+        )
         return False
 
 
@@ -726,7 +752,9 @@ def migration_ran(version: str) -> bool:
         )
         return bool(rows)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("migration_ran query failed for %r: %s", version, exc)
+        logger.warning(
+            "migration_ran query failed for %r: %s", version, sanitize_exception(exc)
+        )
         return False
 
 
@@ -752,7 +780,9 @@ def record_migration(version: str, notes: str | None = None) -> bool:
         )
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.warning("record_migration failed for %r: %s", version, exc)
+        logger.warning(
+            "record_migration failed for %r: %s", version, sanitize_exception(exc)
+        )
         return False
 
 
@@ -772,5 +802,5 @@ def list_migrations() -> list[dict]:
             or []
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("list_migrations failed: %s", exc)
+        logger.warning("list_migrations failed: %s", sanitize_exception(exc))
         return []
