@@ -98,7 +98,7 @@ class JournalReader:
                 version = payload.get("schema_version", 0)
                 if version > CURRENT_SCHEMA_VERSION:
                     raise SchemaVersionError(
-                        f"journal {self.journal_path} line {lineno}: "
+                        f"journal {self.journal_path.name} line {lineno}: "
                         f"schema_version={version} > CURRENT_SCHEMA_VERSION="
                         f"{CURRENT_SCHEMA_VERSION}. "
                         "Reader cannot process events from a newer writer; "

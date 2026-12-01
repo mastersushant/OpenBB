@@ -11,7 +11,9 @@ correlated by id, never by symbol position. ``signal_ranked`` starts a plan and 
 ``Recommendation`` (the last one wins -- the post-fill rebuild follows the pre-fill one). A scan
 journals a final ``scan_completed`` event listing the plan ids it returned, in order; replay returns
 exactly those plans (flat plans and plans cut by ``limit`` are therefore not returned). Without that
-event (a plain ``plan`` run) all complete plans are returned in journal order.
+event (a plain ``plan`` run) all complete plans are returned in journal order. A journal file
+reused across runs replays only its last run (the writer appends; runs differ by ``session_id``).
+A journal with no events at all is refused; one with events but no plans replays as ``[]``.
 
 Errors raised here carry fixed, generic messages: no absolute path and no journal content ever
 reaches a caller; details are logged at debug level only (and never include content).
@@ -149,12 +151,23 @@ def replay_events(path: Path) -> list[TradePlan]:
     """
     plans: dict[str, dict[str, Any]] = {}
     selection: list[str] | None = None
+    selection_position = 0
     position = 0
+    run_id: str | None = None
     try:
         for position, event in enumerate(JournalReader(path).stream(), start=1):
-            if event.event_type == "scan_completed":
+            is_scan = event.event_type == "scan_completed"
+            if not (is_scan or event.event_type in _PLAN_EVENT_TYPES):
+                continue
+            # The writer appends, so a reused file holds several runs; only the
+            # last run (its session_id) is replayed -- a new id restarts state.
+            if event.session_id != run_id:
+                run_id = event.session_id
+                plans, selection = {}, None
+            if is_scan:
                 selection = ScanCompletedPayload.model_validate(event.payload).plan_ids
-            elif event.event_type in _PLAN_EVENT_TYPES:
+                selection_position = position
+            else:
                 _apply(event.event_type, event.payload, plans)
     except _PredatesReplay:
         _log.debug("replay: plan event without plan_id at position %d", position)
@@ -171,11 +184,11 @@ def replay_events(path: Path) -> list[TradePlan]:
     except OSError as exc:
         _log.debug("replay: journal unreadable (%s)", type(exc).__name__)
         raise ValueError("journal could not be read") from None
-    if selection is None and not plans:
-        raise ValueError(_PREDATES_MSG)
+    if position == 0:
+        raise ValueError("journal contains no events")
     if selection is not None and any(i not in plans for i in selection):
         _log.debug("replay: scan selection names an unknown plan")
-        raise ValueError(f"malformed journal event at position {position}")
+        raise ValueError(f"malformed journal event at position {selection_position}")
     ids = list(plans) if selection is None else selection
     built = (_build(plans[i]) for i in ids)
     return [plan for plan in built if plan is not None]
