@@ -109,7 +109,7 @@ def _fresh(stored: StoredResponse | None, now: dt.datetime) -> bool:
 _ERROR_KEYS = ("Error Message", "error")
 
 
-def _is_error_body(path: str, body: bytes) -> bool:
+def is_error_body(path: str, body: bytes) -> bool:
     """Return True for a 200 body that is not a storable answer.
 
     FMP and its CDN can answer 200 with an error object or an HTML page. Such
@@ -130,12 +130,18 @@ def _is_error_body(path: str, body: bytes) -> bool:
     )
 
 
-def _object_rows(body: bytes) -> list[dict[str, Any]]:
+def object_rows(body: bytes) -> list[dict[str, Any]]:
+    """Return the object rows of a JSON-list body (`[]` for anything else)."""
     try:
         rows = json.loads(body)
     except ValueError:
         return []
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+# Private names kept for existing callers.
+_is_error_body = is_error_body
+_object_rows = object_rows
 
 
 class StoreBackedUpstream:
@@ -381,7 +387,7 @@ class StoreBackedUpstream:
             return FetchResult(
                 resp, "unavailable", "fmp", now, f"upstream-{resp.status}"
             )
-        if _is_error_body(call.path, resp.body):
+        if is_error_body(call.path, resp.body):
             return (
                 self._from_store(stored, "stale", "upstream-error-body")
                 if stored
@@ -412,7 +418,7 @@ class StoreBackedUpstream:
             table = DOCUMENT_TABLE if persistent else EPHEMERAL_TABLE
             await self._put(table, key, call, resp=resp, fresh_s=policy.refresh_s)
             if policy.feed:
-                rows = _object_rows(resp.body)
+                rows = object_rows(resp.body)
                 if rows:
                     await self._write(store.put_feed_items, call.path, rows)
         return FetchResult(resp, "live", "fmp", now)

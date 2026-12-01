@@ -79,3 +79,32 @@ def test_every_endpoint_has_a_retention_class():
     for tool, eps in load_endpoint_map().items():
         for ep, spec in eps.items():
             assert spec["retention"] in RETENTION_CLASSES, f"{tool}/{ep}"
+
+
+def test_public_api_used_by_the_fmp_cached_provider():
+    """The fmp_cached provider (#1306) imports these; changing them breaks it."""
+    import inspect
+
+    from openbb_fmp_cached_mcp import service
+    from openbb_fmp_cached_mcp.store import Store
+
+    assert isinstance(service.MAX_STORED_BODY_BYTES, int)
+    assert list(inspect.signature(service.is_error_body).parameters) == ["path", "body"]
+    assert list(inspect.signature(service.object_rows).parameters) == ["body"]
+    assert service.object_rows(b'[{"a": 1}, 2]') == [{"a": 1}]
+    assert service.is_error_body("x", b'{"Error Message": "no"}') is True
+    params = inspect.signature(Store.put_response).parameters
+    for name in (
+        "table",
+        "key",
+        "tool",
+        "endpoint",
+        "path",
+        "params",
+        "retention",
+        "status",
+        "body",
+        "fresh_s",
+    ):
+        assert name in params
+    assert callable(Store.put_feed_items)

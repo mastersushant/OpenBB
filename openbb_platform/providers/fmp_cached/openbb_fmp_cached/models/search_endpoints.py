@@ -9,6 +9,10 @@ unbounded (any user-typed string), so unlike the directory batches
 results are cached per-query in a keyed JSON-blob table with an
 optional TTL for future hardening.
 
+**Raw answers (#1306):** every good answer is also written to the MCP
+server's store tables (``utils/mcp_raw_store.py``), keyed and retained as
+the MCP server would; reads still go live.
+
 **Current behaviour:** live pass-through. The DB write path is wired
 but the read path is not — every call hits FMP. This is intentional
 for the first ship: search queries have no upper bound on cardinality
@@ -35,6 +39,7 @@ Shape notes:
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 from typing import Any
@@ -45,9 +50,12 @@ from openbb_core.provider.abstract.query_params import QueryParams
 from pydantic import ConfigDict, Field
 
 from openbb_fmp_cached.models.available_directories import _resolve_api_key
+from openbb_fmp_cached.utils.mcp_raw_store import store_raw_answer
 
 logger = logging.getLogger(__name__)
 
+# Upper bound a raw-answer store write may add to a fetch (#1306).
+RAW_STORE_TIMEOUT_S = 2.0
 _FMP_STABLE_BASE = "https://financialmodelingprep.com/stable"
 
 
@@ -224,6 +232,20 @@ class _SearchFetcherBase:
             raise RuntimeError(
                 f"{cls._path}: unexpected response shape from FMP: "
                 f"{type(payload).__name__}"
+            )
+        # Share the raw answer with the MCP server's store (#1306). Awaited
+        # (bounded) so it completes before a short-lived loop, such as the SDK's
+        # blocking portal, shuts down. A store problem never fails the fetch.
+        try:
+            await asyncio.wait_for(
+                store_raw_answer(cls._path, sent, resp.status_code, resp.content),
+                timeout=RAW_STORE_TIMEOUT_S,
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "fmp_cached: raw answer of %s not stored (%s)",
+                cls._path,
+                type(exc).__name__,
             )
         return payload
 
