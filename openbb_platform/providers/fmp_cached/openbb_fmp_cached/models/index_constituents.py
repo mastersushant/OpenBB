@@ -540,7 +540,8 @@ def populate_cache(
 
         target_database = DatabaseConfig().config["database"]
 
-    assert target_database is not None  # guaranteed by DatabaseConfig fallback
+    if target_database is None:  # guaranteed by DatabaseConfig fallback
+        raise RuntimeError("fmp_cached database name is not configured")
     conn = _get_raw_connection(target_database)
     cur = conn.cursor()
 
@@ -614,7 +615,8 @@ def get_cache_stats(database: str | None = None) -> dict[str, Any]:
 
         database = DatabaseConfig().config["database"]
 
-    assert database is not None  # guaranteed by DatabaseConfig fallback
+    if database is None:  # guaranteed by DatabaseConfig fallback
+        raise RuntimeError("fmp_cached database name is not configured")
     conn = _get_raw_connection(database)
     cur = conn.cursor()
     try:
