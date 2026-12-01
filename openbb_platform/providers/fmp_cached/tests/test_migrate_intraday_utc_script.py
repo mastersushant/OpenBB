@@ -46,6 +46,7 @@ class FakeDb:
 
     sql_mode = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_DATE"
     open_trx = 0
+    trx_error = None
     on_swap_check = None  # callable run on the pre-swap re-check (race test)
 
     def query(self, sql, params=()):
@@ -53,6 +54,8 @@ class FakeDb:
         if "@@GLOBAL.sql_mode" in s:
             return [{"m": self.sql_mode}]
         if "innodb_trx" in s:
+            if self.trx_error is not None:
+                raise self.trx_error
             return [{"n": self.open_trx}]
         if "information_schema.COLUMNS" in s:
             return {"absent": [], "nullable": [{"IS_NULLABLE": "YES"}]}.get(
@@ -302,3 +305,55 @@ def test_pin_aborts_on_database_mismatch(monkeypatch):
     with pytest.raises(mig.MigrationAborted):
         real.pin("scratch_db")
     assert FakeModule._database_override.value == "scratch_db"
+
+
+class _MySqlError(Exception):
+    """Stand-in for a pymysql OperationalError (errno in args[0])."""
+
+
+def _denied():
+    return _MySqlError(1227, "Access denied; you need the PROCESS privilege")
+
+
+def test_dry_run_unknown_open_transactions_exits_zero(capsys):
+    db = FakeDb(_table())
+    db.trx_error = _denied()
+    assert mig.main([], db_factory=lambda: db) == 0
+    out = capsys.readouterr().out
+    assert (
+        "open InnoDB transactions: unknown "
+        "(needs PROCESS privilege; check as an admin)"
+    ) in out
+
+
+def test_apply_unknown_open_transactions_refuses_before_ddl(capsys):
+    db = FakeDb(_table())
+    db.trx_error = _denied()
+    rc = mig.main(["--apply", "--database", "scratch_db"], db_factory=lambda: db)
+    assert rc == 2
+    assert "--confirm-no-open-transactions" in capsys.readouterr().err
+    assert db.writes == []
+
+
+def test_apply_unknown_open_transactions_with_flag_proceeds():
+    db = FakeDb(_table())
+    db.trx_error = _denied()
+    args = ["--apply", "--database", "scratch_db", "--confirm-no-open-transactions"]
+    assert mig.main(args, db_factory=lambda: db) == 0
+    assert db.state == "not_null"
+
+
+def test_apply_known_open_transactions_refuses_even_with_flag(capsys):
+    db = FakeDb(_table())
+    db.open_trx = 2
+    args = ["--apply", "--database", "scratch_db", "--confirm-no-open-transactions"]
+    assert mig.main(args, db_factory=lambda: db) == 2
+    assert "2 open InnoDB transaction" in capsys.readouterr().err
+    assert db.writes == []
+
+
+def test_other_trx_query_errors_reraise():
+    db = FakeDb(_table())
+    db.trx_error = _MySqlError(1045, "Access denied for user")
+    with pytest.raises(_MySqlError):
+        mig.open_transactions(db)

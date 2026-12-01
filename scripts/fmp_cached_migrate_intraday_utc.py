@@ -255,9 +255,31 @@ def strict_sql_mode(db: Db) -> bool:
     return any(m in mode.upper().split(",") for m in STRICT_MODES)
 
 
-def open_transactions(db: Db) -> int:
-    """Count open InnoDB transactions (read-only; they hold metadata locks)."""
-    return _count(db.query("SELECT COUNT(*) AS n FROM information_schema.innodb_trx"))
+ER_SPECIFIC_ACCESS_DENIED = 1227  # missing PROCESS privilege
+
+
+def _mysql_errno(exc: BaseException) -> int | None:
+    """Return the MySQL error code of a driver exception, if it has one."""
+    code = getattr(exc, "errno", None)
+    if code is None and exc.args:
+        code = exc.args[0]
+    return code if isinstance(code, int) else None
+
+
+def open_transactions(db: Db) -> int | None:
+    """Count open InnoDB transactions (read-only; they hold metadata locks).
+
+    Returns None when the user lacks the PROCESS privilege (error 1227); the
+    operator must then check as an admin. Any other error propagates.
+    """
+    try:
+        return _count(
+            db.query("SELECT COUNT(*) AS n FROM information_schema.innodb_trx")
+        )
+    except Exception as exc:  # noqa: BLE001
+        if _mysql_errno(exc) == ER_SPECIFIC_ACCESS_DENIED:
+            return None
+        raise
 
 
 def swap_key(db: Db) -> None:
@@ -369,6 +391,12 @@ def main(
     mode.add_argument("--apply", action="store_true", help="run the migration")
     parser.add_argument("--database", help="database name (required with --apply)")
     parser.add_argument("--batch-size", type=int, default=5000)
+    parser.add_argument(
+        "--confirm-no-open-transactions",
+        action="store_true",
+        help="with --apply: you checked innodb_trx as an admin (needed when "
+        "this user lacks the PROCESS privilege)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.apply and not args.database:
@@ -386,9 +414,15 @@ def main(
             f"potential collisions: {report.collisions}"
         )
         strict = strict_sql_mode(db)
+        trx = open_transactions(db)
+        trx_text = (
+            "unknown (needs PROCESS privilege; check as an admin)"
+            if trx is None
+            else str(trx)
+        )
         print(
             f"strict sql_mode: {'yes' if strict else 'NO'}; "
-            f"open InnoDB transactions: {open_transactions(db)}"
+            f"open InnoDB transactions: {trx_text}"
         )
         if not args.apply:
             print("dry run: nothing written")
@@ -400,6 +434,21 @@ def main(
                 "ts_utc = 0000-00-00 and overwrite another bar. Enable strict "
                 "mode (SET PERSIST sql_mode=...) and rerun; nothing changed"
             )
+        if trx is None:
+            if not args.confirm_no_open_transactions:
+                raise MigrationAborted(
+                    "cannot count open InnoDB transactions (needs PROCESS "
+                    "privilege). Check as an admin: SELECT COUNT(*) FROM "
+                    "information_schema.innodb_trx; then rerun with "
+                    "--confirm-no-open-transactions; nothing changed"
+                )
+            logger.info("open transactions unknown; operator confirmed none")
+        elif trx > 0:
+            raise MigrationAborted(
+                f"{trx} open InnoDB transaction(s); let them finish; " "nothing changed"
+            )
+        else:
+            logger.info("no open InnoDB transactions")
         if report.collisions:
             raise MigrationAborted(
                 f"{report.collisions} potential collision(s); nothing changed"

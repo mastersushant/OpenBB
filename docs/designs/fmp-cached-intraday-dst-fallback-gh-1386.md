@@ -97,7 +97,12 @@ has been run against the live database except a read-only dry run.
 5. **No long transactions open**: the dry run prints the count of
    `information_schema.innodb_trx` rows (read-only). Check
    `SELECT trx_id, trx_started, trx_mysql_thread_id FROM information_schema.innodb_trx`
-   and let any long one finish before applying.
+   and let any long one finish before applying. The application user usually
+   lacks the PROCESS privilege (MySQL error 1227); the script then prints
+   `open InnoDB transactions: unknown` and `--apply` refuses. As an admin run
+   `SELECT COUNT(*) FROM information_schema.innodb_trx`; if it is 0, rerun
+   `--apply` with `--confirm-no-open-transactions` (records that you checked).
+   A known count above 0 always refuses.
 
 ### Apply (owner approval required)
 
