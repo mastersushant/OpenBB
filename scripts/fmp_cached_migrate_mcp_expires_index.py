@@ -17,6 +17,10 @@ the table. It is idempotent: when an index already leads with ``expires_at``
 nothing is run. The index serves ``DELETE ... WHERE expires_at < %s``.
 
 No row is ever changed or deleted. Only the database name is logged.
+
+The one intended exception to "never at startup": on SQLite the MCP store's
+``create_tables`` runs ``CREATE INDEX IF NOT EXISTS`` for existing files. That
+is local, cheap and idempotent; MySQL is never altered at startup.
 """
 
 # ruff: noqa: T201
@@ -86,8 +90,10 @@ def apply(db: Any) -> str:
     if has_expires_index(db):
         logger.info("index on expires_at already present; nothing to do")
         return "present"
-    db.execute(f"SET SESSION lock_wait_timeout = {LOCK_WAIT_TIMEOUT_S}")
-    db.execute(add_index_sql())
+    # One connection: a session variable only applies to the connection it was set on.
+    db.execute_session(
+        [f"SET SESSION lock_wait_timeout = {LOCK_WAIT_TIMEOUT_S}", add_index_sql()]
+    )
     if not has_expires_index(db):
         raise MigrationAborted("the index is still missing after the ALTER")
     return "added"
@@ -106,9 +112,16 @@ class FmpCachedDb:
         """Run a SELECT."""
         return list(self._db.execute_query(sql, params) or [])
 
-    def execute(self, sql: str, params: tuple = ()) -> int:
-        """Run a statement."""
-        return int(self._db.execute_query(sql, params) or 0)
+    def execute_session(self, statements: list[str]) -> None:
+        """Run statements in order on ONE connection (session state carries).
+
+        The connection comes from fmp_cached's pool, so the pinned database and
+        scoped config apply; ``execute_query`` would open a new one per call.
+        """
+        pool = self._db.get_connection_pool()
+        with pool.get_connection() as conn, conn.cursor() as cursor:
+            for sql in statements:
+                cursor.execute(sql)
 
     def pin(self, database: str | None) -> str:
         """Pin ``--database`` via the ContextVar, then verify it or abort."""

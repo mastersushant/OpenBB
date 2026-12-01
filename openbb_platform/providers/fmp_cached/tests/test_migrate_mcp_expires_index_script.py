@@ -44,11 +44,11 @@ class FakeDb:
             return [{"INDEX_NAME": "x"}] if self.indexed else []
         raise AssertionError(sql)
 
-    def execute(self, sql, params=()):
-        self.statements.append(sql)
-        if sql.startswith("ALTER"):
-            self.indexed = True
-        return 0
+    def execute_session(self, statements):
+        for sql in statements:
+            self.statements.append(sql)
+            if sql.startswith("ALTER"):
+                self.indexed = True
 
 
 def test_ddl_contains_the_expires_index_and_matches_the_prune_filter():
@@ -113,3 +113,67 @@ def test_missing_table_is_a_no_op():
     db = FakeDb(exists=False)
     assert mig.main(["--apply", "--database", "scratch_db"], lambda: db) == 0
     assert db.statements == []
+
+
+class _Conn:
+    """Fake connection; every statement is recorded against this object."""
+
+    def __init__(self, log):
+        self.log, self.closed = log, False
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=()):
+        self.log.append((self, sql))
+
+    def fetchall(self):
+        return [{"INDEX_NAME": "x"}] if any("ALTER" in s for _, s in self.log) else []
+
+    def close(self):
+        self.closed = True
+
+
+def _fake_database_module(log):
+    """Mirror fmp_cached: ``execute_query`` opens a NEW connection per call."""
+    import contextlib  # noqa: PLC0415
+    import types  # noqa: PLC0415
+
+    conns = []
+
+    @contextlib.contextmanager
+    def get_connection():
+        conn = _Conn(log)
+        conns.append(conn)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def execute_query(sql, params=()):
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchall() if sql.strip().upper().startswith("SELECT") else 0
+
+    pool = types.SimpleNamespace(get_connection=get_connection)
+    return types.SimpleNamespace(
+        execute_query=execute_query, get_connection_pool=lambda: pool, conns=conns
+    )
+
+
+def test_lock_wait_timeout_and_alter_share_one_connection_in_order():
+    log: list = []
+    db = mig.FmpCachedDb.__new__(mig.FmpCachedDb)
+    db._db = _fake_database_module(log)
+    assert mig.apply(db) == "added"
+    writes = [(c, s) for c, s in log if not s.upper().startswith("SELECT")]
+    assert [s.split()[0] for _, s in writes] == ["SET", "ALTER"]
+    assert "lock_wait_timeout" in writes[0][1]
+    assert writes[0][0] is writes[1][0], "SET and ALTER ran on different connections"
+    assert writes[0][0].closed

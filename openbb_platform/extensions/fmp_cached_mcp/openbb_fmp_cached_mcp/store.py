@@ -30,9 +30,9 @@ logger = logging.getLogger(__name__)
 DOCUMENT_TABLE = "fmp_mcp_document"
 FEED_ITEM_TABLE = "fmp_mcp_feed_item"
 EPHEMERAL_TABLE = "fmp_mcp_ephemeral"
-#: Kept forever; never in ``cache_prune``'s allowlist (asserted by tests).
 #: Serves ``prune_ephemeral``'s ``WHERE expires_at < %s`` (#1422).
 EXPIRES_INDEX = "idx_fmp_mcp_ephemeral_expires_at"
+#: Kept forever; never in ``cache_prune``'s allowlist (asserted by tests).
 PERSISTENT_TABLES = (DOCUMENT_TABLE, FEED_ITEM_TABLE)
 ALL_TABLES = (*PERSISTENT_TABLES, EPHEMERAL_TABLE)
 
@@ -257,6 +257,9 @@ class Store:
                     f"({cols.format(**types)}){options}"
                 )
             if self.db.dialect == "sqlite":
+                # Intended exception to "no DDL on existing tables at startup":
+                # SQLite is local and this is cheap and idempotent. MySQL gets
+                # the index only from the explicit migration script (#1422).
                 self.db.execute(
                     f"CREATE INDEX IF NOT EXISTS {EXPIRES_INDEX} "
                     f"ON {EPHEMERAL_TABLE} (expires_at)"
