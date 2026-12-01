@@ -6,7 +6,7 @@
       "ref": {
         "server": "platform",
         "tool": "backtest_bundle_ingest",
-        "schema_sha256": "1d104ec8e749faee0d365e894d53cb2f590aebfd5089ef2492ad72fe087b4f6e",
+        "schema_sha256": "0d878779458562c568b198f2b92e177318ca2ceecb2b76db3779cc6998c9b6d6",
         "access": "analysis"
       }
     },
@@ -15,7 +15,7 @@
       "ref": {
         "server": "platform",
         "tool": "backtest_factor_eval",
-        "schema_sha256": "de1e0ab57286dd16d22d6cc125a4498b12990eeb469b8170b4dbcc6940c2798f",
+        "schema_sha256": "631e9ed91c8c7dd29c70ecf923ea3dd9cd0c1fa2992158bb1d7689790f9c3906",
         "access": "analysis"
       }
     },
@@ -24,7 +24,7 @@
       "ref": {
         "server": "platform",
         "tool": "backtest_run",
-        "schema_sha256": "8bb0a53c820064bed8e22d34325b81eecf88670b269e8b5818d5b48e2a25504c",
+        "schema_sha256": "88763032f785424c7707311932fce7ff271b7847775193d2fde5e6882e6a1712",
         "access": "analysis"
       }
     },
@@ -33,7 +33,7 @@
       "ref": {
         "server": "platform",
         "tool": "backtest_sweep",
-        "schema_sha256": "10c078f31dd87cd4bc67be554ed6a590ebdaf74042143c951c88ab85e667c795",
+        "schema_sha256": "b92d6da8bc52f85164c0ba12191a910475713ea3a26b7d97be3608be8ce4c653",
         "access": "analysis"
       }
     },
@@ -42,7 +42,7 @@
       "ref": {
         "server": "platform",
         "tool": "backtest_tearsheet",
-        "schema_sha256": "bd8055942b0bcb871e9e82a2e33fe78a9ba319c60881434cd31b696c2c26b038",
+        "schema_sha256": "d75a6bccdffd543326d176685032fca452e1c0de344ce56480e255d07f232a3e",
         "access": "analysis"
       }
     },
@@ -51,7 +51,7 @@
       "ref": {
         "server": "platform",
         "tool": "backtest_validate",
-        "schema_sha256": "bd44ef61e97b29389fe9c771c7bea86b91093ca11cd2d40a254aacfc74442fe3",
+        "schema_sha256": "0a118f4b2b6ace508112a975224e4d3dff31dc368138b2737a846a1d5ff73946",
         "access": "analysis"
       }
     },
@@ -60,7 +60,7 @@
       "ref": {
         "server": "platform",
         "tool": "derivatives_options_chains",
-        "schema_sha256": "18e0fec427da4e27032e2b3052cd93bf09a89f6871504d8e70c46afd164cd69b",
+        "schema_sha256": "71f239b91c828ec6e469e5a4ab27131784ea2802650d6aaa4709c53abc92375b",
         "access": "provider_read"
       }
     },
@@ -177,7 +177,7 @@
       "ref": {
         "server": "platform",
         "tool": "equity_price_historical",
-        "schema_sha256": "74c13f3b4791c2e2a2ad6317259a489a92721dd09b2a4b37beeef80d372fd0ad",
+        "schema_sha256": "3e0471f18f3a061efc57ebf75950625e29479802f1e820f2697907ea1035dbe9",
         "access": "provider_read"
       }
     },
@@ -186,7 +186,7 @@
       "ref": {
         "server": "platform",
         "tool": "equity_price_quote",
-        "schema_sha256": "3588252a1c2805a0d6f2dc630a6d1ca23714a98384d90be1ebe8f8b26ceccdbc",
+        "schema_sha256": "8fde083536d9f41f03cc98467fbc30b8b0dccc4bcc9006e96f4721bd214a53ca",
         "access": "provider_read"
       }
     },
@@ -415,6 +415,78 @@
         "access": "analysis"
       }
     },
+    "platform:story_paper_apply": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_apply",
+        "schema_sha256": "7e9d27676ee4f86cb6d6a63004386c23bf5c614b94c5be1e1ed3ced6ae001339",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_batch_artifacts": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_batch_artifacts",
+        "schema_sha256": "7ceda1cda13ff7813466b4589681508125a14a96b9522b2fb022bf79a12309df",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_order_batch": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_order_batch",
+        "schema_sha256": "32b79f06df9cad1c39ea223edd2bccdd028baae45af01a1a8730acad2f8bb3ad",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_prepare": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_prepare",
+        "schema_sha256": "dc4a7732cc1c0b4295357b2a3edf8a9ce4d2541492f128a508ea3e552027c440",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_request": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_request",
+        "schema_sha256": "9cda1f883404d50e788bad2fb76a594ceb34b4f88b369ace6a67a8e153f14657",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_sandbox_create": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_sandbox_create",
+        "schema_sha256": "88d9addd31c9e5a69af96e6818b7eb067adb1cc99cec6244929e0d79d409d714",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_sandbox_list": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_sandbox_list",
+        "schema_sha256": "f42cab437be1dec517e3866869434365019de79211a3088cb114a54c6cdfc2f6",
+        "access": "paper"
+      }
+    },
+    "platform:story_paper_state": {
+      "status": "available",
+      "ref": {
+        "server": "platform",
+        "tool": "story_paper_state",
+        "schema_sha256": "25a8a68cd744ea6f287df73ae07521d9b0c1bf5dca19f32a731c7e297e64b6eb",
+        "access": "paper"
+      }
+    },
     "platform:story_replay_recommendations": {
       "status": "available",
       "ref": {
@@ -492,7 +564,7 @@
       "ref": {
         "server": "platform",
         "tool": "techtrade_orders",
-        "schema_sha256": "072f145b0b5f7e80d7c402fcdec19112d3ab201f0d88529f0945f8bd8d6a137e",
+        "schema_sha256": "699b30e626bc19f79fc22124eed3984414793b63c376948f162095200ff89dd5",
         "access": "analysis"
       }
     },
@@ -537,7 +609,7 @@
       "ref": {
         "server": "platform",
         "tool": "techtrade_simulate",
-        "schema_sha256": "268cbba6964ab6648d792a36ab3ee37759bd0ab4da6d7e34bd5d129d0dd0aba4",
+        "schema_sha256": "3563784118fc44184cd2a63b48b252f0214150728273f9aee27fa5c9a650bc90",
         "access": "analysis"
       }
     },
@@ -555,15 +627,9 @@
       "ref": {
         "server": "platform",
         "tool": "techtrade_validate",
-        "schema_sha256": "e405ebe4da6fb57a63d3595d3c7c59fd4936d376e64c025e3882994d13b7f6dd",
+        "schema_sha256": "097b34066edc2bcff0bcf98d9ea797a881187367c852fa8f3713a0d578ee0f81",
         "access": "analysis"
       }
-    },
-    "story:paper": {
-      "status": "planned",
-      "access": "paper",
-      "owner_issue": 2219,
-      "summary": "Portfolio and TechTrade paper actions in an approved sandbox (N09)."
     },
     "story:provider_modes": {
       "status": "planned",

@@ -110,19 +110,18 @@ Gross denominators at this baseline, counting every stage:
 
 | Measure | Count |
 | --- | ---: |
-| Stories / ready stories | 25 / 11 |
+| Stories / ready stories | 25 / 16 |
 | Stages | 287 |
 | Setup and narrative stages (no capability needed) | 121 |
 | Stages doing financial work | 166 |
-| Of those, runnable on existing MCP tools | 129 |
-| Stages waiting on a planned bridge | 37 |
+| Of those, runnable on existing MCP tools | 152 |
+| Stages waiting on a planned bridge | 14 |
 | Missing, forbidden or browser-unavailable stages | 0 |
 
 Planned capability needs by owning task (a stage can need more than one):
 
 | Owner | Bridge | Needs |
 | --- | --- | ---: |
-| #2219 (N09) | Sandboxed Portfolio and TechTrade paper actions | 23 |
 | #2220 (N10) | Provider variants and recording | 14 |
 
 N04 reviewed the two bindings the generator could not decide. The morning-scan
@@ -224,7 +223,7 @@ names it. Each of the 12 job stages has a reviewed binding:
 
 Six more stories became fully runnable: TechTrade chapters 1, 4 and 5, and
 Portfolio chapters 6 and 8 and free-track chapter 6. The remaining stages wait
-on N09 and N10. These figures are stage outcomes, not an API-count parity
+on N09 and N10 (N09 was bound in N09d, below). These figures are stage outcomes, not an API-count parity
 claim.
 
 N09a (#2331) added the paper gate that N09 builds on: six `story_paper_*`
@@ -237,8 +236,7 @@ reads the stored arguments, needs a terminal and prints an HMAC keyed by the
 operator's `OPENBB_STORY_APPROVAL_KEY`. Only portfolio-ops can apply, once, with
 that approval; changed arguments, another sandbox, a changed manifest or an
 expired approval are refused, and a re-delivered apply returns the first result.
-Stage bindings follow in N09d (#2334), so the readiness figures above are
-unchanged.
+N09d (#238) bound the stages; see below.
 
 N09b (#2332) added the TechTrade batch tools. `story_paper_order_batch`
 builds an `OrderBatch` from typed tickets, gates and provenance and returns
@@ -265,6 +263,17 @@ Portfolio alerts pipeline raises. The low-buying-power alert is that kind of
 rejection, and it changes nothing. Every order lands on the sandbox blotter.
 The sandbox state replays the ledger and reports whether it reconciles with
 the live book. No tool was added.
+
+N09d (#238) bound all 23 `story:paper` stages to the eight paper tools through
+a reviewed `PAPER_BINDINGS` table in `scripts/build_story_manifests.py`, and the
+catalog pins those tools at access `paper`. Chapter 5 (both variants) opens a
+Portfolio sandbox, then prepares, reads and applies the seeded trades and the
+low-buying-power order. TechTrade chapter 7 builds batches and writes the paired
+artifacts, chapter 8 opens the engine and walks submit, fill, cancel and
+restart, and chapter 9 runs plan to fills. Building a batch and writing its
+artifacts submit nothing; only an approved apply does, and a person approves out
+of band. Five more stories became fully runnable (TechTrade 7, 8 and 9,
+Portfolio 5 and free-track 5), 16 of 25 in all. Only N10 remains planned.
 
 The existing change to
 [Portfolio single-name deep dive](../../notebooks/portfolio/02-single-name-deep-dive.ipynb)

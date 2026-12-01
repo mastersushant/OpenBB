@@ -4,7 +4,7 @@
   "family": "techtrade/01",
   "variant": "techtrade",
   "notebook_path": "notebooks/techtrade/01-foundations-techtrade-and-analysis.ipynb",
-  "source_sha256": "e340177367a2ce7396f084888445f162b955727800fe8ebfd39599e45c416802",
+  "source_sha256": "dfc500b1d1bff77bed70e37de80a75125ffb189200302f813330c0f0b0955993",
   "stages": [
     {
       "id": "what-this-notebook-is",

@@ -294,8 +294,8 @@ def test_corpus_summary_publishes_gross_denominators():
     assert states["missing"] == 0
     assert states["forbidden"] == 0
     # techtrade/03 became the first fully runnable story in N05d (#2316);
-    # N07 (#2217) made four more runnable and N08 (#2218) six more. The rest
-    # wait on N09 and N10.
+    # N07 (#2217) made four more runnable and N08 (#2218) six more. N09d (#238)
+    # bound the paper stages and made five more runnable. The rest wait on N10.
     ready = {m.story_id for m in manifests if check_readiness(m, catalog).ready}
     assert ready == {
         "techtrade/01",
@@ -304,13 +304,18 @@ def test_corpus_summary_publishes_gross_denominators():
         "techtrade/04",
         "techtrade/05",
         "techtrade/06",
+        "techtrade/07",
+        "techtrade/08",
+        "techtrade/09",
         "portfolio/03",
         "portfolio/04",
+        "portfolio/05",
         "portfolio/06",
         "portfolio/08",
+        "portfolio_yfinance/05",
         "portfolio_yfinance/06",
     }
     assert summary["ready_stories"] == len(ready)
-    # N05-N08 (#2215-#2218) are drained: their stages are bound to delivered
+    # N05-N09 (#2215-#2219) are drained: their stages are bound to delivered
     # tools or reviewed onto the bridge that owns them.
-    assert set(summary["planned_by_owner"]) == {"#2219", "#2220"}
+    assert set(summary["planned_by_owner"]) == {"#2220"}

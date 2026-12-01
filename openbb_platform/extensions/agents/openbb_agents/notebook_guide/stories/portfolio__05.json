@@ -4,7 +4,7 @@
   "family": "portfolio/05",
   "variant": "portfolio",
   "notebook_path": "notebooks/portfolio/05-whatif-attribution-and-paper.ipynb",
-  "source_sha256": "0839a0e44c1dc91d72a3fdc907dba6d94c097ebd938f20b643771462afde667a",
+  "source_sha256": "f693d566502e95ed20a78cbec8dc675a67686fd373a5bc1ff20c1ebba3a80202",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",
@@ -72,8 +72,8 @@
       "optional": false
     },
     {
-      "id": "3-what-if-diff-pr-905-https-github-com-rashmijain02",
-      "title": "3. What-if diff \u2014 PR legacy issue 905",
+      "id": "3-what-if-diff-pr-legacy-issue-905",
+      "title": "3. What-if diff \u2014 PR `legacy issue 905`",
       "kind": "analysis",
       "cells": [
         9,
@@ -88,7 +88,7 @@
       ],
       "inputs": [],
       "outputs": [
-        "3-what-if-diff-pr-905-https-github-com-rashmijain02-result"
+        "3-what-if-diff-pr-legacy-issue-905-result"
       ],
       "optional": false
     },
@@ -101,7 +101,7 @@
         12
       ],
       "depends_on": [
-        "3-what-if-diff-pr-905-https-github-com-rashmijain02"
+        "3-what-if-diff-pr-legacy-issue-905"
       ],
       "capabilities": [
         "platform:story_whatif_diff"
@@ -144,7 +144,11 @@
         "5-brinson-attribution-where-did-my-returns-come"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_sandbox_create",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -164,7 +168,10 @@
         "6-paper-blotter-placing-the-trades-without-capit"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [

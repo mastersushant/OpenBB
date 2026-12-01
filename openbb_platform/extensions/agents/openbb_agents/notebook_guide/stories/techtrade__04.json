@@ -4,7 +4,7 @@
   "family": "techtrade/04",
   "variant": "techtrade",
   "notebook_path": "notebooks/techtrade/04-validation-gate.ipynb",
-  "source_sha256": "2ae1b8bf37984a4269b9c7321be68ad81906339897c896c4d27ded3260c069dd",
+  "source_sha256": "74b0a51715ca67aa38518961eaab70a48a346df2440c29e100a8ed059026a24c",
   "stages": [
     {
       "id": "the-question-this-notebook-answers",

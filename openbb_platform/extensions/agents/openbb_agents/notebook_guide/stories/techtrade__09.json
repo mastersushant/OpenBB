@@ -51,7 +51,7 @@
         "1-the-validated-plan-from-t4"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_order_batch"
       ],
       "inputs": [],
       "outputs": [
@@ -74,7 +74,7 @@
       ],
       "capabilities": [
         "platform:story_artifact_read",
-        "story:paper"
+        "platform:story_paper_batch_artifacts"
       ],
       "inputs": [],
       "outputs": [
@@ -94,7 +94,7 @@
         "3-write-the-artifact"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_order_batch"
       ],
       "inputs": [],
       "outputs": [
@@ -114,7 +114,11 @@
         "4-print-the-operator-s-type-this-at-fidelity-che"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_sandbox_create",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -134,7 +138,10 @@
         "5-submit-the-batch-to-the-paper-engine"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -154,7 +161,7 @@
         "6-simulate-the-operator-s-fidelity-workflow"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -174,7 +181,10 @@
         "7-position-p-l-after-the-fills"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -194,7 +204,7 @@
         "8-partial-close-scenario-take-profit-on-msft"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [

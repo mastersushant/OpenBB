@@ -4,7 +4,7 @@
   "family": "portfolio/01",
   "variant": "portfolio",
   "notebook_path": "notebooks/portfolio/01-getting-started-and-providers.ipynb",
-  "source_sha256": "d3cadcb42e0eaf4a159be9de30155d407d49bcd2d4ac6fbe827305d639959e24",
+  "source_sha256": "1f418228b7982844713187be6b96207f66a518cc897bd40a8b7839922eaca1ea",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",

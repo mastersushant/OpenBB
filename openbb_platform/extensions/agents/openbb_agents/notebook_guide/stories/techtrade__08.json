@@ -50,7 +50,8 @@
         "1-motivation"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_sandbox_create",
+        "platform:story_paper_sandbox_list"
       ],
       "inputs": [],
       "outputs": [
@@ -71,7 +72,10 @@
         "2-opening-the-engine"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -91,7 +95,10 @@
         "3-submit-a-batch-pending-orders"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -111,7 +118,10 @@
         "4-record-a-full-fill-on-order-1-filled"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -131,7 +141,10 @@
         "5-partial-fill-on-order-2-partial-then-filled"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -151,7 +164,10 @@
         "6-cancel-order-3-cancelled-then-idempotent"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -176,7 +192,10 @@
         "7-fifo-realized-p-l-a-two-lot-close"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -196,7 +215,8 @@
         "8-loud-rejection-matrix"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_sandbox_list",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [

@@ -394,8 +394,8 @@ def test_state_handoffs_bind_to_the_run_registry(manifests, catalog):
 @pytest.mark.parametrize(
     ("story_id", "stage", "capability"),
     [
-        ("techtrade/08", "7-", "story:paper"),
-        ("techtrade/09", "9-", "story:paper"),
+        ("techtrade/08", "7-", "platform:story_paper_apply"),
+        ("techtrade/09", "9-", "platform:story_paper_state"),
         ("techtrade/07", "5-", "platform:story_artifact_read"),
         ("portfolio_yfinance/03", "4-", "story:provider_modes"),
         ("portfolio/07", "2-", "story:provider_modes"),
@@ -459,7 +459,11 @@ def test_no_stage_waits_on_story_artifacts(manifests, catalog):
             "5-",
             {"platform:story_artifact_report", "platform:story_job_submit"},
         ),
-        ("techtrade/09", "3-", {"platform:story_artifact_read", "story:paper"}),
+        (
+            "techtrade/09",
+            "3-",
+            {"platform:story_artifact_read", "platform:story_paper_batch_artifacts"},
+        ),
     ],
 )
 def test_artifact_stages_bind_to_their_tools(manifests, story_id, stage, tools):
@@ -491,7 +495,7 @@ def test_a_stale_artifact_binding_is_reported(manifests, monkeypatch):
 
 def test_an_unreviewed_artifact_stage_fails_the_generator():
     """A new artifact stage cannot ship without a reviewed binding."""
-    for bridge in ("story:artifacts", "story:jobs"):
+    for bridge in ("story:artifacts", "story:jobs", "story:paper"):
         with pytest.raises(SystemExit, match=f"needs {bridge} but has no reviewed"):
             _bind_reviewed("portfolio/99", "new-stage", [bridge])
     assert _bind_reviewed("portfolio/99", "new-stage", ["platform:x"]) == ["platform:x"]
@@ -573,3 +577,86 @@ def test_catalog_access_classes_come_from_the_tool_prefixes(manifests, monkeypat
 def test_building_a_backtest_config_needs_no_tool(manifests):
     """Portfolio chapter 6 builds the payload its next stage runs."""
     assert _stage(manifests["portfolio/06"], "1-").capabilities == []
+
+
+PAPER_TOOLS = {
+    "platform:story_paper_sandbox_create",
+    "platform:story_paper_sandbox_list",
+    "platform:story_paper_state",
+    "platform:story_paper_prepare",
+    "platform:story_paper_request",
+    "platform:story_paper_apply",
+    "platform:story_paper_order_batch",
+    "platform:story_paper_batch_artifacts",
+}
+
+
+def test_no_stage_waits_on_story_paper(manifests, catalog):
+    """N09d (#238): every paper stage is bound to a delivered paper tool."""
+    waiting = [
+        (story_id, stage.id)
+        for story_id, manifest in manifests.items()
+        for stage in manifest.stages
+        if "story:paper" in stage.capabilities
+    ]
+    assert waiting == []
+    assert "story:paper" not in catalog.entries
+    paper_tools = {n for n in catalog.entries if n.startswith("platform:story_paper_")}
+    assert paper_tools == PAPER_TOOLS
+    for name in paper_tools:
+        assert isinstance(catalog.entries[name], AvailableCapability), name
+        assert catalog.entries[name].ref.access == "paper", name
+
+
+def test_every_paper_stage_keeps_the_paper_kind(manifests):
+    """Binding replaces the planned bridge but the stage stays a paper stage."""
+    bound = [
+        (story_id, stage)
+        for story_id, manifest in manifests.items()
+        for stage in manifest.stages
+        if set(stage.capabilities) & PAPER_TOOLS
+    ]
+    assert len(bound) == 23
+    assert {stage.kind for _, stage in bound} == {"paper"}
+
+
+@pytest.mark.parametrize(
+    ("story_id", "stage", "tools"),
+    [
+        (
+            "portfolio/05",
+            "6-",
+            {
+                "platform:story_paper_sandbox_create",
+                "platform:story_paper_prepare",
+                "platform:story_paper_request",
+                "platform:story_paper_apply",
+                "platform:story_paper_state",
+            },
+        ),
+        ("portfolio_yfinance/05", "6-", {"platform:story_paper_apply"}),
+        ("techtrade/07", "3-", {"platform:story_paper_order_batch"}),
+        ("techtrade/07", "4-", {"platform:story_paper_batch_artifacts"}),
+        ("techtrade/08", "2-", {"platform:story_paper_sandbox_create"}),
+        ("techtrade/09", "5-", {"platform:story_paper_apply"}),
+    ],
+)
+def test_paper_stages_bind_to_their_tools(manifests, story_id, stage, tools):
+    """Each paper stage names the paper tools it calls, never the planned bridge."""
+    assert tools <= set(_stage(manifests[story_id], stage).capabilities)
+
+
+def test_paper_stages_never_gain_a_write_free_shortcut(manifests):
+    """Only applying an approved request submits; no stage is bound to it by accident."""
+    appliers = {
+        story_id
+        for story_id, manifest in manifests.items()
+        for stage in manifest.stages
+        if "platform:story_paper_apply" in stage.capabilities
+    }
+    assert appliers == {
+        "portfolio/05",
+        "portfolio_yfinance/05",
+        "techtrade/08",
+        "techtrade/09",
+    }

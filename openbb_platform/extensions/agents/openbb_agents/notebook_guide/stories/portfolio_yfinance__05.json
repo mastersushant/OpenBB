@@ -4,7 +4,7 @@
   "family": "portfolio/05",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/05-whatif-attribution-and-paper.ipynb",
-  "source_sha256": "27deaa7b1df7b0f97f2d7b0045a7d8b3162f0217fe55d32268c5f8177ff43471",
+  "source_sha256": "6bc5620408cd0188d5d6e5d684adb9acc7f5c4b4f15d335c945cfa9c02b288bd",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",
@@ -157,7 +157,11 @@
       ],
       "capabilities": [
         "platform:equity_price_quote",
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_sandbox_create",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [
@@ -177,7 +181,10 @@
         "5-paper-blotter-placing-trades-without-capital-c"
       ],
       "capabilities": [
-        "story:paper"
+        "platform:story_paper_apply",
+        "platform:story_paper_prepare",
+        "platform:story_paper_request",
+        "platform:story_paper_state"
       ],
       "inputs": [],
       "outputs": [

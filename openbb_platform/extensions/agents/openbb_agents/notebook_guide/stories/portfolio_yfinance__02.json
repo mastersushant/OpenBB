@@ -4,7 +4,7 @@
   "family": "portfolio/02",
   "variant": "free-provider",
   "notebook_path": "notebooks/portfolio_yfinance/02-single-name-deep-dive.ipynb",
-  "source_sha256": "b123361d9608999684e0cbbe250d5b08ff6a3283764854dee6cbb7cbc23a9e60",
+  "source_sha256": "7d789cd8162a6157a579140a851036aae0abda1568fec9685ce0643b1b098506",
   "stages": [
     {
       "id": "where-we-are-in-sam-s-story",
