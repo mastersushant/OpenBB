@@ -31,6 +31,7 @@ import argparse
 import logging
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
@@ -64,6 +65,9 @@ class Db(Protocol):
 
     def execute_many(self, sql: str, params_list: list[tuple]) -> int:
         """Run one statement for many parameter tuples."""
+
+    def session(self) -> AbstractContextManager[Any]:
+        """Run every statement inside the block on one dedicated connection."""
 
 
 def to_utc(ts: datetime) -> datetime:
@@ -283,8 +287,7 @@ def open_transactions(db: Db) -> int | None:
 
 
 def swap_key(db: Db) -> None:
-    """Step 4: bound the metadata-lock wait, re-check, then swap the key."""
-    db.execute(f"SET SESSION lock_wait_timeout = {LOCK_WAIT_TIMEOUT_S}")
+    """Step 4: re-check, then swap the key (same session as ``apply``)."""
     remaining = count_null(db, "nullable")
     if remaining:
         raise MigrationAborted(
@@ -328,11 +331,16 @@ def backfill(db: Db, batch_size: int) -> int:
 
 
 def apply(db: Db, batch_size: int) -> str:
-    """Run steps 1-4. Returns the final column state."""
+    """Run steps 1-4. Returns the final column state.
+
+    Call it inside ``db.session()``: ``SET SESSION`` binds only the connection
+    it runs on, so the timeout, the re-checks and every ALTER share one.
+    """
     state = column_state(db)
     if state == "not_null":
         logger.info("already migrated; nothing to do")
         return state
+    db.execute(f"SET SESSION lock_wait_timeout = {LOCK_WAIT_TIMEOUT_S}")
     if state == "absent":
         db.execute(add_column_sql())
         logger.info("added column ts_utc")
@@ -345,23 +353,67 @@ def apply(db: Db, batch_size: int) -> str:
 
 
 class FmpCachedDb:
-    """``Db`` backed by fmp_cached's connection helpers."""
+    """``Db`` backed by fmp_cached's connection helpers.
+
+    Outside ``session()`` each call takes a new pooled connection (fine for
+    read-only SELECTs). Inside it, every call runs on one connection.
+    """
+
+    _conn: Any = None
+    _pinned: str | None = None
 
     def __init__(self) -> None:
         from openbb_fmp_cached.utils import database  # noqa: PLC0415
 
         self._db = database
 
+    @contextmanager
+    def session(self) -> Iterator[FmpCachedDb]:
+        """Hold one connection from fmp_cached's pool (same config, pinned
+        database), verify the database on it, and close it on exit.
+        """
+        if self._conn is not None:
+            raise RuntimeError("session already open")
+        with self._db.get_connection_pool().get_connection() as conn:
+            self._conn = conn
+            try:
+                rows = self.query("SELECT DATABASE() AS db")
+                resolved = rows[0].get("db") if rows else None
+                if self._pinned and resolved != self._pinned:
+                    raise MigrationAborted(
+                        f"session database {resolved!r} is not the pinned "
+                        f"{self._pinned!r}; aborting"
+                    )
+                yield self
+            finally:
+                self._conn = None
+
+    def _run(self, sql: str, params: Any, many: bool = False) -> Any:
+        with self._conn.cursor() as cursor:
+            if many:
+                cursor.executemany(sql, params)
+                return cursor.rowcount
+            cursor.execute(sql, params)
+            if sql.strip().upper().startswith("SELECT"):
+                return cursor.fetchall()
+            return cursor.rowcount
+
     def query(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         """Run a SELECT."""
+        if self._conn is not None:
+            return list(self._run(sql, params) or [])
         return list(self._db.execute_query(sql, params) or [])
 
     def execute(self, sql: str, params: tuple = ()) -> int:
         """Run a statement."""
+        if self._conn is not None:
+            return int(self._run(sql, params) or 0)
         return int(self._db.execute_query(sql, params) or 0)
 
     def execute_many(self, sql: str, params_list: list[tuple]) -> int:
         """Run a statement per parameter tuple."""
+        if self._conn is not None:
+            return int(self._run(sql, params_list, many=True) or 0)
         return int(self._db.execute_many(sql, params_list) or 0)
 
     def pin(self, database: str | None) -> str:
@@ -377,6 +429,7 @@ class FmpCachedDb:
             raise MigrationAborted(
                 f"--database {database!r} resolves to {resolved!r}; aborting"
             )
+        self._pinned = database or None
         return str(resolved)
 
 
@@ -453,7 +506,9 @@ def main(
             raise MigrationAborted(
                 f"{report.collisions} potential collision(s); nothing changed"
             )
-        print(f"final ts_utc state: {apply(db, args.batch_size)}")
+        with db.session():
+            final = apply(db, args.batch_size)
+        print(f"final ts_utc state: {final}")
     except MigrationAborted as exc:
         print(f"ABORTED: {exc}", file=sys.stderr)
         return 2

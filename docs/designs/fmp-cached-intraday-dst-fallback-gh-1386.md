@@ -126,9 +126,15 @@ restart. If the schema check itself fails, the new code refuses to write
   continue. `INPLACE` fails rather than silently falling back to a table
   copy. If a NULL or duplicate did appear, the whole `ALTER` fails and the
   old key stays.
-- Immediately before step 4 the script sets
-  `SET SESSION lock_wait_timeout = 30` and re-checks NULLs and collisions,
-  aborting if any.
+- `--apply` runs steps 1-4 on **one dedicated connection** taken from
+  fmp_cached's pool (same config and pinned `--database`, re-verified with
+  `SELECT DATABASE()` on that connection) and closed at the end. A session
+  variable binds only the connection it is set on, so the script first runs
+  `SET SESSION lock_wait_timeout = 30` there, then the `ADD COLUMN`, the
+  backfill batches, the re-check of NULLs and collisions immediately before
+  step 4, and step 4 itself, all on that same connection; it aborts if the
+  re-check finds anything. The dry run stays read-only and opens no such
+  session. (`SET STATEMENT ... FOR` is MariaDB-only, so it is not used.)
 - Every `ALTER` needs an exclusive metadata lock briefly at its start and
   end. It waits for open transactions that touched the table, and while it
   waits, new queries on the table queue behind it. The 30 s timeout turns
