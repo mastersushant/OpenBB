@@ -333,7 +333,8 @@ def _patch_store(monkeypatch, fake):
 
 def test_raw_answer_stored_through_sdk_blocking_portal(fmp, monkeypatch):
     """The SDK path (``run_async``) closes its loop after the call: the write
-    must be awaited, not left as a fire-and-forget task (#1306)."""
+    must be awaited, not left as a fire-and-forget task (#1306).
+    """
     from openbb_core.provider.utils.helpers import run_async
 
     stored: list[str] = []
@@ -416,3 +417,53 @@ def test_extension_missing_means_not_storable_and_fetch_succeeds(fmp, monkeypatc
         return rows
 
     assert [r.symbol for r in asyncio.run(go())] == ["AAPL"]
+
+
+# --- (7) one bad feed row never costs the good rows or marks the store down --
+
+
+class _PickyDb(SqliteDatabase):
+    """Rejects the batch, and any single row whose body holds ``bad``."""
+
+    def __init__(self, error: type[Exception]) -> None:
+        super().__init__(":memory:")
+        self.error = error
+
+    def executemany(self, sql: str, rows: list[tuple]) -> int:
+        if "INSERT INTO" in sql and any("bad" in str(c) for r in rows for c in r):
+            raise self.error("rejected")
+        return super().executemany(sql, rows)
+
+
+@pytest.fixture
+def feed_write():
+    def write(db, rows):
+        mcp_raw_store.set_store_factory(lambda: Store(db, now=lambda: _NOW))
+        mcp_raw_store._write(  # pylint: disable=protected-access
+            "news/stock-latest", {}, json.dumps(rows).encode()
+        )
+
+    yield write
+    mcp_raw_store.set_store_factory(None)  # also clears the back-off state
+
+
+def test_bad_feed_row_keeps_good_rows_and_store_stays_up(feed_write, caplog):
+    from openbb_fmp_cached_mcp.store import StoreDataError
+
+    db = _PickyDb(StoreDataError)
+    rows = [{"title": "ok1"}, {"title": "bad"}, {"title": "ok2"}]
+    with caplog.at_level("WARNING"):
+        feed_write(db, rows)
+    stored = db.query(f"SELECT row_json FROM {FEED_ITEM_TABLE}")  # noqa: S608
+    assert sorted(json.loads(r["row_json"])["title"] for r in stored) == ["ok1", "ok2"]
+    assert not mcp_raw_store._down_until  # pylint: disable=protected-access
+    assert sum("skipped 1" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_connection_error_still_marks_store_down(feed_write):
+    from openbb_fmp_cached_mcp.store import StoreUnavailable
+
+    db = _PickyDb(StoreUnavailable)
+    with pytest.raises(StoreUnavailable):
+        feed_write(db, [{"title": "bad"}])
+    assert mcp_raw_store._down_until  # pylint: disable=protected-access

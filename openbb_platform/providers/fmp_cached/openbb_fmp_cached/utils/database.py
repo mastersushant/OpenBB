@@ -17,28 +17,26 @@ import pymysql.cursors
 logger = logging.getLogger(__name__)
 
 
-_SENSITIVE_PATTERNS = (
-    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://\S+"),  # DSN / URL
-    re.compile(r"'?[^\s'@]+'?@'?[^\s']+'?"),  # user@host
-    re.compile(r"(?i)\b(?:host|server|dsn|user|password|pwd)\s*=\s*\S+"),
-    re.compile(r"[\w.\-]+:\d{2,5}\b"),  # host:port
-    re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),  # IPv4
-    re.compile(r"(?i)\b(?:on|to|for|at)\s+'[^']*'"),  # on 'host'
-)
+# Fixed hints per known MySQL error code. Driver text is never logged: it can
+# carry user@host, hostnames, IPv6 addresses or database names (#1426).
+_ERROR_HINTS = {
+    1045: "access denied",
+    1049: "unknown database",
+    1142: "privilege denied",
+    1146: "table missing",
+    2002: "cannot connect",
+    2003: "cannot connect",
+    2006: "connection lost",
+    2013: "connection lost",
+}
 
 
 def sanitize_exception(exc: BaseException) -> str:
-    """Return ``Type code`` plus a message stripped of hosts, users and DSNs.
-
-    Driver messages can carry ``user@host``, ``host:port`` or a DSN, so log this
-    instead of ``%s`` of the exception (#1426).
-    """
+    """Return ``Type code`` plus a fixed hint for known codes; never driver text."""
+    head = describe_db_error(exc)
     code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
-    msg = str(exc.args[1]) if len(exc.args) > 1 else str(exc)
-    for pattern in _SENSITIVE_PATTERNS:
-        msg = pattern.sub("<redacted>", msg)
-    head = f"{type(exc).__name__} {code}" if code is not None else type(exc).__name__
-    return f"{head}: {msg[:200]}"
+    hint = _ERROR_HINTS.get(code) if code is not None else None
+    return f"{head} ({hint})" if hint else head
 
 
 # The single definition of the auto-create setting (#1293). Both
@@ -564,10 +562,10 @@ def replace_rows(
             # capture.
             logger.error(
                 "replace_rows rollback failed for table %r: "
-                "original exception was %r (rollback error: %r)",
+                "original exception was %s (rollback error: %s)",
                 safe_table,
-                orig_exc,
-                rollback_exc,
+                sanitize_exception(orig_exc),
+                sanitize_exception(rollback_exc),
             )
         raise
     finally:
@@ -774,6 +772,7 @@ def record_migration(version: str, notes: str | None = None) -> bool:
         return False
     try:
         # INSERT IGNORE so re-recording is a no-op (idempotent).
+        # TODO(#1426): INSERT IGNORE also downgrades strict-mode errors; revisit.
         execute_query(
             "INSERT IGNORE INTO schema_version (version, notes) VALUES (%s, %s)",
             (version, notes),

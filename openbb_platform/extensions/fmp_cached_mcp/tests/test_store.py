@@ -11,10 +11,8 @@ import datetime as dt
 import gzip
 import json
 import logging
-import sqlite3
 
 import pytest
-
 from openbb_fmp_cached_mcp.policy import resolve_policy
 from openbb_fmp_cached_mcp.service import StoreBackedUpstream
 from openbb_fmp_cached_mcp.store import (
@@ -403,7 +401,6 @@ def test_server_reports_store_provenance_in_meta_and_identical_content(env):
     from mcp.shared.memory import (  # pylint: disable=import-outside-toplevel
         create_connected_server_and_client_session,
     )
-
     from openbb_fmp_cached_mcp.server import build_server  # pylint: disable=C0415
 
     svc, fmp, _, _ = env
@@ -1051,7 +1048,8 @@ def test_past_date_feed_calls_still_keep_their_items(env):
 
 class _NoCreateDb(SqliteDatabase):
     """Reachable DB whose user lacks CREATE: MySQL checks the privilege before
-    ``IF NOT EXISTS`` and answers 1142 even when the table already exists."""
+    ``IF NOT EXISTS`` and answers 1142 even when the table already exists.
+    """
 
     def __init__(self, path, precreate=()):
         super().__init__(path)
@@ -1200,10 +1198,30 @@ def test_mysql_feed_insert_ignores_duplicates_only():
 
 
 def test_sqlite_feed_insert_only_skips_key_conflicts(env):
-    """#1426: SQLite uses ON CONFLICT (key) DO NOTHING, so only that conflict is skipped."""
+    """#1426: only a duplicate key is skipped; NOT NULL / CHECK violations raise.
+
+    ``INSERT OR IGNORE`` (the failure mode the MySQL ``INSERT IGNORE`` had) would
+    swallow all three, so the last assertion proves this test can tell them apart.
+    """
     _, _, store, _ = env
+    db = store.db
+    db.execute(
+        "CREATE TABLE t (family TEXT NOT NULL, item_id TEXT NOT NULL, "
+        "n INTEGER NOT NULL CHECK (n > 0), PRIMARY KEY (family, item_id))"
+    )
+    keys = ("family", "item_id")
     sql = store._insert_ignore_sql(  # pylint: disable=protected-access
-        "t", ["family", "item_id"], ("family", "item_id")
+        "t", ["family", "item_id", "n"], keys
     )
     assert "ON CONFLICT (family, item_id) DO NOTHING" in sql
     assert "IGNORE" not in sql.upper()
+    db.execute(sql, ("f", "1", 1))
+    db.execute(sql, ("f", "1", 2))  # key conflict: skipped, first writer wins
+    assert [r["n"] for r in db.query("SELECT n FROM t")] == [1]
+    with pytest.raises(StoreDataError):
+        db.execute(sql, ("f", "2", 0))  # CHECK violation raises
+    with pytest.raises(StoreDataError):
+        db.execute(sql, ("f", "3", None))  # NOT NULL violation raises
+    ignoring = sql.replace("INSERT INTO", "INSERT OR IGNORE INTO")
+    db.execute(ignoring, ("f", "2", 0))  # the old behaviour would swallow it
+    assert len(db.query("SELECT n FROM t")) == 1

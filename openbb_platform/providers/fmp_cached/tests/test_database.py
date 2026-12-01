@@ -4,6 +4,7 @@ import asyncio
 import os
 from unittest.mock import MagicMock, patch
 
+import pymysql
 import pytest
 from openbb_fmp_cached.utils import database
 from openbb_fmp_cached.utils.database import (
@@ -117,19 +118,22 @@ class TestDatabaseConfig:
 
     def test_missing_credentials_fail_fast(self):
         """No settings + no env vars must raise (no hardcoded credential defaults)."""
-        with patch("os.path.exists", return_value=False), \
-             patch.dict(os.environ, {}, clear=True), pytest.raises(ValueError):
+        with patch("os.path.exists", return_value=False), patch.dict(
+            os.environ, {}, clear=True
+        ), pytest.raises(ValueError):
             DatabaseConfig()
 
     def test_credentials_from_env(self):
         """Credentials are sourced from DB_USER/DB_PASSWORD env vars."""
         env = {"DB_USER": "tester", "DB_PASSWORD": "secret"}
-        with patch("os.path.exists", return_value=False), \
-             patch.dict(os.environ, env, clear=True):
+        with patch("os.path.exists", return_value=False), patch.dict(
+            os.environ, env, clear=True
+        ):
             config = DatabaseConfig()
             assert config.config["host"] == "localhost"
             assert config.config["port"] == 3306
             assert config.config["user"] == "tester"
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
@@ -149,13 +153,12 @@ def test_connection_error_log_omits_driver_message(caplog):
     pool = ConnectionPool.__new__(ConnectionPool)
     pool.database = None
     pool.config = type("C", (), {"connection_params": {}})()
-    with patch("pymysql.connect", return_value=_Conn()):
-        with caplog.at_level(logging.ERROR):
-            with pytest.raises(pymysql.err.OperationalError):
-                with pool.get_connection():
-                    raise pymysql.err.OperationalError(
-                        1045, "Access denied for 'secret-user'@'secret-host'"
-                    )
+    with patch("pymysql.connect", return_value=_Conn()), caplog.at_level(logging.ERROR):
+        with pytest.raises(pymysql.err.OperationalError):
+            with pool.get_connection():
+                raise pymysql.err.OperationalError(
+                    1045, "Access denied for 'secret-user'@'secret-host'"
+                )
     text = caplog.text
     assert "secret-user" not in text and "secret-host" not in text
     assert "OperationalError 1045" in text
@@ -189,16 +192,92 @@ def test_migration_helpers_log_sanitized_errors(call, caplog):
     with patch.object(db, "execute_query", boom), caplog.at_level(logging.WARNING):
         funcs[call]()
     text = caplog.text
-    for secret in ("db.internal.example", "10.1.2.3", "bob", "3306", "mysql://"):
+    for secret in (
+        "db.internal.example",
+        "10.1.2.3",
+        "bob",
+        "3306",
+        "mysql://",
+        "Can't connect",
+    ):
         assert secret not in text
     assert "RuntimeError" in text
 
 
-def test_sanitize_exception_strips_host_fragments():
+@pytest.mark.parametrize(
+    "exc,leaks",
+    [
+        (
+            OSError("failed bob@10.1.2.3 via pymysql://u:p@h.example:3306/db"),
+            ["bob", "h.example", "3306"],
+        ),
+        (
+            pymysql.err.OperationalError(1130, "Host 'db.corp' is not allowed"),
+            ["db.corp"],
+        ),
+        (
+            pymysql.err.OperationalError(2003, "Can't connect to [fe80::1]:3306"),
+            ["fe80", "3306"],
+        ),
+        (
+            pymysql.err.OperationalError(
+                2003, "Can't connect to MySQL server on dbhost1"
+            ),
+            ["dbhost1"],
+        ),
+        (
+            pymysql.err.OperationalError(1049, "Unknown database 'x'"),
+            ["'x'", "Unknown database"],
+        ),
+    ],
+)
+def test_sanitize_exception_is_an_allowlist(exc, leaks):
     from openbb_fmp_cached.utils.database import sanitize_exception
 
-    out = sanitize_exception(
-        OSError("failed bob@10.1.2.3 via pymysql://u:p@h.example:3306/db")
-    )
-    assert out.startswith("OSError")
-    assert "bob" not in out and "h.example" not in out and "3306" not in out
+    out = sanitize_exception(exc)
+    assert out.startswith(type(exc).__name__)
+    for leak in leaks:
+        assert leak not in out
+
+
+def test_sanitize_exception_known_code_gets_fixed_hint():
+    from openbb_fmp_cached.utils.database import sanitize_exception
+
+    exc = pymysql.err.OperationalError(1049, "Unknown database 'x'")
+    assert sanitize_exception(exc) == "OperationalError 1049 (unknown database)"
+
+
+def test_replace_rows_rollback_failure_log_has_no_driver_text(caplog):
+    """#1426: the rollback-failure ERROR log carries no user@host."""
+    import logging
+
+    secret = "Access denied for 'secret-user'@'secret-host'"
+
+    class _Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *a):
+            raise pymysql.err.OperationalError(1045, secret)
+
+    class _Conn:
+        def cursor(self):
+            return _Cursor()
+
+        def rollback(self):
+            raise pymysql.err.OperationalError(2013, "lost 'rb-host'")
+
+        def close(self):
+            pass
+
+    pool = MagicMock()
+    pool.connection_params = {}
+    with patch.object(database, "get_connection_pool", return_value=pool), patch(
+        "pymysql.connect", return_value=_Conn()
+    ), caplog.at_level(logging.ERROR), pytest.raises(pymysql.err.OperationalError):
+        database.replace_rows("t", "k", 1, [{"a": 1}])
+    assert "secret-user" not in caplog.text and "rb-host" not in caplog.text
+    assert "OperationalError 1045" in caplog.text

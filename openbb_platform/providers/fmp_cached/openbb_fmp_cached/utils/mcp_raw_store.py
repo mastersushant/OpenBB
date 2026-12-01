@@ -103,6 +103,33 @@ def mcp_args(endpoint: str, params: dict[str, str]) -> dict[str, Any]:
     return {"endpoint": endpoint, **{reverse.get(k, k): v for k, v in params.items()}}
 
 
+def _put_feed_rows(
+    store: Any, rest_path: str, rows: list[dict[str, Any]], data_error: type[Exception]
+) -> None:
+    """Store feed rows; a row the database rejects is skipped, not an outage.
+
+    The driver sends the batch as one statement, so one bad row loses the good
+    ones too: retry row by row, skip only the bad rows, warn once (#1426).
+    """
+    try:
+        store.put_feed_items(rest_path, rows)
+        return
+    except data_error:
+        pass
+    skipped = 0
+    for row in rows:
+        try:
+            store.put_feed_items(rest_path, [row])
+        except data_error:
+            skipped += 1
+    logger.warning(
+        "fmp_cached: feed rows for %s: skipped %d of %d the database rejected",
+        rest_path,
+        skipped,
+        len(rows),
+    )
+
+
 def _write(path: str, sent: dict[str, Any], body: bytes) -> None:
     """Store one good answer (worker thread; raises on store failures)."""
     # pylint: disable=import-outside-toplevel
@@ -111,6 +138,7 @@ def _write(path: str, sent: dict[str, Any], body: bytes) -> None:
     from openbb_fmp_cached_mcp.store import (
         DOCUMENT_TABLE,
         EPHEMERAL_TABLE,
+        StoreDataError,
         request_key,
     )
 
@@ -150,7 +178,7 @@ def _write(path: str, sent: dict[str, Any], body: bytes) -> None:
         if policy.feed:
             rows = object_rows(body)
             if rows:
-                store.put_feed_items(rest_path, rows)
+                _put_feed_rows(store, rest_path, rows, StoreDataError)
     except Exception:
         with _lock:
             _ready.discard(scope)
