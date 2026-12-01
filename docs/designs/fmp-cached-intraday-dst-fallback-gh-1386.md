@@ -97,7 +97,12 @@ has been run against the live database except a read-only dry run.
 5. **No long transactions open**: the dry run prints the count of
    `information_schema.innodb_trx` rows (read-only). Check
    `SELECT trx_id, trx_started, trx_mysql_thread_id FROM information_schema.innodb_trx`
-   and let any long one finish before applying.
+   and let any long one finish before applying. The application user usually
+   lacks the PROCESS privilege (MySQL error 1227); the script then prints
+   `open InnoDB transactions: unknown` and `--apply` refuses. As an admin run
+   `SELECT COUNT(*) FROM information_schema.innodb_trx`; if it is 0, rerun
+   `--apply` with `--confirm-no-open-transactions` (records that you checked).
+   A known count above 0 always refuses.
 
 ### Apply (owner approval required)
 
@@ -121,9 +126,15 @@ restart. If the schema check itself fails, the new code refuses to write
   continue. `INPLACE` fails rather than silently falling back to a table
   copy. If a NULL or duplicate did appear, the whole `ALTER` fails and the
   old key stays.
-- Immediately before step 4 the script sets
-  `SET SESSION lock_wait_timeout = 30` and re-checks NULLs and collisions,
-  aborting if any.
+- `--apply` runs steps 1-4 on **one dedicated connection** taken from
+  fmp_cached's pool (same config and pinned `--database`, re-verified with
+  `SELECT DATABASE()` on that connection) and closed at the end. A session
+  variable binds only the connection it is set on, so the script first runs
+  `SET SESSION lock_wait_timeout = 30` there, then the `ADD COLUMN`, the
+  backfill batches, the re-check of NULLs and collisions immediately before
+  step 4, and step 4 itself, all on that same connection; it aborts if the
+  re-check finds anything. The dry run stays read-only and opens no such
+  session. (`SET STATEMENT ... FOR` is MariaDB-only, so it is not used.)
 - Every `ALTER` needs an exclusive metadata lock briefly at its start and
   end. It waits for open transactions that touched the table, and while it
   waits, new queries on the table queue behind it. The 30 s timeout turns

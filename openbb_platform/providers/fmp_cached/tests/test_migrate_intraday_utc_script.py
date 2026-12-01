@@ -7,6 +7,7 @@ as generated SQL plus control flow.
 
 # pylint: disable=protected-access,redefined-outer-name
 
+import contextlib
 import importlib.util
 import re
 import sys
@@ -44,8 +45,12 @@ class FakeDb:
         self.pinned = database
         return self.database
 
+    def session(self):
+        return contextlib.nullcontext(self)
+
     sql_mode = "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_DATE"
     open_trx = 0
+    trx_error = None
     on_swap_check = None  # callable run on the pre-swap re-check (race test)
 
     def query(self, sql, params=()):
@@ -53,6 +58,8 @@ class FakeDb:
         if "@@GLOBAL.sql_mode" in s:
             return [{"m": self.sql_mode}]
         if "innodb_trx" in s:
+            if self.trx_error is not None:
+                raise self.trx_error
             return [{"n": self.open_trx}]
         if "information_schema.COLUMNS" in s:
             return {"absent": [], "nullable": [{"IS_NULLABLE": "YES"}]}.get(
@@ -75,6 +82,8 @@ class FakeDb:
             hits = [r for r in self.rows if r.get("ts_utc") is None and r["id"] > after]
             return [{"id": r["id"], "ts": r["ts"]} for r in hits[:limit]]
         if "ts_utc IS NULL" in s and "COUNT" in s:
+            if self.on_swap_check and self.state == "nullable":
+                self.on_swap_check(self)  # a writer lands just before the re-check
             return [{"n": sum(1 for r in self.rows if r.get("ts_utc") is None)}]
         if "WHERE symbol = %s" in s:
             sym, itv, ts = params
@@ -94,8 +103,6 @@ class FakeDb:
 
     def execute(self, sql, params=()):
         self.writes.append(sql)
-        if "lock_wait_timeout" in sql and self.on_swap_check:
-            self.on_swap_check(self)
         if "ADD COLUMN ts_utc" in sql:
             self.state = "nullable"
             for r in self.rows:
@@ -302,3 +309,185 @@ def test_pin_aborts_on_database_mismatch(monkeypatch):
     with pytest.raises(mig.MigrationAborted):
         real.pin("scratch_db")
     assert FakeModule._database_override.value == "scratch_db"
+
+
+class _MySqlError(Exception):
+    """Stand-in for a pymysql OperationalError (errno in args[0])."""
+
+
+def _denied():
+    return _MySqlError(1227, "Access denied; you need the PROCESS privilege")
+
+
+def test_dry_run_unknown_open_transactions_exits_zero(capsys):
+    db = FakeDb(_table())
+    db.trx_error = _denied()
+    assert mig.main([], db_factory=lambda: db) == 0
+    out = capsys.readouterr().out
+    assert (
+        "open InnoDB transactions: unknown "
+        "(needs PROCESS privilege; check as an admin)"
+    ) in out
+
+
+def test_apply_unknown_open_transactions_refuses_before_ddl(capsys):
+    db = FakeDb(_table())
+    db.trx_error = _denied()
+    rc = mig.main(["--apply", "--database", "scratch_db"], db_factory=lambda: db)
+    assert rc == 2
+    assert "--confirm-no-open-transactions" in capsys.readouterr().err
+    assert db.writes == []
+
+
+def test_apply_unknown_open_transactions_with_flag_proceeds():
+    db = FakeDb(_table())
+    db.trx_error = _denied()
+    args = ["--apply", "--database", "scratch_db", "--confirm-no-open-transactions"]
+    assert mig.main(args, db_factory=lambda: db) == 0
+    assert db.state == "not_null"
+
+
+def test_apply_known_open_transactions_refuses_even_with_flag(capsys):
+    db = FakeDb(_table())
+    db.open_trx = 2
+    args = ["--apply", "--database", "scratch_db", "--confirm-no-open-transactions"]
+    assert mig.main(args, db_factory=lambda: db) == 2
+    assert "2 open InnoDB transaction" in capsys.readouterr().err
+    assert db.writes == []
+
+
+def test_other_trx_query_errors_reraise():
+    db = FakeDb(_table())
+    db.trx_error = _MySqlError(1045, "Access denied for user")
+    with pytest.raises(_MySqlError):
+        mig.open_transactions(db)
+
+
+class _FakeConn:
+    """A pymysql-like connection that logs every statement it runs."""
+
+    def __init__(self, backend, log):
+        self.backend = backend
+        self.log = log
+        self.closed = False
+        self._result = []
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=()):
+        assert not self.closed, "statement on a closed connection"
+        self.log.append((self, " ".join(sql.split())))
+        if sql.strip().upper().startswith("SELECT"):
+            if sql.strip() == "SELECT DATABASE() AS db":
+                self._result = [{"db": self.backend.database}]
+            else:
+                self._result = self.backend.query(sql, params)
+            self.rowcount = len(self._result)
+        else:
+            self.rowcount = self.backend.execute(sql, params)
+
+    def executemany(self, sql, params_list):
+        self.log.append((self, " ".join(sql.split())))
+        self.rowcount = self.backend.execute_many(sql, params_list)
+
+    def fetchall(self):
+        return self._result
+
+
+def _pooled_db(backend):
+    """FmpCachedDb over a fake fmp_cached module: one new connection per call,
+    as the real ``execute_query`` / ``execute_many`` do.
+    """
+    from contextlib import contextmanager
+
+    log: list = []
+    conns: list = []
+
+    class _Pool:
+        @contextmanager
+        def get_connection(self):
+            conn = _FakeConn(backend, log)
+            conns.append(conn)
+            try:
+                yield conn
+            finally:
+                conn.closed = True
+
+    class _Var:
+        value = None
+
+        def set(self, v):
+            self.value = v
+
+        def get(self):
+            return self.value
+
+    class FakeModule:
+        _database_override = _Var()
+
+        @staticmethod
+        def safe_identifier(name):
+            return name
+
+        @staticmethod
+        def get_connection_pool():
+            return _Pool()
+
+        @staticmethod
+        def execute_query(sql, params=()):
+            with _Pool().get_connection() as conn, conn.cursor() as cur:
+                cur.execute(sql, params)
+                if sql.strip().upper().startswith("SELECT"):
+                    return cur.fetchall()
+                return cur.rowcount
+
+        @staticmethod
+        def execute_many(sql, params_list):
+            with _Pool().get_connection() as conn, conn.cursor() as cur:
+                cur.executemany(sql, params_list)
+                return cur.rowcount
+
+    real = mig.FmpCachedDb.__new__(mig.FmpCachedDb)
+    real._db = FakeModule
+    return real, log, conns
+
+
+def test_apply_runs_lock_timeout_and_alters_on_one_connection(capsys):
+    """SET SESSION lock_wait_timeout only binds the connection it ran on."""
+    backend = FakeDb(_table())
+    real, log, conns = _pooled_db(backend)
+    assert mig.main(["--apply", "--database", "scratch_db"], lambda: real) == 0
+    assert backend.state == "not_null"
+
+    sets = [c for c, s in log if s.startswith("SET SESSION lock_wait_timeout")]
+    assert len(sets) == 1
+    session = sets[0]
+    alters = [(c, s) for c, s in log if s.startswith("ALTER TABLE")]
+    assert len(alters) == 2  # ADD COLUMN, then the key swap
+    assert all(c is session for c, _ in alters)
+    on_session = [s for c, s in log if c is session]
+    # The SET precedes every re-check and ALTER on this connection.
+    assert on_session[0] == "SELECT DATABASE() AS db"  # verify the pin first
+    set_at = next(i for i, s in enumerate(on_session) if s.startswith("SET "))
+    assert all(mig.TABLE not in s for s in on_session[:set_at])
+    assert all(s.startswith("SELECT") for s in on_session[:set_at])
+    # The pre-swap re-checks run on the swap's connection, right before it.
+    swap = on_session.index(alters[-1][1])
+    assert "ts_utc IS NULL" in on_session[swap - 3]
+    assert "HAVING COUNT(*) > 1" in on_session[swap - 2]
+    assert session.closed
+
+
+def test_dry_run_opens_no_session_and_writes_nothing(capsys):
+    backend = FakeDb(_table())
+    real, log, _ = _pooled_db(backend)
+    assert mig.main(["--dry-run"], lambda: real) == 0
+    assert all(s.startswith("SELECT") for _, s in log)
+    assert backend.writes == []
