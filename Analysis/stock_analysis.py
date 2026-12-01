@@ -49,6 +49,7 @@ import datetime
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -383,6 +384,10 @@ class AnalysisFeatureFlags:
         out-of-sample forward IC from the bd-7ct.10 harness). See:
         docs/superpowers/specs/2026-07-08-confluence-panel-expansion-design.md
         and docs/superpowers/plans/2026-07-08-bd-7ct-confluence-foundation.md.
+    use_estimates_revision_magnitude : bool
+        Phase D1 (GH #91) — populate ``Phase1Result.estimates_revision_3m_pct``
+        (magnitude of the 3-month consensus-EPS revision). Off: the field is
+        ``None`` and no extra provider call is made.
 
     Env-var overrides
     -----------------
@@ -402,6 +407,7 @@ class AnalysisFeatureFlags:
     use_stop_cap: bool = False
     use_peg_tightening: bool = False
     use_extended_confluence_panel: bool = False
+    use_estimates_revision_magnitude: bool = False
 
     @classmethod
     def from_env(cls) -> AnalysisFeatureFlags:
@@ -512,6 +518,7 @@ class AnalysisConfig:
 def _fmt(x, dp=2, pct=False, money=False):
     """Format a scalar for a phase summary; 'n/a' for None/NaN/non-numeric."""
     import math
+
     try:
         if x is None:
             return "n/a"
@@ -578,6 +585,10 @@ class Phase1Result:
     ``price_targets_df`` via :func:`_compute_earnings_revision_3m_direction`."""
     gate_passed: bool
     gate_notes: str
+    estimates_revision_3m_pct: float | None = None
+    """Phase D1 (GH #91): percent change of consensus EPS (``estimated_eps_avg``)
+    vs. the snapshot ~90d ago, ``(cur - base) / abs(base) * 100``. ``None`` when
+    the flag ``use_estimates_revision_magnitude`` is off or data is unusable."""
 
     def __str__(self) -> str:
         return (
@@ -1297,6 +1308,83 @@ def _compute_earnings_revision_3m_direction(
     return "up" if net_ratio > 0 else "down"
 
 
+# Seam for GH #91 follow-up: a callable ``(symbol, provider) -> snapshot
+# history`` (columns snapshot_date/date/estimated_eps_avg). ``None`` until a
+# dated estimate-snapshot source exists.
+_estimates_snapshot_fetcher: Callable[[str, str], Any] | None = None
+
+
+def _compute_estimates_revision_3m_pct(
+    estimates_df: pd.DataFrame | None,
+    *,
+    window_days: int = 90,
+    now: datetime.datetime | None = None,
+) -> float | None:
+    """Magnitude (%) of the trailing-3-month consensus-EPS revision (GH #91 / D1).
+
+    ``estimates_df`` is a history of consensus snapshots from the fmp_cached
+    analyst-estimates data with columns ``snapshot_date`` (when the consensus
+    was observed), ``date`` (fiscal period) and ``estimated_eps_avg``.  For
+    the latest fiscal period present in both the newest snapshot and the
+    baseline snapshot (newest one at or before ``now - window_days``)::
+
+        pct = (eps_now - eps_base) / abs(eps_base) * 100
+
+    ``abs`` in the denominator keeps the sign meaning "estimates improved"
+    for negative baselines (loss narrowing is positive).  Returns ``None``
+    (with a warning, R7.3 loud-empty) for missing data/columns, no baseline
+    snapshot, a zero or NaN baseline, or non-finite inputs.
+    """
+    fn = "_compute_estimates_revision_3m_pct"
+    if estimates_df is None or estimates_df.empty:
+        logger.warning("%s: estimates_df is empty/None — returning None", fn)
+        return None
+    needed = {"snapshot_date", "date", "estimated_eps_avg"}
+    missing = needed - set(estimates_df.columns)
+    if missing:
+        logger.warning(
+            "%s: columns %s missing (no estimate history cached?) — returning None",
+            fn,
+            sorted(missing),
+        )
+        return None
+    df = estimates_df.copy()
+    df["_snap"] = pd.to_datetime(df["snapshot_date"], utc=True, errors="coerce")
+    df["_eps"] = pd.to_numeric(df["estimated_eps_avg"], errors="coerce")
+    df = df.dropna(subset=["_snap"])
+    if df.empty:
+        logger.warning("%s: no parseable snapshot_date — returning None", fn)
+        return None
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=window_days)
+    latest_snap = df["_snap"].max()
+    base_candidates = df[df["_snap"] <= cutoff]
+    if base_candidates.empty:
+        logger.warning(
+            "%s: no snapshot at/before %dd ago — returning None", fn, window_days
+        )
+        return None
+    base_snap = base_candidates["_snap"].max()
+    df = df.drop_duplicates(subset=["_snap", "date"], keep="last")
+    cur = df[df["_snap"] == latest_snap].set_index("date")["_eps"]
+    base = df[df["_snap"] == base_snap].set_index("date")["_eps"]
+    common = cur.index.intersection(base.index)
+    if len(common) == 0:
+        logger.warning("%s: no fiscal period common to both snapshots", fn)
+        return None
+    period = max(common)
+    eps_now, eps_base = float(cur[period]), float(base[period])
+    if not np.isfinite(eps_now) or not np.isfinite(eps_base) or eps_base == 0.0:
+        logger.warning(
+            "%s: unusable EPS (now=%s, base=%s) — returning None",
+            fn,
+            eps_now,
+            eps_base,
+        )
+        return None
+    return (eps_now - eps_base) / abs(eps_base) * 100.0
+
+
 def _compute_technicals(df: pd.DataFrame) -> pd.DataFrame:
     """Add all technical indicators to a daily OHLCV DataFrame.
 
@@ -1854,6 +1942,26 @@ def phase1_company_profile(cfg: AnalysisConfig) -> Phase1Result:
         price_targets_df
     )
 
+    # Phase D1 (GH #91): magnitude of the 3m consensus-EPS revision. Flag-gated;
+    # fmp_cached only. Off => no extra provider call, field stays None.
+    estimates_revision_3m_pct: float | None = None
+    if cfg.feature_flags.use_estimates_revision_magnitude:
+        if _estimates_snapshot_fetcher is None:
+            # obb.equity.estimates.historical carries no snapshot_date, so
+            # a live fetch could never yield a value. Skip until a dated
+            # snapshot source is plugged into _estimates_snapshot_fetcher.
+            logger.info(
+                "estimates_revision_3m_pct needs dated estimate snapshots "
+                "(follow-up); skipped"
+            )
+        else:
+            try:
+                est_df = _to_df(_estimates_snapshot_fetcher(sym, prv))
+            except Exception:  # noqa: BLE001
+                logger.warning("phase1: analyst estimates fetch failed", exc_info=True)
+                est_df = pd.DataFrame()
+            estimates_revision_3m_pct = _compute_estimates_revision_3m_pct(est_df)
+
     return Phase1Result(
         profile_df=profile_df,
         quote_df=quote_df,
@@ -1871,6 +1979,7 @@ def phase1_company_profile(cfg: AnalysisConfig) -> Phase1Result:
         earnings_revision_3m_direction=earnings_revision_3m_direction,
         gate_passed=gate_passed,
         gate_notes=gate_notes,
+        estimates_revision_3m_pct=estimates_revision_3m_pct,
     )
 
 
