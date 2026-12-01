@@ -51,37 +51,20 @@ class ProviderFetcherTest(unittest.TestCase):
     # if this set grows without a matching baseline bump. Adding a new
     # exempt fetcher must be an explicit, reviewer-visible decision.
     _COVERAGE_GAP_FETCHERS: set[str] = {
-        # openbb_fmp — 6 new upstream fetchers added on develop without tests
-        "FMPAftermarketQuoteFetcher",
-        "FMPAftermarketTradeFetcher",
-        "FMPEquityIntradayHistoricalFetcher",
-        "FMPEquityQuoteBatchShortFetcher",
-        "FMPExchangeMarketHoursFetcher",
-        "FMPTechnicalIndicatorIntradayFetcher",
-        # openbb_fmp_cached — 16 cache-wrapping fetchers registered without
-        # dedicated instantiation-check test blocks
+        # Dynamic TTL wrapper built by base_cached; the class name never
+        # appears literally. Exercised via fetcher_dict["ExchangeMarketHours"]
+        # in test_fmp_cached_exchange_market_hours_fetcher.
         "ExchangeMarketHoursTTLCached",
-        "FMPCachedAftermarketQuoteFetcher",
-        "FMPCachedAnalystEstimatesFetcher",
-        "FMPCachedBalanceSheetFetcher",
-        "FMPCachedCashFlowStatementFetcher",
-        "FMPCachedEquityHistoricalFetcher",
-        "FMPCachedEquityIntradayHistoricalFetcher",
-        "FMPCachedEquityPeersFetcher",
-        "FMPCachedEquityProfileFetcher",
-        "FMPCachedEquityQuoteFetcher",
-        "FMPCachedEtfHoldingsFetcher",
-        "FMPCachedFinancialRatiosFetcher",
-        "FMPCachedIncomeStatementFetcher",
+        # needs recorded cassette; live FMP call required
         "FMPCachedIndexConstituentsFetcher",
+        # needs recorded cassette; live FMP call required
         "FMPCachedInstitutionalOwnershipFetcher",
-        "FMPCachedKeyMetricsFetcher",
     }
 
     #: Baseline size for `_COVERAGE_GAP_FETCHERS`. If this set grows, the
     #: baseline must be bumped in the same PR — forces reviewer to see and
     #: sign off on the new exemption instead of silently hiding it.
-    _COVERAGE_GAP_BASELINE: int = 22
+    _COVERAGE_GAP_BASELINE: int = 3
 
     def test_coverage_gap_size_matches_baseline(self):
         """Prevent silent growth of the fetcher-coverage skiplist.
