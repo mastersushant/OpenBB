@@ -5609,7 +5609,8 @@ FMP_MCP_TABLE_COLUMNS: dict[str, str] = {
         "cache_key CHAR(64) NOT NULL PRIMARY KEY, tool VARCHAR(64) NOT NULL, "
         "endpoint VARCHAR(96) NOT NULL, path VARCHAR(128) NOT NULL, query_json MEDIUMTEXT NOT NULL, "
         "retention VARCHAR(16) NOT NULL, status SMALLINT NOT NULL, body LONGBLOB NOT NULL, "
-        "fetched_at DATETIME NOT NULL, expires_at DATETIME NOT NULL"
+        "fetched_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, "
+        "INDEX idx_fmp_mcp_ephemeral_expires_at (expires_at)"
     ),
     "fmp_mcp_feed_item": (
         "family VARCHAR(128) NOT NULL, item_id CHAR(64) NOT NULL, row_json MEDIUMTEXT NOT NULL, "

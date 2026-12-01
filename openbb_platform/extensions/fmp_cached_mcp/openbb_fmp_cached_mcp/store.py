@@ -31,6 +31,8 @@ DOCUMENT_TABLE = "fmp_mcp_document"
 FEED_ITEM_TABLE = "fmp_mcp_feed_item"
 EPHEMERAL_TABLE = "fmp_mcp_ephemeral"
 #: Kept forever; never in ``cache_prune``'s allowlist (asserted by tests).
+#: Serves ``prune_ephemeral``'s ``WHERE expires_at < %s`` (#1422).
+EXPIRES_INDEX = "idx_fmp_mcp_ephemeral_expires_at"
 PERSISTENT_TABLES = (DOCUMENT_TABLE, FEED_ITEM_TABLE)
 ALL_TABLES = (*PERSISTENT_TABLES, EPHEMERAL_TABLE)
 
@@ -179,7 +181,7 @@ _DDL = {
         "cache_key CHAR(64) NOT NULL PRIMARY KEY, tool VARCHAR(64) NOT NULL, "
         "endpoint VARCHAR(96) NOT NULL, path VARCHAR(128) NOT NULL, query_json {text} NOT NULL, "
         "retention VARCHAR(16) NOT NULL, status SMALLINT NOT NULL, body {blob} NOT NULL, "
-        "fetched_at {ts} NOT NULL, expires_at {ts} NOT NULL"
+        "fetched_at {ts} NOT NULL, expires_at {ts} NOT NULL{expires_index}"
     ),
     FEED_ITEM_TABLE: (
         "family VARCHAR(128) NOT NULL, item_id CHAR(64) NOT NULL, row_json {text} NOT NULL, "
@@ -187,8 +189,16 @@ _DDL = {
     ),
 }
 _TYPES = {
-    "mysql": {"blob": "LONGBLOB", "text": "MEDIUMTEXT", "ts": "DATETIME"},
-    "sqlite": {"blob": "BLOB", "text": "TEXT", "ts": "TEXT"},
+    "mysql": {
+        "blob": "LONGBLOB",
+        "text": "MEDIUMTEXT",
+        "ts": "DATETIME",
+        # Inline, so it only applies when the table is CREATEd. Existing tables
+        # get it from scripts/fmp_cached_migrate_mcp_expires_index.py (#1422).
+        "expires_index": f", INDEX {EXPIRES_INDEX} (expires_at)",
+    },
+    # SQLite has no inline INDEX; ``create_tables`` runs CREATE INDEX IF NOT EXISTS.
+    "sqlite": {"blob": "BLOB", "text": "TEXT", "ts": "TEXT", "expires_index": ""},
 }
 
 
@@ -245,6 +255,11 @@ class Store:
                 self.db.execute(
                     f"CREATE TABLE IF NOT EXISTS {table} "
                     f"({cols.format(**types)}){options}"
+                )
+            if self.db.dialect == "sqlite":
+                self.db.execute(
+                    f"CREATE INDEX IF NOT EXISTS {EXPIRES_INDEX} "
+                    f"ON {EPHEMERAL_TABLE} (expires_at)"
                 )
         except StoreDataError:
             # MySQL checks the CREATE privilege before IF NOT EXISTS (1142), so a
