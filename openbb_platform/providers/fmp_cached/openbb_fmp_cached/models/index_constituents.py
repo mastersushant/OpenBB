@@ -9,7 +9,7 @@ Features:
     - Creates sp500_constituents table if needed (no database creation)
     - Reads from sp500_constituents table in MySQL
     - Configurable cache TTL (default: 7 days for constituent lists)
-    - Supports sp500, dowjones, nasdaq indices
+    - Supports sp500, dowjones, nasdaq indices; iwm / acwi via ETF holdings (#186)
     - Historical additions/removals support
     - Falls back to direct FMP API call on DB errors
     - populate_cache() for seeding from API or another database
@@ -39,6 +39,7 @@ Usage (standalone):
 import json
 import logging
 import os
+import re
 from datetime import (
     date as dateType,
     datetime,
@@ -77,8 +78,13 @@ class FMPCachedIndexConstituentsQueryParams(IndexConstituentsQueryParams):
     Source: https://site.financialmodelingprep.com/developer/docs#sp-500
     """
 
-    symbol: Literal["dowjones", "sp500", "nasdaq"] = Field(
+    symbol: Literal["dowjones", "sp500", "nasdaq", "iwm", "acwi"] = Field(
         default="sp500",
+        description=(
+            "Index to retrieve. 'iwm' (Russell 2000) and 'acwi' (MSCI ACWI) "
+            "have no FMP constituents endpoint and are sourced from the "
+            "holdings of the IWM / ACWI ETFs (#186)."
+        ),
     )
     historical: bool = Field(
         default=False,
@@ -127,6 +133,13 @@ class FMPCachedIndexConstituentsData(IndexConstituentsData):
     founded: dateType | str | None = Field(
         default=None,
         description="When the company was founded.",
+    )
+    weight: float | None = Field(
+        default=None,
+        description=(
+            "Portfolio weight in percent (0-100); only set for ETF-sourced "
+            "indices (iwm, acwi)."
+        ),
     )
     removed_symbol: str | None = Field(
         default=None,
@@ -527,7 +540,8 @@ def populate_cache(
 
         target_database = DatabaseConfig().config["database"]
 
-    assert target_database is not None  # guaranteed by DatabaseConfig fallback
+    if target_database is None:  # guaranteed by DatabaseConfig fallback
+        raise RuntimeError("fmp_cached database name is not configured")
     conn = _get_raw_connection(target_database)
     cur = conn.cursor()
 
@@ -601,7 +615,8 @@ def get_cache_stats(database: str | None = None) -> dict[str, Any]:
 
         database = DatabaseConfig().config["database"]
 
-    assert database is not None  # guaranteed by DatabaseConfig fallback
+    if database is None:  # guaranteed by DatabaseConfig fallback
+        raise RuntimeError("fmp_cached database name is not configured")
     conn = _get_raw_connection(database)
     cur = conn.cursor()
     try:
@@ -687,6 +702,111 @@ async def _fetch_from_fmp_api(
 # ---------------------------------------------------------------------------
 
 
+# Indices FMP has no constituents endpoint for; map to the proxy ETF whose
+# holdings (durable ``etf_holdings`` store, per-ETF key) define the index.
+ETF_PROXY_INDICES = {"iwm": "IWM", "acwi": "ACWI"}
+
+
+# N-PORT ``assetCat`` codes that are equities (common, preferred).
+_EQUITY_ASSET_CATEGORIES = {"EC", "EP"}
+_US_TICKER_RE = re.compile(r"^[A-Z]{1,5}([.-][A-Z]{1,2})?$")
+_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+_CUSIP_RE = re.compile(r"^(?=.*[0-9])[A-Z0-9]{8}[0-9]$")
+_CURRENCY_CODES = {
+    "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "HKD", "CNY", "SEK",
+    "NOK", "DKK", "NZD", "SGD", "KRW", "INR", "BRL", "MXN", "ZAR", "TWD",
+}  # fmt: skip
+_NON_EQUITY_NAME_RE = re.compile(
+    r"\b(CASH|FUTURES?|CURRENCY|FORWARD|SWAP)\b", re.IGNORECASE
+)
+
+
+def _classify_holding(h: dict[str, Any]) -> str:
+    """Return ``equity``, ``non_equity``, ``unmapped`` or ``skip`` for a holding.
+
+    The holdings tiers fill a missing ticker with the CUSIP or ISIN, so a
+    present ``symbol`` is not proof of a listed equity. ``asset_category``
+    (N-PORT) decides when the tier supplies it; otherwise the symbol shape does.
+    ISIN/CUSIP/bare local codes have no FMP mapping helper here and are
+    reported as ``unmapped`` rather than emitted as constituents.
+    """
+    sym = str(h.get("symbol") or "").strip().upper()
+    if not sym:
+        return "skip"
+    cat = str(h.get("asset_category") or "").strip().upper()
+    if cat and cat not in _EQUITY_ASSET_CATEGORIES:
+        return "non_equity"
+    if not cat and (
+        sym in _CURRENCY_CODES or _NON_EQUITY_NAME_RE.search(str(h.get("name") or ""))
+    ):
+        return "non_equity"
+    keys = {str(h.get(k) or "").strip().upper() for k in ("cusip", "isin")}
+    if sym in keys or _ISIN_RE.match(sym) or _CUSIP_RE.match(sym):
+        return "unmapped"
+    if not _US_TICKER_RE.match(sym):
+        return "unmapped" if cat else "non_equity"
+    return "equity"
+
+
+async def _fetch_from_etf_holdings(
+    query: FMPCachedIndexConstituentsQueryParams,
+    credentials: dict[str, str] | None,
+    **kwargs: Any,
+) -> list[dict[str, Any]]:
+    """Source iwm/acwi constituents from the proxy ETF's holdings (#186)."""
+    from openbb_fmp.models.etf_holdings import (
+        FMPEtfHoldingsQueryParams,
+    )
+
+    from openbb_fmp_cached.models.etf_holdings import FMPCachedEtfHoldingsFetcher
+
+    etf = ETF_PROXY_INDICES[query.symbol]
+    holdings = await FMPCachedEtfHoldingsFetcher.aextract_data(
+        FMPEtfHoldingsQueryParams(symbol=etf), credentials, **kwargs
+    )
+    holdings = list(holdings or [])
+    out: list[dict[str, Any]] = []
+    non_equity = unmapped = 0
+    for h in holdings:
+        kind = _classify_holding(h)
+        if kind == "equity":
+            out.append(
+                {
+                    "symbol": str(h["symbol"]).strip().upper(),
+                    "name": h.get("name"),
+                    "weight": h.get("weight"),
+                }
+            )
+        elif kind == "non_equity":
+            non_equity += 1
+        elif kind == "unmapped":
+            unmapped += 1
+    if not holdings:
+        logger.warning(
+            "index_constituents %s: %s holdings came back empty from every tier",
+            query.symbol,
+            etf,
+        )
+    elif not out:
+        logger.warning(
+            "index_constituents %s: dropped all %d %s holdings (no symbol)",
+            query.symbol,
+            len(holdings),
+            etf,
+        )
+    if non_equity or unmapped:
+        logger.warning(
+            "index_constituents %s: %d non-US/unmapped holdings excluded "
+            "(ISIN/CUSIP/local-code keyed, no FMP symbol mapping) and %d "
+            "non-equity lines excluded (cash, futures, FX) from %s",
+            query.symbol,
+            unmapped,
+            non_equity,
+            etf,
+        )
+    return out
+
+
 class FMPCachedIndexConstituentsFetcher(
     Fetcher[
         FMPCachedIndexConstituentsQueryParams,
@@ -715,6 +835,14 @@ class FMPCachedIndexConstituentsFetcher(
             fmp_credentials = {"fmp_api_key": credentials["fmp_cached_api_key"]}
         else:
             fmp_credentials = credentials  # type: ignore[assignment]
+
+        if query.symbol in ETF_PROXY_INDICES:
+            if query.historical:
+                raise ValueError(
+                    "history not available for ETF-derived indexes "
+                    f"(#186 follow-up); '{query.symbol}' is sourced from ETF holdings"
+                )
+            return await _fetch_from_etf_holdings(query, credentials, **kwargs)
 
         # Historical queries always go to API (not cached)
         if query.historical:

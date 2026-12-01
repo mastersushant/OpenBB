@@ -288,6 +288,7 @@ def _nport_index_rows(symbol: str) -> list[dict]:
                 "balance": _num(rec.get("units")),
                 "value": _num(rec.get("value_usd")),
                 "country": None,
+                "asset_category": rec.get("asset_category"),
                 "data_source": "sec_nport",
             }
         )
@@ -378,6 +379,7 @@ async def _try_nport(symbol: str) -> list[dict]:
                 "balance": d.get("balance"),
                 "value": d.get("value"),
                 "country": d.get("country"),
+                "asset_category": d.get("asset_category"),
                 "data_source": "sec_nport",
             }
         )
