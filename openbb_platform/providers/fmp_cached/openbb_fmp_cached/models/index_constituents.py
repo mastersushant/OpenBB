@@ -39,6 +39,7 @@ Usage (standalone):
 import json
 import logging
 import os
+import re
 from datetime import (
     date as dateType,
     datetime,
@@ -704,6 +705,47 @@ async def _fetch_from_fmp_api(
 ETF_PROXY_INDICES = {"iwm": "IWM", "acwi": "ACWI"}
 
 
+# N-PORT ``assetCat`` codes that are equities (common, preferred).
+_EQUITY_ASSET_CATEGORIES = {"EC", "EP"}
+_US_TICKER_RE = re.compile(r"^[A-Z]{1,5}([.-][A-Z]{1,2})?$")
+_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+_CUSIP_RE = re.compile(r"^(?=.*[0-9])[A-Z0-9]{8}[0-9]$")
+_CURRENCY_CODES = {
+    "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "HKD", "CNY", "SEK",
+    "NOK", "DKK", "NZD", "SGD", "KRW", "INR", "BRL", "MXN", "ZAR", "TWD",
+}  # fmt: skip
+_NON_EQUITY_NAME_RE = re.compile(
+    r"\b(CASH|FUTURES?|CURRENCY|FORWARD|SWAP)\b", re.IGNORECASE
+)
+
+
+def _classify_holding(h: dict[str, Any]) -> str:
+    """Return ``equity``, ``non_equity``, ``unmapped`` or ``skip`` for a holding.
+
+    The holdings tiers fill a missing ticker with the CUSIP or ISIN, so a
+    present ``symbol`` is not proof of a listed equity. ``asset_category``
+    (N-PORT) decides when the tier supplies it; otherwise the symbol shape does.
+    ISIN/CUSIP/bare local codes have no FMP mapping helper here and are
+    reported as ``unmapped`` rather than emitted as constituents.
+    """
+    sym = str(h.get("symbol") or "").strip().upper()
+    if not sym:
+        return "skip"
+    cat = str(h.get("asset_category") or "").strip().upper()
+    if cat and cat not in _EQUITY_ASSET_CATEGORIES:
+        return "non_equity"
+    if not cat and (
+        sym in _CURRENCY_CODES or _NON_EQUITY_NAME_RE.search(str(h.get("name") or ""))
+    ):
+        return "non_equity"
+    keys = {str(h.get(k) or "").strip().upper() for k in ("cusip", "isin")}
+    if sym in keys or _ISIN_RE.match(sym) or _CUSIP_RE.match(sym):
+        return "unmapped"
+    if not _US_TICKER_RE.match(sym):
+        return "unmapped" if cat else "non_equity"
+    return "equity"
+
+
 async def _fetch_from_etf_holdings(
     query: FMPCachedIndexConstituentsQueryParams,
     credentials: dict[str, str] | None,
@@ -721,15 +763,22 @@ async def _fetch_from_etf_holdings(
         FMPEtfHoldingsQueryParams(symbol=etf), credentials, **kwargs
     )
     holdings = list(holdings or [])
-    out = [
-        {
-            "symbol": str(h["symbol"]).strip().upper(),
-            "name": h.get("name"),
-            "weight": h.get("weight"),
-        }
-        for h in holdings
-        if h.get("symbol") and str(h["symbol"]).strip()
-    ]
+    out: list[dict[str, Any]] = []
+    non_equity = unmapped = 0
+    for h in holdings:
+        kind = _classify_holding(h)
+        if kind == "equity":
+            out.append(
+                {
+                    "symbol": str(h["symbol"]).strip().upper(),
+                    "name": h.get("name"),
+                    "weight": h.get("weight"),
+                }
+            )
+        elif kind == "non_equity":
+            non_equity += 1
+        elif kind == "unmapped":
+            unmapped += 1
     if not holdings:
         logger.warning(
             "index_constituents %s: %s holdings came back empty from every tier",
@@ -741,6 +790,16 @@ async def _fetch_from_etf_holdings(
             "index_constituents %s: dropped all %d %s holdings (no symbol)",
             query.symbol,
             len(holdings),
+            etf,
+        )
+    if non_equity or unmapped:
+        logger.warning(
+            "index_constituents %s: %d non-US/unmapped holdings excluded "
+            "(ISIN/CUSIP/local-code keyed, no FMP symbol mapping) and %d "
+            "non-equity lines excluded (cash, futures, FX) from %s",
+            query.symbol,
+            unmapped,
+            non_equity,
             etf,
         )
     return out
@@ -778,8 +837,8 @@ class FMPCachedIndexConstituentsFetcher(
         if query.symbol in ETF_PROXY_INDICES:
             if query.historical:
                 raise ValueError(
-                    f"historical constituents are not available for "
-                    f"'{query.symbol}' (ETF-holdings sourced, #186)"
+                    "history not available for ETF-derived indexes "
+                    f"(#186 follow-up); '{query.symbol}' is sourced from ETF holdings"
                 )
             return await _fetch_from_etf_holdings(query, credentials, **kwargs)
 
