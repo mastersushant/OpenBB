@@ -373,3 +373,27 @@ def test_validate_with_default_fetcher_end_to_end(monkeypatch):
     _patch_obb(monkeypatch, rows)
     rep = run(BacktestBridge(score_fn=momentum_score))
     assert rep.n_trials == len(bb.THRESHOLD_GRID)
+
+
+def test_router_command_defaults_are_json_serializable():
+    """``openbb.build()`` writes command defaults to reference.json (#134)."""
+    import inspect
+    import json
+
+    from openbb_fmp_trading.fmp_trading_router import router as ext_router
+
+    seen = 0
+    for api_route in ext_router.api_router.routes:
+        sig = inspect.signature(api_route.endpoint)
+        for name, param in sig.parameters.items():
+            if param.default is inspect.Parameter.empty:
+                continue
+            try:
+                json.dumps(param.default)
+            except TypeError as exc:  # pragma: no cover - failure path
+                raise AssertionError(
+                    f"{api_route.path}:{name} default {param.default!r} "
+                    "is not JSON serializable"
+                ) from exc
+            seen += 1
+    assert seen > 0
