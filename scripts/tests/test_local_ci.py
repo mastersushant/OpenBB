@@ -1042,7 +1042,7 @@ def test_global_config_changes_run_every_suite(tmp_path: Path, path: str) -> Non
     _fake_platform(tmp_path)
     roots = local_ci.affected_test_packages(tmp_path, [path])
     assert roots == sorted(
-        {*_FAKE_PACKAGES, *local_ci.SHARED_SUITES, "scripts/tests", "Analysis/tests"}
+        {*_FAKE_PACKAGES, *local_ci.SHARED_SUITES, *local_ci.EXTRA_SUITES}
     )
 
 
@@ -1970,3 +1970,106 @@ def test_run_cmd_own_console_runs_and_reports_timeouts(tmp_path: Path) -> None:
     )
     assert code == 124
     assert "timed out" in out
+
+
+@pytest.mark.parametrize(
+    "path", ["cli/openbb_cli/cli.py", "cli/pyproject.toml", "cli/tests/test_cli.py"]
+)
+def test_cli_changes_map_to_cli_tests(path: str) -> None:
+    """``cli/`` owns ``cli/tests``; the global run includes it."""
+    assert local_ci.suite_root(path) == "cli/tests"
+    assert local_ci.suite_dir("cli/tests") == "cli/tests"
+    assert "cli/tests" in local_ci.EXTRA_SUITES
+
+
+def test_cli_only_change_selects_cli_suite(tmp_path: Path) -> None:
+    """A cli-only change runs ``cli/tests`` and is not a no-suite pass."""
+    roots = local_ci.affected_test_packages(tmp_path, ["cli/openbb_cli/cli.py"])
+    assert roots == ["cli/tests"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "services/api/main.py",
+        "apps/web/server.py",
+        ".github/scripts/x.py",
+        "tools/y.py",
+    ],
+)
+def test_unmapped_top_level_python_fails(path: str) -> None:
+    """Any changed ``.py`` with no suite fails, whatever its top-level dir."""
+    result = local_ci.no_suite_result("k", [path])
+    assert result.status == local_ci.FAIL
+    assert path in result.detail
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/conf.py",
+        "notebooks/a.py",
+        "cookiecutter/x.py",
+        "assets/s.py",
+        "services/tests/test_a.py",
+        "apps/integration/b.py",
+        "services/conftest.py",
+        "README.md",
+        "services/data.json",
+    ],
+)
+def test_allowlisted_no_suite_paths_pass(path: str) -> None:
+    """Docs, templates, test-only files and non-Python files may map to no suite."""
+    assert local_ci.no_suite_result("k", [path]).status == local_ci.PASS
+
+
+def test_unmapped_sources_skip_global_only_when_asked() -> None:
+    """Root ``conftest.py`` runs every suite, so it is not a mapping gap."""
+    changed = ["conftest.py", "apps/a.py"]
+    assert local_ci.unmapped_sources(changed, skip_global=True) == ["apps/a.py"]
+
+
+def test_provider_pyproject_change_emits_provider_token() -> None:
+    """Scenario A: an entry-point edit in a provider's pyproject is a use change."""
+    base = "openbb_platform/providers/fx/"
+    assert local_ci.provider_token(base + "pyproject.toml") == "provider:fx"
+    assert local_ci.provider_token(base + "openbb_fx/f.py") == "provider:fx"
+    assert local_ci.provider_token(base + "README.txt") == "provider:fx"
+    assert local_ci.provider_token(base + "tests/test_f.py") is None
+
+
+def test_provider_pyproject_change_runs_name_users(tmp_path: Path) -> None:
+    """Scenario A end to end: an entry-point edit reruns its by-name users."""
+    _fake_provider(tmp_path)
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/providers/fx/pyproject.toml"]
+    )
+    assert "openbb_platform/extensions/by_alias" in _platform_roots(roots)
+    assert "openbb_platform/extensions/by_dir" in _platform_roots(roots)
+
+
+def test_deleted_provider_names_come_from_merge_base(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Scenario B: names of a provider only the merge base has still map."""
+    pyproject = (
+        '[tool.poetry.plugins."openbb_provider_extension"]\n'
+        'gone_alias = "openbb_gone:p"\n'
+    )
+    _git(repo, "checkout", "-q", "base")
+    _write(repo, "openbb_platform/providers/gone/pyproject.toml", pyproject)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "provider")
+    aliases = local_ci.base_provider_aliases(repo, "base")
+    assert aliases == {"gone": "gone", "gone_alias": "gone"}
+
+    head = tmp_path / "head"
+    plat = head / "openbb_platform"
+    _put(plat / "extensions/user/pyproject.toml")
+    _put(plat / "extensions/user/openbb_user/__init__.py")
+    _put(plat / "extensions/user/tests/test_u.py", "obb.x(provider='gone_alias')\n")
+    deleted = ["openbb_platform/providers/gone/openbb_gone/p.py"]
+    without = local_ci.affected_test_packages(head, deleted)
+    assert "openbb_platform/extensions/user" not in without
+    with_base = local_ci.affected_test_packages(head, deleted, aliases)
+    assert "openbb_platform/extensions/user" in with_base

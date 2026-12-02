@@ -1672,7 +1672,18 @@ _PACKAGE_PARENTS = (
 )
 # Repo-root files every pytest session reads: a change runs every suite.
 ROOT_CONFIG_FILES = ("conftest.py", "pytest.ini", "pyproject.toml")
-EXTRA_SUITES = ("scripts/tests", "Analysis/tests")
+EXTRA_SUITES = ("scripts/tests", "Analysis/tests", "cli/tests")
+# Top-level code dir -> its suite root (``suite_dir`` keeps ``/tests`` as is).
+TOP_LEVEL_SUITES = {
+    "scripts": "scripts/tests",
+    "Analysis": "Analysis/tests",
+    "cli": "cli/tests",
+}
+# The ONLY changed ``.py`` paths allowed to map to no suite: top-level dirs
+# holding docs, examples, templates and assets that no test imports. Test-only
+# files (see ``is_test_only``) are allowed too. Anything else (``services/``,
+# ``apps/``, ``.github/``...) that no suite covers FAILs the job.
+NO_SUITE_ALLOWED_PREFIXES = ("docs/", "notebooks/", "cookiecutter/", "assets/")
 _PYTEST_PLUGIN = Path(__file__).with_name("local_ci_pytest_plugin.py")
 # Cross-package suites: they import many packages, so any platform change runs them.
 SHARED_SUITES = (
@@ -1741,11 +1752,37 @@ def suite_root(path: str) -> str | None:
     if root:
         return root
     top = path.split("/", 1)[0]
-    if top == "scripts" and "/" in path:
-        return "scripts/tests"
-    if top == "Analysis" and "/" in path:
-        return "Analysis/tests"
+    if "/" in path and top in TOP_LEVEL_SUITES:
+        return TOP_LEVEL_SUITES[top]
     return None
+
+
+def is_test_only(path: str) -> bool:
+    """Return True for a test or integration-test file (no library code)."""
+    parts = path.split("/")
+    name = parts[-1]
+    return (
+        "tests" in parts[:-1]
+        or "integration" in parts[:-1]
+        or name.startswith("test_")
+        or name == "conftest.py"
+    )
+
+
+def unmapped_sources(paths: list[str], *, skip_global: bool = False) -> list[str]:
+    """Return changed ``.py`` files that no suite covers and nothing excuses.
+
+    ``skip_global`` leaves out global-config files (they run every suite).
+    """
+    return [
+        path
+        for path in paths
+        if path.endswith(".py")
+        and suite_root(path) is None
+        and not path.startswith(NO_SUITE_ALLOWED_PREFIXES)
+        and not is_test_only(path)
+        and not (skip_global and is_global_config(path))
+    ]
 
 
 def changed_test_packages(paths: list[str]) -> list[str]:
@@ -1823,14 +1860,16 @@ def provider_names(directory: Path) -> set[str]:
 
 
 def provider_token(path: str) -> str | None:
-    """Return the ``provider:<dir>`` token of a changed provider source file.
+    """Return the ``provider:<dir>`` token of a changed provider file.
 
-    Like imports, only library files propagate; a provider's tests do not.
+    Any non-test file under the provider root counts, including its
+    ``pyproject.toml`` (an entry-point rename changes what ``provider="..."``
+    loads). A provider's tests do not propagate.
     """
     root = package_root(path)
     if not root or not root.startswith("openbb_platform/providers/"):
         return None
-    if _module_of(path) is None:
+    if is_test_only(path):
         return None
     return PROVIDER_PREFIX + root.rsplit("/", 1)[1]
 
@@ -1851,8 +1890,38 @@ class PackageGraph:
     uses: dict[str, set[str]]
 
 
-def package_graph(tree: Path) -> PackageGraph:
-    """Scan every package under ``tree/openbb_platform`` for its imports."""
+def base_provider_aliases(repo: Path, rev: str) -> dict[str, str]:
+    """Return ``{provider name: dir}`` for the providers at git ``rev``.
+
+    Read through git, so providers the head deleted or renamed still count.
+    """
+    prefix = "openbb_platform/providers/"
+    aliases: dict[str, str] = {}
+    listing = git(repo, "ls-tree", "--name-only", rev, prefix, check=False)
+    for entry in listing.splitlines():
+        directory = entry.rstrip("/").rsplit("/", 1)[-1]
+        if not directory:
+            continue
+        text = git(
+            repo, "show", f"{rev}:{prefix}{directory}/pyproject.toml", check=False
+        )
+        if not text:
+            continue
+        names = {directory}
+        for section in _PROVIDER_SECTION_RE.findall(text):
+            names.update(_ENTRY_NAME_RE.findall(section))
+        aliases.update(dict.fromkeys(names, directory))
+    return aliases
+
+
+def package_graph(
+    tree: Path, base_aliases: dict[str, str] | None = None
+) -> PackageGraph:
+    """Scan every package under ``tree/openbb_platform`` for its imports.
+
+    ``base_aliases`` (``base_provider_aliases``) adds the provider names of the
+    merge base; the head's names win a clash.
+    """
     graph = PackageGraph({}, {}, {})
     dirs = [tree / "openbb_platform" / "core"]
     for parent in _PACKAGE_PARENTS:
@@ -1861,7 +1930,7 @@ def package_graph(tree: Path) -> PackageGraph:
             dirs += sorted(d for d in base.iterdir() if d.is_dir())
     dirs = [d for d in dirs if (d / "pyproject.toml").is_file()]
     # Providers load through entry points, so ``provider="fmp"`` is a use.
-    alias: dict[str, str] = {}
+    alias: dict[str, str] = dict(base_aliases or {})
     for directory in dirs:
         if directory.parent.name == "providers":
             alias.update(dict.fromkeys(provider_names(directory), directory.name))
@@ -1953,7 +2022,9 @@ def script_test_roots(tree: Path, paths: list[str]) -> set[str]:
     return roots
 
 
-def affected_test_packages(tree: Path, paths: list[str]) -> list[str]:
+def affected_test_packages(
+    tree: Path, paths: list[str], base_aliases: dict[str, str] | None = None
+) -> list[str]:
     """Return changed packages plus their importers and the scripts' tests.
 
     A change inside ``openbb_core`` reaches every package, so it runs every
@@ -1965,7 +2036,7 @@ def affected_test_packages(tree: Path, paths: list[str]) -> list[str]:
     modules |= {token for path in paths if (token := provider_token(path))}
     everything = any(is_global_config(path) for path in paths)
     if modules or everything:
-        graph = package_graph(tree)
+        graph = package_graph(tree, base_aliases)
         roots |= dependent_packages(graph, modules)
         if everything:
             roots |= set(graph.uses) | set(EXTRA_SUITES)
@@ -2354,6 +2425,8 @@ def run_unit_suite(  # pylint: disable=too-many-arguments,too-many-locals
     pythonpath = [*paths]
     if root.startswith("openbb_platform/"):
         pythonpath.append(str(tree / root))
+    elif root == "cli/tests":
+        pythonpath.append(str(tree / "cli"))
     private = private_openbb(tree, home)
     if private:
         pythonpath.insert(0, str(private))
@@ -2438,22 +2511,18 @@ def save_durations(path: Path, runs: dict[str, SuiteRun]) -> None:
 
 
 def no_suite_result(key: str, changed: list[str]) -> Result:
-    """Return the result when no suite ran: FAIL if platform code changed.
+    """Return the result when no suite ran: FAIL if code changed.
 
-    A changed ``openbb_platform`` ``.py`` file that no suite covers is a
-    mapping gap, not evidence that nothing needs testing.
+    A changed ``.py`` file that no suite covers (outside
+    ``NO_SUITE_ALLOWED_PREFIXES`` and test-only paths) is a mapping gap, not
+    evidence that nothing needs testing.
     """
-    sources = [
-        path
-        for path in changed
-        if path.startswith("openbb_platform/") and path.endswith(".py")
-    ]
+    sources = unmapped_sources(changed)
     if sources:
         return Result(
             key,
             FAIL,
-            "no unit-test suite mapped for changed openbb_platform sources: "
-            + ", ".join(sources[:10]),
+            "no unit-test suite mapped for changed sources: " + ", ".join(sources[:10]),
         )
     return Result(key, PASS, "no changed package has a unit-test suite")
 
@@ -2463,13 +2532,16 @@ def _portfolio_unit_tests(  # pylint: disable=too-many-locals
 ) -> Result:
     """Run affected suites on head in a pool; re-run head's failures on the base."""
     changed = changed_paths(ctx.repo, ctx.base, ctx.head)
+    merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
+    base_aliases = base_provider_aliases(ctx.repo, merge_base)
     roots = [
         root
-        for root in affected_test_packages(ctx.tree, changed)
+        for root in affected_test_packages(ctx.tree, changed, base_aliases)
         if (ctx.tree / suite_dir(root)).is_dir()
     ]
     if not roots:
         return no_suite_result(sel.key, changed)
+    gaps = unmapped_sources(changed, skip_global=True)
     python = portfolio_python(ctx.repo)
     if isinstance(python, str):
         return Result(sel.key, NOT_REPRODUCIBLE, python)
@@ -2501,7 +2573,6 @@ def _portfolio_unit_tests(  # pylint: disable=too-many-locals
     base: dict[str, SuiteRun] = {}
     plans = {root: plan for root, run in head.items() if (plan := base_plan(run))}
     if plans:
-        merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
         with checkout(ctx.repo, merge_base, ctx.work / "ut-base") as tree:
             notes.append(warm_openbb(ctx, python, tree, paths(tree)))
             tasks: dict[str, Callable[[], SuiteRun]] = {
@@ -2519,6 +2590,11 @@ def _portfolio_unit_tests(  # pylint: disable=too-many-locals
             base, base_touched = run_suites(tasks, tree, workers)
             touched += [f"base {line}" for line in base_touched]
     result = unit_test_result(sel.key, head, base)
+    if gaps:
+        result.status = FAIL
+        result.detail += (
+            "\nno unit-test suite mapped for changed sources: " + ", ".join(gaps[:10])
+        )
     (ctx.cache / "last-unit-runs.json").write_text(
         json.dumps(
             {
