@@ -562,6 +562,7 @@ portfolio-venv-core-in-process,POST,/api/v1/story/runs/{run_id}/paper/batch_arti
 portfolio-venv-core-in-process,GET,/api/v1/fmp_trading/alert/history,activatable,fmp_trading_alert_history,False,
 portfolio-venv-core-in-process,GET,/api/v1/fmp_trading/alert/list_alerts,activatable,fmp_trading_alert_list_alerts,False,
 portfolio-venv-core-in-process,GET,/api/v1/fmp_trading/market_snapshot,activatable,fmp_trading_market_snapshot,False,
+portfolio-venv-core-in-process,GET,/api/v1/fmp_trading/validate,activatable,fmp_trading_validate,False,
 portfolio-venv-core-in-process,POST,/api/v1/fmp_trading/alert/create,activatable,fmp_trading_alert_create,False,
 portfolio-venv-core-in-process,POST,/api/v1/fmp_trading/alert/delete,activatable,fmp_trading_alert_delete,False,
 portfolio-venv-core-in-process,POST,/api/v1/fmp_trading/alert/evaluate,activatable,fmp_trading_alert_evaluate,False,
