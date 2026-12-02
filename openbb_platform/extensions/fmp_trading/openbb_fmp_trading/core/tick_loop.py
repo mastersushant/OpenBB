@@ -69,6 +69,8 @@ def run_tick(
     events: list[Any] = []
     quotes = provider.fetch_batch_quote(session.plan.watchlist, provider="fmp_cached")
     tick = _build_tick_data(session, tick_ts, quotes, provider)
+    if hasattr(session, "note_prices"):
+        session.note_prices(tick)  # last known price for mid-bar force-close (#1467)
     tick_event = TickEvent(
         ts=tick_ts,
         session_id=session.session_id,
