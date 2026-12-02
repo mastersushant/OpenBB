@@ -8,7 +8,20 @@ import socket
 
 import pytest
 
-from . import _record_guard as guard
+import importlib.util as _ilu
+import sys as _sys
+from pathlib import Path as _Path
+
+_NAME = "_fmp_cached_record_guard"
+if _NAME in _sys.modules:
+    guard = _sys.modules[_NAME]
+else:
+    _spec = _ilu.spec_from_file_location(
+        _NAME, _Path(__file__).resolve().parent / "_record_guard.py"
+    )
+    guard = _ilu.module_from_spec(_spec)
+    _sys.modules[_NAME] = guard
+    _spec.loader.exec_module(guard)
 
 
 def test_non_loopback_connect_is_blocked():
