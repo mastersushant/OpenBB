@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Snapshot the stack's named volumes to /mnt/data1/openbb-backups.
+#
+#   backup.sh nightly            # cron; keeps the newest 7 nightly snapshots
+#   backup.sh pre-deploy-<sha>   # deploy; keeps the newest 10 pre-deploy ones
+#
+# Each snapshot is a directory <label>-<UTC stamp>/ holding one tar.gz per
+# `openbb-*` volume plus the generated (non-owner) stack secrets. The
+# owner's secrets.env is never copied. Volumes are read-only mounted into a
+# throwaway container; running services are not stopped (SQLite files are
+# copied live; jobs.db uses WAL, restore after stopping the stack).
+set -euo pipefail
+
+label=${1:-nightly}
+backup_root=${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}
+env_dir=${OPENBB_ENV_DIR:-$HOME/openbb-env}
+volumes=(openbb-data openbb-workspace-data openbb-workspace-redis)
+helper_image=${OPENBB_BACKUP_IMAGE:-python:3.12-slim}
+
+case "$label" in
+  nightly) keep=7; prefix=nightly ;;
+  pre-deploy-*) keep=10; prefix=pre-deploy ;;
+  *) keep=10; prefix=$label ;;
+esac
+[[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad label" >&2; exit 2; }
+
+mkdir -p "$backup_root"
+chmod 700 "$backup_root"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+dest="$backup_root/${label}-${stamp}"
+mkdir -m 700 "$dest"
+
+uid=$(id -u)
+gid=$(id -g)
+saved=0
+for volume in "${volumes[@]}"; do
+  if ! docker volume inspect "$volume" >/dev/null 2>&1; then
+    echo "backup: volume $volume does not exist yet, skipped"
+    continue
+  fi
+  docker run --rm --network none \
+    -v "$volume:/source:ro" -v "$dest:/out" \
+    "$helper_image" \
+    sh -c "tar -czf /out/${volume}.tar.gz -C /source . && chown ${uid}:${gid} /out/${volume}.tar.gz && chmod 600 /out/${volume}.tar.gz"
+  saved=$((saved + 1))
+done
+
+# Generated stack secrets (widget token, Workspace JWT/AES keys, admin login):
+# without them restored Workspace data cannot be decrypted. Not secrets.env.
+if [ -d "$env_dir/workspace" ] || [ -f "$env_dir/generated.env" ]; then
+  (cd "$env_dir" && umask 077 && tar -czf "$dest/stack-generated-secrets.tar.gz" \
+    $( [ -f generated.env ] && echo generated.env ) \
+    $( [ -d workspace ] && echo workspace ))
+fi
+
+echo "backup: $saved volume(s) -> $dest ($(du -sh "$dest" | cut -f1))"
+
+# Retention: newest $keep snapshots of this kind.
+ls -1dt "$backup_root/${prefix}"-*/ 2>/dev/null | tail -n +$((keep + 1)) | while read -r old; do
+  rm -rf -- "$old"
+  echo "backup: pruned $old"
+done

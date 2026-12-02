@@ -1,0 +1,10 @@
+# Build context is the release root; only send what the image needs.
+*
+!openbb_platform
+!deploy/docker/healthcheck.py
+openbb_platform/**/tests
+openbb_platform/**/integration
+openbb_platform/**/__pycache__
+openbb_platform/**/*.pyc
+openbb_platform/**/.pytest_cache
+openbb_platform/extensions/techtrade/external

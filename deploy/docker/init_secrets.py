@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Generate the stack's internal secrets on masterslab (never printed).
+
+Run by remote.sh on every deploy; it only creates files that are missing,
+so existing secrets (and therefore Workspace logins, stored data
+encrypted with the AES key, and widget tokens) survive redeploys.
+
+Creates, all mode 600 under OPENBB_ENV_DIR:
+
+* ``secrets.env``: owner TEMPLATE with placeholder values only (FMP key,
+  MySQL ``fmp_user`` password, LiteLLM URL and key). The owner fills it in.
+* ``generated.env``: ``PI_WIDGET_BACKEND_TOKEN`` (as the Windows installer
+  does when absent).
+* ``workspace/backend.env``: Workspace backend settings with the same
+  overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
+  LAN origins, with freshly generated JWT/AES/storage secrets.
+* ``workspace/admin-config.toml`` and ``workspace/admin-credentials.json``:
+  the local Workspace admin login (read it on masterslab; never copy it).
+
+The Workspace template (``backend/envs/.env.sqlite.example``) is read from
+the release tree; the submodule itself is not modified.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sys
+from pathlib import Path
+
+SECRETS_TEMPLATE = """\
+# OpenBB masterslab stack secrets: TEMPLATE (placeholders only).
+# The owner fills in every CHANGE_ME value on masterslab. Keep mode 600.
+# Never commit, print or copy this file. After editing, run:
+#   ~/openbb-env/current/deploy/docker/remote.sh up
+
+# FMP data provider key (read as fmp_api_key / fmp_cached_api_key credentials)
+FMP_API_KEY=CHANGE_ME
+FMP_CACHED_API_KEY=CHANGE_ME
+
+# MySQL fmp_cached database on the owner's PC (LAN, firewall scoped to masterslab)
+DB_HOST=10.0.0.4
+DB_PORT=3306
+DB_USER=fmp_user
+DB_PASSWORD=CHANGE_ME
+DB_NAME=openbb_fmp_cache_test
+
+# LiteLLM proxy on the owner's PC (LAN bind, firewall scoped to masterslab)
+LITELLM_BASE_URL=http://10.0.0.4:4000
+LITELLM_API_KEY=CHANGE_ME
+# portfolio-api custom copilot reads these names; keep them equal to the above
+COPILOT_PROXY_BASE_URL=http://10.0.0.4:4000/v1
+COPILOT_PROXY_API_KEY=CHANGE_ME
+"""
+
+
+def _token(nbytes: int) -> str:
+    return base64.urlsafe_b64encode(secrets.token_bytes(nbytes)).rstrip(b"=").decode()
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _service_token(signing_secret: str) -> str:
+    header = _b64url(b'{"alg":"HS256","typ":"JWT"}')
+    payload = _b64url(b'{"sub":"pro"}')
+    unsigned = f"{header}.{payload}"
+    signature = hmac.new(signing_secret.encode(), unsigned.encode(), hashlib.sha256)
+    return f"{unsigned}.{_b64url(signature.digest())}"
+
+
+def _write_private(path: Path, text: str) -> bool:
+    """Create ``path`` with mode 600; return False when it already exists."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return True
+
+
+def _backend_env(template: Path, public_host: str, frontend_port: str, backend_port: str) -> str:
+    values: dict[str, str] = {}
+    for line in template.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            values[key.strip()] = value
+    jwt_secret = _token(64)
+    frontend = f"http://{public_host}:{frontend_port}"
+    origins = ",".join(
+        dict.fromkeys(
+            [frontend, f"http://10.0.0.83:{frontend_port}", f"http://masterslab:{frontend_port}"]
+        )
+    )
+    values.update(
+        {
+            "DATABASE_TYPE": "sqlite",
+            "DB_PATH": "/opt/code/local_storage/workspace.db",
+            "REDIS_HOST": "workspace-redis",
+            "REDIS_PASS": "",
+            "MODE": "onprem",
+            "JWT_SECRET": jwt_secret,
+            "OPENBB_AUTH_TOKEN": _service_token(jwt_secret),
+            "OPENBB_AES_KEY": _token(32),
+            "FRONTENDURL": frontend,
+            "SELFURL": f"http://{public_host}:{backend_port}",
+            "PROURL": frontend,
+            "OPENBB_FRONTEND_USER_AGENT": "workspace-masterslab",
+            "OPENBB_AI_USER_AGENT": "workspace-masterslab",
+            "STORAGE_PROVIDER": "folder",
+            "FOLDER_STORAGE_PATH": "/opt/code/local_storage",
+            "LOCAL_STORAGE_SECRET_KEY": _token(48),
+            "DISABLE_REGISTRATION": "1",
+            "DISABLE_CORS": "0",
+            "BACKEND_CORS_ORIGINS": origins,
+            "HUBSPOT": "0",
+            "PROMETHEUS": "0",
+            "WORKERS": "1",
+        }
+    )
+    return "".join(f"{key}={value}\n" for key, value in values.items())
+
+
+def main() -> int:
+    env_dir = Path(os.environ["OPENBB_ENV_DIR"])
+    release = Path(os.environ["OPENBB_RELEASE_DIR"])
+    public_host = os.environ.get("OPENBB_PUBLIC_HOST", "masterslab.lan")
+    frontend_port = os.environ.get("WORKSPACE_PORT", "1420")
+    backend_port = os.environ.get("WORKSPACE_BACKEND_PORT", "1421")
+    created: list[str] = []
+
+    if _write_private(env_dir / "secrets.env", SECRETS_TEMPLATE):
+        created.append("secrets.env (template)")
+    if _write_private(env_dir / "generated.env", f"PI_WIDGET_BACKEND_TOKEN={_token(32)}\n"):
+        created.append("generated.env")
+
+    template = release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"
+    if not template.is_file():
+        print("Workspace env template missing from the release tree", file=sys.stderr)
+        return 1
+    ws_dir = env_dir / "workspace"
+    if _write_private(
+        ws_dir / "backend.env", _backend_env(template, public_host, frontend_port, backend_port)
+    ):
+        created.append("workspace/backend.env")
+
+    config = ws_dir / "admin-config.toml"
+    if not config.exists():
+        email = "workspace-admin@example.com"
+        password = f"{_token(24)}A1!"
+        _write_private(
+            config,
+            "[entity]\n"
+            'name = "masterslab"\nseats = 10\naum = 0\n'
+            'company_type = "CORPORATION"\norganization_size = "SMALL"\ncountry = "DOM"\n\n'
+            "[[admins]]\n"
+            f'email = "{email}"\nfirst_name = "Local"\nlast_name = "Admin"\n'
+            f'password = "{password}"\n',
+        )
+        _write_private(
+            ws_dir / "admin-credentials.json",
+            json.dumps({"Email": email, "Password": password}, indent=2) + "\n",
+        )
+        created.append("workspace/admin-config.toml")
+
+    for path in [env_dir / "secrets.env", env_dir / "generated.env", *ws_dir.glob("*")]:
+        if path.is_file():
+            path.chmod(0o600)
+    print("secrets: created " + (", ".join(created) if created else "nothing (all present)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

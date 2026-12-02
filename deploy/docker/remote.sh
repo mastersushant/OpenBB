@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# masterslab side of the deploy. deploy.sh pipes this file over ssh for
+# `install`; afterwards run it from the release:
+#
+#   remote.sh install <sha> <workspace-sha>  # used by deploy.sh
+#   remote.sh rollback <sha>                 # flip `current` back and restart
+#   remote.sh up                             # (re)start after editing secrets.env
+#   remote.sh health [seconds]               # wait for settled health, print table
+#   remote.sh ci-up                          # start the ci-runner profile
+#
+# Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci} and
+# Docker objects named openbb-* (compose project `openbb`). It never prunes,
+# stops or removes anything else on this shared host.
+set -euo pipefail
+
+ENV_DIR=${OPENBB_ENV_DIR:-$HOME/openbb-env}
+RELEASES=${OPENBB_RELEASES_DIR:-/mnt/data1/openbb-releases}
+BACKUPS=${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}
+CI_DIR=${OPENBB_CI_DIR:-/mnt/data1/openbb-ci}
+INCOMING="$ENV_DIR/incoming"
+KEEP_SRC=3
+KEEP_RELEASES=10
+export OPENBB_ENV_DIR=$ENV_DIR
+
+log() { printf 'remote: %s\n' "$*"; }
+die() { printf 'remote: ERROR: %s\n' "$*" >&2; exit 1; }
+
+check_sha() { [[ "$1" =~ ^[0-9a-f]{7,40}$ ]] || die "not a sha: $1"; }
+
+release_tool() { echo "$ENV_DIR/src/$1/deploy/docker/$2"; }
+
+ensure_dirs() {
+  mkdir -p "$ENV_DIR/src" "$INCOMING" "$ENV_DIR/logs" "$RELEASES" "$BACKUPS" \
+    "$CI_DIR/trees" "$CI_DIR/work" "$CI_DIR/logs" "$CI_DIR/cache" "$CI_DIR/home"
+  chmod 700 "$ENV_DIR" "$BACKUPS"
+}
+
+# Extract a release (from incoming/ or the data1 archive) into src/<sha>.
+materialize() {
+  local sha=$1 ws_sha=${2:-}
+  local target="$ENV_DIR/src/$sha"
+  [ -d "$target" ] && { log "src/$sha already present"; return; }
+  local tarball="$INCOMING/openbb-$sha.tar.gz"
+  [ -f "$tarball" ] || tarball="$RELEASES/openbb-$sha.tar.gz"
+  [ -f "$tarball" ] || die "no release tarball for $sha"
+  local tmp="$target.partial"
+  rm -rf "$tmp"
+  mkdir -p "$tmp"
+  tar -xzf "$tarball" -C "$tmp" --strip-components=1
+  if [ -z "$ws_sha" ]; then
+    ws_sha=$(cat "$RELEASES/openbb-$sha.workspace-rev" 2>/dev/null || true)
+  fi
+  [ -n "$ws_sha" ] || die "unknown Workspace revision for $sha"
+  local ws_tar="$INCOMING/workspace-$ws_sha.tar.gz"
+  [ -f "$ws_tar" ] || ws_tar="$RELEASES/workspace-$ws_sha.tar.gz"
+  [ -f "$ws_tar" ] || die "no Workspace tarball for $ws_sha"
+  rm -rf "$tmp/third_party/workspace"
+  mkdir -p "$tmp/third_party/workspace"
+  tar -xzf "$ws_tar" -C "$tmp/third_party/workspace" --strip-components=1
+  echo "$sha" > "$tmp/REVISION"
+  echo "$ws_sha" > "$tmp/WORKSPACE_REVISION"
+  mv "$tmp" "$target"
+  echo "$ws_sha" > "$RELEASES/openbb-$sha.workspace-rev"
+  log "extracted release $sha (Workspace $ws_sha) to src/$sha"
+}
+
+archive_incoming() {
+  local file
+  for file in "$INCOMING"/*.tar.gz; do
+    [ -e "$file" ] || continue
+    mv -f "$file" "$RELEASES/"
+  done
+  local pattern
+  for pattern in 'openbb-*.tar.gz' 'openbb-*.workspace-rev' 'workspace-*.tar.gz'; do
+    # shellcheck disable=SC2012
+    ls -1t "$RELEASES"/$pattern 2>/dev/null | tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
+      rm -f -- "$old"; log "pruned release archive $(basename "$old")"
+    done
+  done
+}
+
+flip_current() {
+  local sha=$1 prev=""
+  if [ -L "$ENV_DIR/current" ]; then
+    prev=$(basename "$(readlink "$ENV_DIR/current")")
+  fi
+  if [ -n "$prev" ] && [ "$prev" != "$sha" ]; then
+    echo "$prev" > "$ENV_DIR/PREVIOUS"
+  fi
+  ln -sfn "src/$sha" "$ENV_DIR/current.new"
+  mv -Tf "$ENV_DIR/current.new" "$ENV_DIR/current"
+  log "current -> src/$sha (previous: ${prev:-none})"
+}
+
+install_cron() {
+  local line="17 3 * * * $ENV_DIR/current/deploy/docker/backup.sh nightly >> $ENV_DIR/logs/backup.log 2>&1 # openbb-backup"
+  local existing
+  existing=$(crontab -l 2>/dev/null || true)
+  if ! grep -q '# openbb-backup$' <<<"$existing"; then
+    printf '%s\n%s\n' "$existing" "$line" | sed '/^$/d' | crontab -
+    log "installed nightly backup cron entry"
+  fi
+}
+
+workspace_init_users() {
+  local compose=$1 i
+  for i in $(seq 1 60); do
+    if docker inspect -f '{{.State.Health.Status}}' openbb-workspace-backend 2>/dev/null | grep -q healthy; then
+      if "$compose" exec -T workspace-backend python -m scripts.init_users >/dev/null 2>&1; then
+        log "Workspace users/entity initialized"
+      else
+        log "WARNING: Workspace init_users failed (see: compose.sh logs workspace-backend)"
+      fi
+      return
+    fi
+    sleep 5
+  done
+  log "WARNING: workspace-backend not healthy after 5 min; init_users skipped"
+}
+
+prune_old() {
+  local current prev keep=() dir name
+  current=$(basename "$(readlink "$ENV_DIR/current")")
+  prev=$(cat "$ENV_DIR/PREVIOUS" 2>/dev/null || true)
+  # shellcheck disable=SC2012
+  mapfile -t keep < <(ls -1dt "$ENV_DIR"/src/*/ 2>/dev/null | head -n "$KEEP_SRC" | xargs -r -n1 basename)
+  keep+=("$current" "$prev")
+  for dir in "$ENV_DIR"/src/*/; do
+    [ -d "$dir" ] || continue
+    name=$(basename "$dir")
+    printf '%s\n' "${keep[@]}" | grep -qx "$name" && continue
+    rm -rf -- "$dir"
+    log "removed old source tree src/$name (archive stays on data1)"
+  done
+  # Our images only: openbb-* repositories whose tag is no longer kept.
+  docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E '^openbb-[a-z-]+:[0-9a-f]{7,40}$' |
+    while read -r ref; do
+      printf '%s\n' "${keep[@]}" | grep -qx "${ref##*:}" && continue
+      docker image rm "$ref" >/dev/null 2>&1 && log "removed old image $ref" || true
+    done
+}
+
+start_stack() {
+  local sha=$1
+  local compose
+  compose=$(release_tool "$sha" compose.sh)
+  OPENBB_RELEASE_DIR="$ENV_DIR/src/$sha" python3 "$(release_tool "$sha" init_secrets.py)"
+  log "building images and starting the stack (release $sha)"
+  OPENBB_RELEASE=$sha "$compose" up -d --build
+  workspace_init_users "$compose"
+}
+
+cmd_install() {
+  local sha=$1 ws_sha=$2
+  check_sha "$sha"; check_sha "$ws_sha"
+  ensure_dirs
+  materialize "$sha" "$ws_sha"
+  archive_incoming
+  if docker volume inspect openbb-data >/dev/null 2>&1; then
+    "$(release_tool "$sha" backup.sh)" "pre-deploy-$sha"
+  else
+    log "first deploy: no volumes yet, pre-deploy snapshot skipped"
+  fi
+  flip_current "$sha"
+  start_stack "$sha"
+  install_cron
+  local health=0
+  cmd_health 600 || health=$?
+  prune_old
+  local prev
+  prev=$(cat "$ENV_DIR/PREVIOUS" 2>/dev/null || true)
+  echo
+  if [ -n "$prev" ]; then
+    echo "Rollback: ssh masterslab ~/openbb-env/current/deploy/docker/remote.sh rollback $prev"
+  else
+    echo "Rollback: none available (first release)"
+  fi
+  return "$health"
+}
+
+cmd_rollback() {
+  local sha=$1
+  check_sha "$sha"
+  ensure_dirs
+  materialize "$sha"
+  "$(release_tool "$sha" backup.sh)" "pre-deploy-$sha"
+  flip_current "$sha"
+  start_stack "$sha"
+  cmd_health 600
+}
+
+cmd_up() {
+  local sha
+  sha=$(basename "$(readlink "$ENV_DIR/current")")
+  start_stack "$sha"
+  cmd_health 600
+}
+
+cmd_health() {
+  python3 "$ENV_DIR/current/deploy/docker/stack_status.py" --wait "${1:-300}"
+}
+
+cmd_ci_up() {
+  ensure_dirs
+  "$ENV_DIR/current/deploy/docker/compose.sh" --profile ci up -d --build ci-runner
+}
+
+case "${1:-}" in
+  install) cmd_install "${2:?sha}" "${3:?workspace sha}" ;;
+  rollback) cmd_rollback "${2:?sha}" ;;
+  up) cmd_up ;;
+  health) cmd_health "${2:-300}" ;;
+  ci-up) cmd_ci_up ;;
+  *) sed -n '2,12p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null; exit 2 ;;
+esac

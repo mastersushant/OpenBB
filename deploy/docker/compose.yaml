@@ -1,0 +1,306 @@
+# OpenBB stack on masterslab. Compose project `openbb`; every container,
+# image, volume and network name starts with `openbb-`.
+#
+# Always run through ./compose.sh (it sets OPENBB_ENV_DIR, OPENBB_RELEASE
+# and the project name). See README.md in this directory.
+
+name: openbb
+
+x-openbb-service: &openbb-service
+  image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  env_file:
+    - ${OPENBB_ENV_DIR:?set by compose.sh}/secrets.env
+    - ${OPENBB_ENV_DIR:?set by compose.sh}/generated.env
+  environment: &openbb-env
+    HOME: /data
+    OPENBB_AUTO_BUILD: "false"
+    OPENBB_INSTALLED_SERVICE: "true"
+  volumes:
+    - openbb-data:/data
+  networks:
+    - openbb-net
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  openbb-api:
+    <<: *openbb-service
+    container_name: openbb-api
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      args:
+        OPENBB_REVISION: ${OPENBB_RELEASE}
+    pull_policy: build
+    command: ["openbb-api", "--host", "0.0.0.0", "--port", "6900"]
+    ports:
+      - "0.0.0.0:6900:6900"
+    healthcheck:
+      test: ["CMD", "openbb-healthcheck", "--url", "http://127.0.0.1:6900/widgets.json"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 180s
+
+  portfolio-api:
+    <<: *openbb-service
+    container_name: openbb-portfolio-api
+    command:
+      - python
+      - -m
+      - openbb_platform_api.main
+      - --app
+      - /app/openbb_platform/extensions/portfolio/launch.py
+      - --host
+      - 0.0.0.0
+      - --port
+      - "6902"
+    ports:
+      - "0.0.0.0:6902:6902"
+    healthcheck:
+      test:
+        - CMD
+        - openbb-healthcheck
+        - --url
+        - http://127.0.0.1:6902/widgets.json
+        - --requires
+        - db,llm
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 180s
+
+  portfolio-intel-ux:
+    <<: *openbb-service
+    container_name: openbb-portfolio-intel-ux
+    command:
+      - python
+      - -m
+      - uvicorn
+      - openbb_portfolio_intel.widget_backend.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "6120"
+    environment:
+      <<: *openbb-env
+      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-masterslab.lan}:1420,http://10.0.0.83:1420
+    ports:
+      - "0.0.0.0:6120:6120"
+    healthcheck:
+      test:
+        - CMD
+        - openbb-healthcheck
+        - --url
+        - http://127.0.0.1:6120/health
+        - --requires
+        - db
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 180s
+
+  jobs-worker:
+    <<: *openbb-service
+    container_name: openbb-jobs-worker
+    command:
+      ["python", "-m", "openbb_core.app.jobs.worker", "worker", "--poll-seconds", "5"]
+    environment:
+      <<: *openbb-env
+      OPENBB_JOBS_ENABLED: "true"
+    stop_grace_period: 10m
+    healthcheck:
+      test:
+        - CMD
+        - openbb-healthcheck
+        - --process
+        - openbb_core.app.jobs.worker
+        - --requires
+        - db
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
+
+  mcp-server:
+    <<: *openbb-service
+    container_name: openbb-mcp-server
+    command:
+      ["openbb-mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8001"]
+    ports:
+      - "0.0.0.0:8001:8001"
+    healthcheck:
+      test:
+        - CMD
+        - openbb-healthcheck
+        - --url
+        - http://127.0.0.1:8001/mcp
+        - --any-status
+        - --requires
+        - db
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 180s
+
+  # --- OpenBB Workspace (pinned third_party/workspace, built as-is) -------
+  workspace-redis:
+    image: redis:7-alpine
+    container_name: openbb-workspace-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - openbb-workspace-redis:/data
+    networks:
+      - openbb-net
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  workspace-backend:
+    image: openbb-workspace-backend:${OPENBB_RELEASE}
+    container_name: openbb-workspace-backend
+    build:
+      context: ../../third_party/workspace/backend-api/backend
+      dockerfile: fastapi.Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    env_file:
+      - ${OPENBB_ENV_DIR}/workspace/backend.env
+    environment:
+      REDIS_HOST: workspace-redis
+    command:
+      - sh
+      - -c
+      - python -m alembic upgrade head && exec python -m uvicorn main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "0.0.0.0:1421:8000"
+    volumes:
+      - openbb-workspace-data:/opt/code/local_storage
+      - ${OPENBB_ENV_DIR}/workspace/admin-config.toml:/opt/code/scripts/cfgs/config.toml:ro
+    networks:
+      - openbb-net
+    logging: *logging
+    depends_on:
+      workspace-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  workspace-worker:
+    image: openbb-workspace-worker:${OPENBB_RELEASE}
+    container_name: openbb-workspace-worker
+    build:
+      context: ../../third_party/workspace/backend-api/backend
+      dockerfile: rqworker.Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    env_file:
+      - ${OPENBB_ENV_DIR}/workspace/backend.env
+    environment:
+      REDIS_HOST: workspace-redis
+    volumes:
+      - openbb-workspace-data:/opt/code/local_storage
+    networks:
+      - openbb-net
+    logging: *logging
+    depends_on:
+      workspace-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import pathlib, sys;
+          sys.exit(0 if any(b'base_workers.py' in p.read_bytes()
+          for p in pathlib.Path('/proc').glob('[0-9]*/cmdline')) else 1)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  workspace:
+    image: openbb-workspace-frontend:${OPENBB_RELEASE}
+    container_name: openbb-workspace
+    build:
+      context: .
+      dockerfile: workspace-frontend.Dockerfile
+      additional_contexts:
+        terminalpro: ../../third_party/workspace/terminalpro
+    pull_policy: build
+    restart: unless-stopped
+    environment:
+      WORKSPACE_BACKEND_URL: http://${OPENBB_PUBLIC_HOST:-masterslab.lan}:1421
+    ports:
+      - "0.0.0.0:1420:80"
+    networks:
+      - openbb-net
+    logging: *logging
+    depends_on:
+      - workspace-backend
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # --- Local CI runner (profile `ci`; not started by default) -----------
+  ci-runner:
+    image: openbb-ci-runner:${OPENBB_RELEASE}
+    container_name: openbb-ci-runner
+    profiles: ["ci"]
+    build:
+      context: .
+      dockerfile: ci-runner.Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    environment:
+      HOME: /ci/home
+      UV_CACHE_DIR: /ci/cache/uv
+      PIP_CACHE_DIR: /ci/cache/pip
+      XDG_CACHE_HOME: /ci/cache
+    volumes:
+      - ${OPENBB_CI_DIR:-/mnt/data1/openbb-ci}:/ci
+    networks:
+      - openbb-net
+    logging: *logging
+    command: ["sleep", "infinity"]
+    healthcheck:
+      test: ["CMD", "sh", "-c", "git --version && uv --version && test -w /ci"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  openbb-data:
+    name: openbb-data
+  openbb-workspace-data:
+    name: openbb-workspace-data
+  openbb-workspace-redis:
+    name: openbb-workspace-redis
+
+networks:
+  openbb-net:
+    name: openbb-net
