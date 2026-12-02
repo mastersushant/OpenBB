@@ -143,13 +143,22 @@
       "paths": [
         "/api/v1/fmp_trading/alert/history",
         "/api/v1/fmp_trading/alert/list_alerts",
-        "/api/v1/fmp_trading/market_snapshot",
-        "/api/v1/fmp_trading/validate"
+        "/api/v1/fmp_trading/market_snapshot"
       ],
       "disposition": "direct",
       "access_class": "provider_read",
       "admitted_profiles": ["portfolio-read", "portfolio-ops"],
-      "reason": "Read-only intraday alert listing, alert history, market snapshot and cached-bar backtest validation report (places no orders, writes nothing); alert create, delete and evaluate mutate state and stay portfolio-ops only."
+      "reason": "Read-only intraday alert listing, alert history and market snapshot; alert create, delete and evaluate mutate state and stay portfolio-ops only."
+    },
+    {
+      "id": "fmp-trading-validate-read",
+      "priority": 95,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "paths": ["/api/v1/fmp_trading/validate"],
+      "disposition": "direct",
+      "access_class": "provider_read",
+      "admitted_profiles": ["portfolio-read", "portfolio-ops"],
+      "reason": "Read-only backtest validation report computed from cached fmp_cached bars; places no orders and writes nothing."
     },
     {
       "id": "operator-cache-jobs",
@@ -793,18 +802,26 @@
         "implementation_state": "implemented_product"
       },
       "fmp-trading-alerts-snapshot": {
-        "owner_issues": ["#141 Intraday alert manager", "#143 Intraday alert and market snapshot routes", "#134 fmp_trading validate backtest bridge"],
-        "rationale": "Intraday alert list/history/create/delete/evaluate and market snapshot routes, plus the read-only validate backtest report over cached bars, have concrete routers, core modules and unit tests. Reads are admitted to portfolio-read and portfolio-ops; alert writes stay portfolio-ops only.",
+        "owner_issues": ["#141 Intraday alert manager", "#143 Intraday alert and market snapshot routes"],
+        "rationale": "Intraday alert list/history/create/delete/evaluate and market snapshot routes have concrete routers, core modules and unit tests. Reads are admitted to portfolio-read and portfolio-ops; alert writes stay portfolio-ops only.",
         "source_evidence": [
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/routers/alert_router.py",
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/routers/snapshot_router.py",
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/core/alert_manager.py",
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/core/market_snapshot.py",
-          "openbb_platform/extensions/fmp_trading/tests/architecture/test_alert_delivery_ng7.py",
+          "openbb_platform/extensions/fmp_trading/tests/architecture/test_alert_delivery_ng7.py"
+        ],
+        "review_triggers": ["alert route added", "alert write semantics changed", "snapshot route changed", "admitted profile changed"],
+        "implementation_state": "implemented_product"
+      },
+      "fmp-trading-validate-bridge": {
+        "owner_issues": ["#134 fmp_trading validate backtest bridge"],
+        "rationale": "The fmp_trading validate route returns a read-only backtest validation report computed from cached fmp_cached bars; it places no orders and writes nothing, so it is a provider read admitted to portfolio-read and portfolio-ops like the other read-only analytics routes.",
+        "source_evidence": [
           "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/validation/validate_router.py",
           "openbb_platform/extensions/fmp_trading/tests/unit/test_backtest_bridge.py"
         ],
-        "review_triggers": ["alert route added", "alert write semantics changed", "snapshot route changed", "admitted profile changed"],
+        "review_triggers": ["validate route changed", "validate route gains a write or order path", "admitted profile changed"],
         "implementation_state": "implemented_product"
       },
       "url-fetch-hardening": {
@@ -835,6 +852,7 @@
       "operator-job-control": "jobs-and-cache-operations",
       "operator-cache-jobs": "jobs-and-cache-operations",
       "fmp-trading-reads": "fmp-trading-alerts-snapshot",
+      "fmp-trading-validate-read": "fmp-trading-validate-bridge",
       "fmp-trading-alert-writes": "fmp-trading-alerts-snapshot",
       "public-manifests": "intelligence-widgets",
       "coverage-metadata": "fmp-routing-waves",
