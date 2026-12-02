@@ -2,6 +2,7 @@
 *
 !openbb_platform
 !deploy/docker/healthcheck.py
+!deploy/docker/entrypoint.sh
 openbb_platform/**/tests
 openbb_platform/**/integration
 openbb_platform/**/__pycache__

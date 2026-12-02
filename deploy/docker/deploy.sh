@@ -34,6 +34,7 @@ trap 'rm -rf "$tmp"' EXIT
 echo "deploy: archiving $sha"
 git -c core.autocrlf=false archive --format=tar.gz --prefix="openbb-$sha/" -o "$tmp/openbb-$sha.tar.gz" "$full_sha"
 
+# shellcheck disable=SC2029  # client-side expansion is intended
 remote_has() { ssh "${ssh_opts[@]}" "$host" "test -f /mnt/data1/openbb-releases/$1"; }
 
 if remote_has "workspace-$ws_sha.tar.gz"; then
@@ -56,5 +57,6 @@ ssh "${ssh_opts[@]}" "$host" 'mkdir -p ~/openbb-env/incoming && chmod 700 ~/open
 scp "${ssh_opts[@]}" -q "$tmp"/*.tar.gz "$tmp/remote-$sha.sh" "$host:openbb-env/incoming/"
 
 echo "deploy: installing on $host"
+# shellcheck disable=SC2029  # shas are hex, expanded locally on purpose
 ssh "${ssh_opts[@]}" "$host" \
   "bash ~/openbb-env/incoming/remote-$sha.sh install $sha $ws_sha; rc=\$?; rm -f ~/openbb-env/incoming/remote-$sha.sh; exit \$rc"

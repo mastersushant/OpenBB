@@ -18,7 +18,18 @@ Checks run in order and the first failure decides the exit code:
    * ``llm``: secrets.env is filled in and ``LITELLM_BASE_URL/v1/models``
      accepts ``LITELLM_API_KEY``.
 
-A missing dependency prints ``WAITING: ...`` and exits 1, so Docker
+Secrets arrive as files (``NAME_FILE`` -> ``/run/secrets/...``); this probe
+runs via ``docker exec`` (no entrypoint), so it reads them itself.
+
+Failure vocabulary (stack_status.py keys off the first word):
+
+* ``WAITING ...``: dependency unreachable or secrets.env still holds
+  placeholders. Acceptable only during first-time setup.
+* ``AUTH_FAILED ...``: the dependency answered but refused our credentials
+  (bad password, revoked grant, wrong master key). Never acceptable.
+* ``UNHEALTHY ...``: the service itself is broken.
+
+A missing dependency prints one of those and exits 1, so Docker
 reports the container as unhealthy with a readable reason while the
 process keeps running (``restart: unless-stopped`` only restarts on exit,
 so there is no crash loop). Output never contains credential values.
@@ -73,8 +84,19 @@ def _check_process(needle: str) -> str | None:
     return f"UNHEALTHY: no process matching {needle!r}"
 
 
+def _getenv(name: str) -> str:
+    """Value of ``name``, or the contents of the file named by ``NAME_FILE``."""
+    path = os.getenv(f"{name}_FILE")
+    if path:
+        try:
+            return Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return os.getenv(name, "")
+
+
 def _unfilled(*names: str) -> list[str]:
-    return [n for n in names if not os.getenv(n) or PLACEHOLDER in os.getenv(n, "")]
+    return [n for n in names if not _getenv(n) or PLACEHOLDER in _getenv(n)]
 
 
 def _check_db() -> str | None:
@@ -83,8 +105,8 @@ def _check_db() -> str | None:
         return (
             "WAITING for owner: secrets.env not filled in (" + ", ".join(missing) + ")"
         )
-    host = os.environ["DB_HOST"]
-    port = int(os.getenv("DB_PORT", "3306"))
+    host = _getenv("DB_HOST")
+    port = int(_getenv("DB_PORT") or "3306")
     try:
         with socket.create_connection((host, port), timeout=TIMEOUT):
             pass
@@ -99,9 +121,9 @@ def _check_db() -> str | None:
         conn = pymysql.connect(
             host=host,
             port=port,
-            user=os.environ["DB_USER"],
-            password=os.environ["DB_PASSWORD"],
-            database=os.environ["DB_NAME"],
+            user=_getenv("DB_USER"),
+            password=_getenv("DB_PASSWORD"),
+            database=_getenv("DB_NAME"),
             connect_timeout=int(TIMEOUT),
         )
         try:
@@ -112,8 +134,8 @@ def _check_db() -> str | None:
     except Exception as exc:  # pylint: disable=broad-except
         code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else ""
         return (
-            f"WAITING for DB access: {host}:{port} reachable but login failed "
-            f"({type(exc).__name__} {code}); check the grant for this host"
+            f"AUTH_FAILED: DB {host}:{port} reachable but login failed "
+            f"({type(exc).__name__} {code}); check DB_PASSWORD and the grant"
         )
     return None
 
@@ -124,16 +146,18 @@ def _check_llm() -> str | None:
         return (
             "WAITING for owner: secrets.env not filled in (" + ", ".join(missing) + ")"
         )
-    base = os.environ["LITELLM_BASE_URL"].rstrip("/")
+    base = _getenv("LITELLM_BASE_URL").rstrip("/")
     request = urllib.request.Request(  # noqa: S310
         f"{base}/v1/models",
-        headers={"Authorization": f"Bearer {os.environ['LITELLM_API_KEY']}"},
+        headers={"Authorization": f"Bearer {_getenv('LITELLM_API_KEY')}"},
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT):  # noqa: S310
             return None
     except urllib.error.HTTPError as exc:
-        return f"WAITING for LLM access: {base} answered HTTP {exc.code} (check master key)"
+        if exc.code in {401, 403}:
+            return f"AUTH_FAILED: LLM {base} answered HTTP {exc.code}; check LITELLM_API_KEY"
+        return f"UNHEALTHY: LLM {base} answered HTTP {exc.code}"
     except Exception as exc:  # pylint: disable=broad-except
         return (
             f"WAITING for LLM access: {base} unreachable ({type(exc).__name__}); "

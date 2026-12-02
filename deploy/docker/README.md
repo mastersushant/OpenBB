@@ -66,6 +66,34 @@ Then apply them:
 ssh openbb-host ~/openbb-env/current/deploy/docker/remote.sh up
 ```
 
+`secrets.env` stays the only file the owner edits. On every deploy and
+`remote.sh up`, `init_secrets.py` derives from it, mode 600, never
+committed:
+
+- `~/openbb-env/secrets/{db_password,fmp_api_key,fmp_cached_api_key,litellm_api_key,copilot_proxy_api_key}`,
+  mounted into the containers as compose `secrets:` (`/run/secrets/<name>`);
+- `~/openbb-env/runtime.env`: all other (non-secret) keys, used as `env_file`.
+
+So `docker inspect` shows no secret values. Containers get `NAME_FILE`
+variables; `openbb-entrypoint` exports the real `DB_PASSWORD`, `FMP_API_KEY`,
+`FMP_CACHED_API_KEY`, `LITELLM_API_KEY` and `COPILOT_PROXY_API_KEY` into the
+app process (OpenBB reads them from the environment), and
+`openbb-healthcheck` reads the files itself. Note `generated.env`
+(`PI_WIDGET_BACKEND_TOKEN`) and `workspace/backend.env` still use `env_file`.
+
+## Deploy gate
+
+`waiting` health is accepted after a deploy only while `secrets.env` still
+contains `CHANGE_ME` (first-time setup). Otherwise any `waiting`,
+`unhealthy`, `auth-failed` or stopped service makes `deploy.sh` exit non-zero
+and print `FAILED: <service> is <state>: <reason>`. A reachable DB or LLM that
+refuses the credentials reports `AUTH_FAILED` and is never `waiting`.
+Images are built before `current` moves, so a failed build leaves the
+running release untouched; an ERR trap prints the rollback command.
+
+Self-checks: `python -m pytest deploy/docker/tests` (settle logic, secret
+rendering; also runs `shellcheck` when installed).
+
 `init_secrets.py` also generates, once, the widget backend token
 (`generated.env`) and the Workspace backend secrets and admin login
 (`workspace/`). They survive redeploys. The Workspace admin login is in
@@ -86,8 +114,9 @@ install` on the Docker host:
 1. extracts to `~/openbb-env/src/<sha>` and archives the tarballs to
    `/mnt/data1/openbb-releases/` (last 10);
 2. snapshots the volumes to `/mnt/data1/openbb-backups/pre-deploy-<sha>-*`;
-3. creates missing secrets files; flips `current`;
-4. builds the images (`openbb-*:<sha>`) and runs `compose up -d`;
+3. creates missing secrets files and renders `secrets/` + `runtime.env`;
+4. builds the images (`openbb-*:<sha>`), and only then flips `current` and
+   runs `compose up -d`;
 5. initializes the Workspace admin and entity; installs the nightly
    backup cron entry;
 6. waits up to 10 minutes for health, prints the status table and the

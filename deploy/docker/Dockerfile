@@ -90,9 +90,11 @@ RUN groupadd --gid 1000 openbb \
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app /app
 COPY deploy/docker/healthcheck.py /usr/local/bin/openbb-healthcheck
+COPY deploy/docker/entrypoint.sh /usr/local/bin/openbb-entrypoint
 
 WORKDIR /app
 USER openbb
 VOLUME ["/data"]
 
+ENTRYPOINT ["/usr/local/bin/openbb-entrypoint"]
 CMD ["openbb-api", "--host", "0.0.0.0", "--port", "6900"]

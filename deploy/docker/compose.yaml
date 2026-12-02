@@ -11,10 +11,24 @@ x-openbb-service: &openbb-service
   pull_policy: never
   restart: unless-stopped
   init: true
+  # Non-secret settings come from runtime.env; the secret values are mounted
+  # as files (see `secrets:` below) so `docker inspect` never shows them.
+  # init_secrets.py derives both from secrets.env on every deploy/`up`.
   env_file:
-    - ${OPENBB_ENV_DIR:?set by compose.sh}/secrets.env
+    - ${OPENBB_ENV_DIR:?set by compose.sh}/runtime.env
     - ${OPENBB_ENV_DIR:?set by compose.sh}/generated.env
+  secrets:
+    - db_password
+    - fmp_api_key
+    - fmp_cached_api_key
+    - litellm_api_key
+    - copilot_proxy_api_key
   environment: &openbb-env
+    DB_PASSWORD_FILE: /run/secrets/db_password
+    FMP_API_KEY_FILE: /run/secrets/fmp_api_key
+    FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
+    LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+    COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
     HOME: /data
     OPENBB_AUTO_BUILD: "false"
     OPENBB_INSTALLED_SERVICE: "true"
@@ -300,6 +314,18 @@ services:
       interval: 60s
       timeout: 10s
       retries: 3
+
+secrets:
+  db_password:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/db_password
+  fmp_api_key:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/fmp_api_key
+  fmp_cached_api_key:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/fmp_cached_api_key
+  litellm_api_key:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/litellm_api_key
+  copilot_proxy_api_key:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/copilot_proxy_api_key
 
 volumes:
   openbb-data:

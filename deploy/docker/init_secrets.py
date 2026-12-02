@@ -17,6 +17,12 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
 * ``workspace/admin-config.toml`` and ``workspace/admin-credentials.json``:
   the local Workspace admin login (read it on the Docker host; never copy it).
 
+* ``runtime.env`` and ``secrets/<name>``: derived from ``secrets.env`` on
+  EVERY run (the owner edits only ``secrets.env``). Secret values go to
+  mode-600 files that compose mounts at ``/run/secrets/<name>``; everything
+  else goes to ``runtime.env``. Containers therefore never carry the secret
+  values in their environment (``docker inspect``).
+
 The Workspace template (``backend/envs/.env.sqlite.example``) is read from
 the release tree; the submodule itself is not modified.
 """
@@ -59,6 +65,57 @@ LITELLM_API_KEY=CHANGE_ME
 COPILOT_PROXY_BASE_URL=http://CHANGE_ME_LLM_HOST:4000/v1
 COPILOT_PROXY_API_KEY=CHANGE_ME
 """
+
+
+# secrets.env key -> file name under ~/openbb-env/secrets/ (and compose secret)
+SECRET_FILES = {
+    "DB_PASSWORD": "db_password",
+    "FMP_API_KEY": "fmp_api_key",
+    "FMP_CACHED_API_KEY": "fmp_cached_api_key",
+    "LITELLM_API_KEY": "litellm_api_key",
+    "COPILOT_PROXY_API_KEY": "copilot_proxy_api_key",
+}
+
+
+def parse_env(text: str) -> dict[str, str]:
+    """Parse KEY=VALUE lines like compose's env_file (comments, quotes)."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def _replace_private(path: Path, text: str) -> None:
+    """Atomically (re)write ``path`` with mode 600."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    tmp.chmod(0o600)
+    os.replace(tmp, path)
+
+
+def render_runtime(env_dir: Path) -> None:
+    """Split secrets.env into ``secrets/*`` files and ``runtime.env``."""
+    values = parse_env((env_dir / "secrets.env").read_text(encoding="utf-8"))
+    secrets_dir = env_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    secrets_dir.chmod(0o700)
+    for key, name in SECRET_FILES.items():
+        # No trailing newline: the value is read verbatim.
+        _replace_private(secrets_dir / name, values.get(key, ""))
+    runtime = "".join(
+        f"{key}={value}\n" for key, value in values.items() if key not in SECRET_FILES
+    )
+    _replace_private(env_dir / "runtime.env", runtime)
 
 
 def _token(nbytes: int) -> str:
@@ -188,6 +245,8 @@ def main() -> int:
             json.dumps({"Email": email, "Password": password}, indent=2) + "\n",
         )
         created.append("workspace/admin-config.toml")
+
+    render_runtime(env_dir)
 
     for path in [env_dir / "secrets.env", env_dir / "generated.env", *ws_dir.glob("*")]:
         if path.is_file():

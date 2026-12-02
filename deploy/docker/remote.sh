@@ -11,7 +11,7 @@
 # Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci} and
 # Docker objects named openbb-* (compose project `openbb`). It never prunes,
 # stops or removes anything else on this shared host.
-set -euo pipefail
+set -Eeuo pipefail
 
 ENV_DIR=${OPENBB_ENV_DIR:-$HOME/openbb-env}
 RELEASES=${OPENBB_RELEASES_DIR:-/mnt/data1/openbb-releases}
@@ -72,7 +72,7 @@ archive_incoming() {
   done
   local pattern
   for pattern in 'openbb-*.tar.gz' 'openbb-*.workspace-rev' 'workspace-*.tar.gz'; do
-    # shellcheck disable=SC2012
+    # shellcheck disable=SC2012,SC2086
     ls -1t "$RELEASES"/$pattern 2>/dev/null | tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
       rm -f -- "$old"; log "pruned release archive $(basename "$old")"
     done
@@ -103,8 +103,8 @@ install_cron() {
 }
 
 workspace_init_users() {
-  local compose=$1 i
-  for i in $(seq 1 60); do
+  local compose=$1
+  for _ in $(seq 1 60); do
     if docker inspect -f '{{.State.Health.Status}}' openbb-workspace-backend 2>/dev/null | grep -q healthy; then
       if "$compose" exec -T -u 1000:1000 workspace-backend python -m scripts.init_users >/dev/null 2>&1; then
         log "Workspace users/entity initialized"
@@ -140,15 +140,42 @@ prune_old() {
     done
 }
 
-start_stack() {
+# Derive secrets/*, runtime.env from secrets.env (creates missing files only).
+prepare_secrets() {
   local sha=$1
-  local compose
-  compose=$(release_tool "$sha" compose.sh)
   OPENBB_RELEASE_DIR="$ENV_DIR/src/$sha" python3 "$(release_tool "$sha" init_secrets.py)"
-  log "building images and starting the stack (release $sha)"
-  OPENBB_RELEASE=$sha "$compose" up -d --build
+}
+
+# Build every image of the release against ITS tree, before `current` moves.
+build_release() {
+  local sha=$1 compose
+  compose=$(release_tool "$sha" compose.sh)
+  log "building images (release $sha)"
+  OPENBB_RELEASE=$sha "$compose" build
+}
+
+start_stack() {
+  local sha=$1 compose
+  compose=$(release_tool "$sha" compose.sh)
+  log "starting the stack (release $sha)"
+  OPENBB_RELEASE=$sha "$compose" up -d
   workspace_init_users "$compose"
 }
+
+# ERR trap: say what state we are in and how to get back.
+on_error() {
+  local line=$1 cur="" prev
+  cur=$(basename "$(readlink "$ENV_DIR/current" 2>/dev/null)" 2>/dev/null || true)
+  prev=$(cat "$ENV_DIR/PREVIOUS" 2>/dev/null || true)
+  printf 'remote: ERROR at line %s; the deploy did not complete.\n' "$line" >&2
+  printf 'remote: current -> %s\n' "${cur:-none}" >&2
+  if [ -n "$prev" ]; then
+    printf 'remote: Rollback: ssh openbb-host ~/openbb-env/current/deploy/docker/remote.sh rollback %s\n' "$prev" >&2
+  else
+    printf 'remote: Rollback: none available (no previous release recorded)\n' >&2
+  fi
+}
+trap 'on_error $LINENO' ERR
 
 cmd_install() {
   local sha=$1 ws_sha=$2
@@ -161,6 +188,9 @@ cmd_install() {
   else
     log "first deploy: no volumes yet, pre-deploy snapshot skipped"
   fi
+  prepare_secrets "$sha"
+  # A failed build must leave `current` on the working release.
+  build_release "$sha"
   flip_current "$sha"
   start_stack "$sha"
   install_cron
@@ -184,6 +214,8 @@ cmd_rollback() {
   ensure_dirs
   materialize "$sha"
   "$(release_tool "$sha" backup.sh)" "pre-deploy-$sha"
+  prepare_secrets "$sha"
+  build_release "$sha"
   flip_current "$sha"
   start_stack "$sha"
   cmd_health 600
@@ -192,6 +224,7 @@ cmd_rollback() {
 cmd_up() {
   local sha
   sha=$(basename "$(readlink "$ENV_DIR/current")")
+  prepare_secrets "$sha"
   start_stack "$sha"
   cmd_health 600
 }
