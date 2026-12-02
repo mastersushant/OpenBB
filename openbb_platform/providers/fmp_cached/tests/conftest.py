@@ -379,6 +379,24 @@ def mysqlish_seam():
     seam.conn.close()
 
 
+def _load_record_guard():
+    """Load ``_record_guard`` by file path (works under any rootdir/import mode).
+
+    A relative import fails when pytest imports this conftest as a top-level
+    module (no usable ``tests`` package, e.g. explicit paths from the repo root).
+    """
+    name = "_fmp_cached_record_guard"
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        return loaded
+    path = Path(__file__).resolve().parent / "_record_guard.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(autouse=True)
 def _record_http_fail_fast(request):
     """A ``record_http`` test replays its cassette or fails; it never goes live (#1469).
@@ -389,7 +407,7 @@ def _record_http_fail_fast(request):
     sockets so a request that escapes vcr raises instead of reaching the
     network. ``--record http|all`` is the deliberate re-record path and is exempt.
     """
-    from . import _record_guard as guard
+    guard = _load_record_guard()
 
     if request.node.get_closest_marker("record_http") is None:
         yield
