@@ -897,12 +897,37 @@ def _lock_check(ctx: Context, sel: Selected) -> Result:
     return run_steps(ctx, sel.key, [Step("lock check", argv, ctx.tree, env)])
 
 
+def _source_digest(root: Path) -> str:
+    """Hash every packaged source file under ``root`` (content and relative path)."""
+    digest = hashlib.sha256()
+    skip = {"tests", "__pycache__", "build", "dist"}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if not path.is_file() or skip & set(rel.parts):
+            continue
+        if path.suffix not in {".py", ".toml", ".json", ".yaml", ".yml", ".typed"}:
+            continue
+        digest.update(rel.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def backtest_venv_label(tree: Path, ext: str) -> str:
+    """Cache label for the backtest venv.
+
+    Core and the extension are installed non-editable, so the label must change
+    whenever either one's sources change; otherwise a PR touching ``openbb_core``
+    would reuse a venv that still holds the old core and pass falsely.
+    """
+    core = _source_digest(tree / "openbb_platform" / "core")
+    own = _source_digest(tree / ext)
+    return f"backtest-{core[:8]}-{own[:8]}"
+
+
 def _backtest_tests(ctx: Context, sel: Selected) -> Result:
     """Replay ``backtest-tests``: the offline backtest suite (benchmarks deselect themselves)."""
     ext = "openbb_platform/extensions/backtest"
     packages = ["./openbb_platform/core", f"./{ext}", "pytest"]
-    pyproject = (ctx.tree / ext / "pyproject.toml").read_bytes()
-    label = "backtest-" + hashlib.sha256(pyproject).hexdigest()[:8]
+    label = backtest_venv_label(ctx.tree, ext)
     venv = ensure_venv(ctx, label, "3.12", packages, ctx.tree)
     if isinstance(venv, str):
         return Result(sel.key, NOT_REPRODUCIBLE, venv)
