@@ -45,6 +45,11 @@ from openbb_fmp_cached.models.base_cached import create_cached_fetcher_class
 test_credentials = UserService().default_user_settings.credentials.model_dump(
     mode="json"
 )
+# #1469: never depend on the operator's (or a previous test's) user_settings for
+# the key. The cassettes were recorded with ``apikey=MOCK_API_KEY`` and vcr
+# rewrites the query key before matching, so a fixed fake key is always right.
+test_credentials["fmp_api_key"] = "MOCK_API_KEY"
+test_credentials["fmp_cached_api_key"] = "MOCK_API_KEY"
 
 
 def response_filter(response):

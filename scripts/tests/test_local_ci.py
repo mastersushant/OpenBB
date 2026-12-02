@@ -2092,3 +2092,55 @@ def test_deleted_provider_names_come_from_merge_base(
     assert "openbb_platform/extensions/user" not in without
     with_base = local_ci.affected_test_packages(head, deleted, aliases)
     assert "openbb_platform/extensions/user" in with_base
+
+
+def test_unit_test_selection_reads_only_git_not_the_run_tree(tmp_path: Path) -> None:
+    """#1474: generated files and a dirty tree do not change the selection.
+
+    A full run picked 65 suites where ``--jobs`` picked 19: an earlier job's
+    ``openbb.build()`` wrote ``openbb/package/*.py`` (naming every extension)
+    into the shared tree the selection scanned.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "base")
+    plat = "openbb_platform"
+    for rel, text in (
+        (f"{plat}/core/pyproject.toml", ""),
+        (f"{plat}/core/openbb_core/__init__.py", ""),
+        (f"{plat}/core/openbb/__init__.py", ""),
+        (f"{plat}/core/openbb/package/__init__.py", ""),
+        (f"{plat}/core/tests/test_core.py", "import openbb_core\n"),
+        (f"{plat}/extensions/ext_a/pyproject.toml", ""),
+        (f"{plat}/extensions/ext_a/openbb_a/__init__.py", ""),
+        (f"{plat}/extensions/ext_a/tests/test_a.py", "import openbb_a\n"),
+        (f"{plat}/extensions/ext_b/pyproject.toml", ""),
+        (f"{plat}/extensions/ext_b/openbb_b/__init__.py", ""),
+        (f"{plat}/extensions/ext_b/tests/test_b.py", "from openbb import obb\n"),
+    ):
+        _write(repo, rel, text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "feat")
+    _write(repo, f"{plat}/extensions/ext_a/openbb_a/x.py")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "change a")
+    expected = ["openbb_platform/extensions/ext_a"]
+    changed, clean = local_ci.unit_test_selection(repo, "base", "feat")
+    assert changed == ["openbb_platform/extensions/ext_a/openbb_a/x.py"]
+    assert clean == expected
+
+    # What other jobs leave behind: an openbb build's generated package
+    # module, an untracked package with tests, a root conftest, and an
+    # uncommitted edit to a tracked test.
+    _write(repo, f"{plat}/core/openbb/package/equity.py", "import openbb_a\n")
+    _write(repo, f"{plat}/extensions/gen_c/pyproject.toml", "")
+    _write(repo, f"{plat}/extensions/gen_c/tests/test_c.py", "import openbb_a\n")
+    _write(repo, "conftest.py", "import openbb_a\n")
+    _write(repo, f"{plat}/core/tests/test_core.py", "import openbb_a\n")
+    assert _git(repo, "status", "--porcelain")
+    # The run tree as the old filesystem scan saw it selects more suites ...
+    dirty = local_ci.affected_test_packages(repo, changed)
+    assert set(dirty) > set(expected)
+    # ... the git-only selection does not.
+    assert local_ci.unit_test_selection(repo, "base", "feat") == (changed, expected)

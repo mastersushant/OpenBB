@@ -377,3 +377,53 @@ def mysqlish_seam():
     seam = MySqlishSeam()
     yield seam
     seam.conn.close()
+
+
+def _load_record_guard():
+    """Load ``_record_guard`` by file path (works under any rootdir/import mode).
+
+    A relative import fails when pytest imports this conftest as a top-level
+    module (no usable ``tests`` package, e.g. explicit paths from the repo root).
+    """
+    name = "_fmp_cached_record_guard"
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        return loaded
+    path = Path(__file__).resolve().parent / "_record_guard.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(autouse=True)
+def _record_http_fail_fast(request):
+    """A ``record_http`` test replays its cassette or fails; it never goes live (#1469).
+
+    Fails before the test body when pytest-recorder is not installed (the
+    ``record_http`` fixture would be missing and the test would hit live FMP
+    with the fake key) or the cassette file is absent, and blocks non-loopback
+    sockets so a request that escapes vcr raises instead of reaching the
+    network. ``--record http|all`` is the deliberate re-record path and is exempt.
+    """
+    guard = _load_record_guard()
+
+    if request.node.get_closest_marker("record_http") is None:
+        yield
+        return
+    if guard.is_recording(request.config.getoption("--record", default=None)):
+        yield
+        return
+    if "record_http" not in request.fixturenames:
+        pytest.fail(
+            "pytest-recorder is not installed: this record_http test would hit "
+            "live FMP. Install pytest-recorder, vcrpy and time-machine.",
+            pytrace=False,
+        )
+    try:
+        guard.require_cassette(Path(str(request.node.fspath)), request.node.name)
+    except guard.MissingCassetteError as exc:
+        pytest.fail(str(exc), pytrace=False)
+    with guard.network_blocked():
+        yield

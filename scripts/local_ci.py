@@ -1858,10 +1858,129 @@ def _module_of(path: str) -> str | None:
     return rest[0]
 
 
-def _python_files(directory: Path) -> Iterator[Path]:
-    for path in directory.rglob("*.py"):
-        if "node_modules" not in path.parts and ".venv" not in path.parts:
-            yield path
+_SKIPPED_PARTS = ("node_modules", ".venv")
+
+
+class SourceTree:
+    """The files suite selection reads: a directory or a git revision.
+
+    Selection must depend only on the commit (#1474). Scanning the shared
+    run tree picked up files earlier jobs generated (``openbb.build()``
+    writes ``openbb/package/*.py`` naming every extension), so a full run
+    selected 65 suites where a ``--jobs`` run of the same head selected 19.
+    ``from_git`` sees only what ``rev`` tracks, with its committed content.
+    """
+
+    def __init__(self, files: list[str], root: Path | None = None) -> None:
+        self.files = sorted(files)
+        self._files = set(self.files)
+        self.root = root
+        self.repo: Path | None = None
+        self.rev = ""
+        self._text: dict[str, str] | None = None
+        self._dirs = {
+            "/".join(parts[:i])
+            for parts in (f.split("/") for f in self.files)
+            for i in range(1, len(parts))
+        }
+
+    @classmethod
+    def from_dir(cls, root: Path) -> SourceTree:
+        """Return every file under ``root`` (tests' synthetic trees)."""
+        files = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+        return cls(files, root)
+
+    @classmethod
+    def from_git(cls, repo: Path, rev: str) -> SourceTree:
+        """Return the files git ``rev`` tracks, read from its blobs."""
+        out = git(repo, "ls-tree", "-r", "-z", "--name-only", rev)
+        tree = cls([f for f in out.split("\0") if f])
+        tree.repo, tree.rev = repo, rev
+        return tree
+
+    @classmethod
+    def of(cls, tree: Path | SourceTree) -> SourceTree:
+        """Return ``tree`` as a ``SourceTree``."""
+        return tree if isinstance(tree, SourceTree) else cls.from_dir(tree)
+
+    def is_file(self, rel: str) -> bool:
+        """Return True if ``rel`` is a file of this tree."""
+        if self.root is not None:
+            return (self.root / rel).is_file()
+        return rel in self._files
+
+    def is_dir(self, rel: str) -> bool:
+        """Return True if ``rel`` is a directory of this tree."""
+        if self.root is not None:
+            return (self.root / rel).is_dir()
+        return rel in self._dirs
+
+    def children(self, rel: str) -> list[str]:
+        """Return the names of the subdirectories of ``rel``, sorted."""
+        if self.root is not None:
+            base = self.root / rel
+            return sorted(d.name for d in base.iterdir() if d.is_dir())
+        prefix = rel.rstrip("/") + "/"
+        return sorted(
+            d[len(prefix) :]
+            for d in self._dirs
+            if d.startswith(prefix) and "/" not in d[len(prefix) :]
+        )
+
+    def python_files(self, rel: str) -> list[str]:
+        """Return the ``.py`` files under ``rel`` outside vendored dirs."""
+        prefix = rel.rstrip("/") + "/"
+        return [
+            f
+            for f in self.files
+            if f.startswith(prefix)
+            and f.endswith(".py")
+            and not any(part in _SKIPPED_PARTS for part in f.split("/"))
+        ]
+
+    def read(self, rel: str) -> str | None:
+        """Return the text of ``rel``, or None when it is not a file."""
+        if self.root is not None:
+            try:
+                return (self.root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+        return self._text_index().get(rel)
+
+    def _text_index(self) -> dict[str, str]:
+        """Read every tracked ``.py``/``.toml`` blob in one ``cat-file`` call."""
+        if self._text is None:
+            wanted = [f for f in self.files if f.endswith((".py", ".toml"))]
+            self._text = dict.fromkeys(self.files, "")
+            self._text.update(zip(wanted, _cat_blobs(self.repo, self.rev, wanted)))
+        return self._text
+
+
+def _cat_blobs(repo: Path | None, rev: str, paths: list[str]) -> list[str]:
+    """Return the text of ``rev:path`` for each path, in order."""
+    if not paths or repo is None:
+        return []
+    completed = subprocess.run(  # noqa: S603
+        ["git", "-c", "core.autocrlf=false", "cat-file", "--batch"],  # noqa: S607
+        cwd=repo,
+        input="".join(f"{rev}:{path}\n" for path in paths).encode("utf-8"),
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise LocalCiError(f"git cat-file --batch: {completed.stderr!r}")
+    data, pos, texts = completed.stdout, 0, []
+    for _ in paths:
+        end = data.index(b"\n", pos)
+        header = data[pos:end].split()
+        pos = end + 1
+        if len(header) < 3 or header[-1] == b"missing":
+            texts.append("")
+            continue
+        size = int(header[2])
+        texts.append(data[pos : pos + size].decode("utf-8", errors="replace"))
+        pos += size + 1
+    return texts
 
 
 def import_names(text: str, provider_re: re.Pattern[str] | None = None) -> set[str]:
@@ -1884,20 +2003,15 @@ def import_names(text: str, provider_re: re.Pattern[str] | None = None) -> set[s
     return names
 
 
-def _imports(path: Path, provider_re: re.Pattern[str] | None = None) -> set[str]:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return set()
-    return import_names(text, provider_re)
-
-
 def provider_names(directory: Path) -> set[str]:
     """Return the names a provider package registers (entry points + its dir)."""
-    names = {directory.name}
-    try:
-        text = (directory / "pyproject.toml").read_text(encoding="utf-8")
-    except OSError:
+    return _provider_names(SourceTree.of(directory.parent), directory.name)
+
+
+def _provider_names(source: SourceTree, rel: str) -> set[str]:
+    names = {rel.rsplit("/", 1)[-1]}
+    text = source.read(f"{rel}/pyproject.toml")
+    if text is None:
         return names
     for section in _PROVIDER_SECTION_RE.findall(text):
         names.update(_ENTRY_NAME_RE.findall(section))
@@ -1960,46 +2074,46 @@ def base_provider_aliases(repo: Path, rev: str) -> dict[str, str]:
 
 
 def package_graph(
-    tree: Path, base_aliases: dict[str, str] | None = None
+    tree: Path | SourceTree, base_aliases: dict[str, str] | None = None
 ) -> PackageGraph:
     """Scan every package under ``tree/openbb_platform`` for its imports.
 
     ``base_aliases`` (``base_provider_aliases``) adds the provider names of the
     merge base; the head's names win a clash.
     """
+    source = SourceTree.of(tree)
     graph = PackageGraph({}, {}, {})
-    dirs = [tree / "openbb_platform" / "core"]
+    dirs = ["openbb_platform/core"]
     for parent in _PACKAGE_PARENTS:
-        base = tree / parent
-        if base.is_dir():
-            dirs += sorted(d for d in base.iterdir() if d.is_dir())
-    dirs = [d for d in dirs if (d / "pyproject.toml").is_file()]
+        base = parent.rstrip("/")
+        if source.is_dir(base):
+            dirs += [f"{base}/{name}" for name in source.children(base)]
+    dirs = [d for d in dirs if source.is_file(f"{d}/pyproject.toml")]
     # Providers load through entry points, so ``provider="fmp"`` is a use.
     alias: dict[str, str] = dict(base_aliases or {})
     for directory in dirs:
-        if directory.parent.name == "providers":
-            alias.update(dict.fromkeys(provider_names(directory), directory.name))
+        parent, _, name = directory.rpartition("/")
+        if parent.endswith("/providers"):
+            alias.update(dict.fromkeys(_provider_names(source, directory), name))
     provider_re = None
     if alias:
         alternatives = "|".join(re.escape(name) for name in sorted(alias))
         provider_re = re.compile(rf"""["']({alternatives})["']""")
-    for directory in dirs:
-        root = directory.relative_to(tree).as_posix()
+    for root in dirs:
         uses: set[str] = set()
-        for path in _python_files(directory):
+        for path in source.python_files(root):
             names = {
                 (
                     PROVIDER_PREFIX + alias[name[len(PROVIDER_PREFIX) :]]
                     if name.startswith(PROVIDER_PREFIX)
                     else name
                 )
-                for name in _imports(path, provider_re)
+                for name in import_names(source.read(path) or "", provider_re)
             }
             uses |= names
-            module = path.relative_to(directory).parts[0]
-            if (
-                module not in _NOT_MODULES
-                and (directory / module / "__init__.py").is_file()
+            module = path[len(root) + 1 :].split("/", 1)[0]
+            if module not in _NOT_MODULES and source.is_file(
+                f"{root}/{module}/__init__.py"
             ):
                 graph.owner.setdefault(module, root)
                 # A provider mention is a direct use only: core naming "fmp"
@@ -2032,7 +2146,7 @@ def dependent_packages(graph: PackageGraph, modules: set[str]) -> set[str]:
     return {root for root, names in graph.uses.items() if names & changed}
 
 
-def script_test_roots(tree: Path, paths: list[str]) -> set[str]:
+def script_test_roots(tree: Path | SourceTree, paths: list[str]) -> set[str]:
     """Return suite roots whose tests import or load a changed ``scripts/`` file."""
     stems = {
         Path(path).stem
@@ -2048,44 +2162,50 @@ def script_test_roots(tree: Path, paths: list[str]) -> set[str]:
         rf"\b(?:from|import)[ \t]+(?:scripts\.)?(?:{names})\b|\b(?:{names})\.py\b"
     )
     roots: set[str] = set()
+    source = SourceTree.of(tree)
     for top in ("openbb_platform", "Analysis", "scripts"):
-        if not (tree / top).is_dir():
+        if not source.is_dir(top):
             continue
-        for path in _python_files(tree / top):
-            name = path.name
-            if "tests" not in path.parts or not (
+        for path in source.python_files(top):
+            parts = path.split("/")
+            name = parts[-1]
+            if "tests" not in parts or not (
                 name.startswith("test_") or name == "conftest.py"
             ):
                 continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+            text = source.read(path)
+            if text is None:
                 continue
-            root = suite_root(path.relative_to(tree).as_posix())
+            root = suite_root(path)
             if root and pattern.search(text):
                 roots.add(root)
     return roots
 
 
 def affected_test_packages(
-    tree: Path, paths: list[str], base_aliases: dict[str, str] | None = None
+    tree: Path | SourceTree,
+    paths: list[str],
+    base_aliases: dict[str, str] | None = None,
 ) -> list[str]:
     """Return changed packages plus their importers and the scripts' tests.
 
     A change inside ``openbb_core`` reaches every package, so it runs every
     suite; ``openbb_core_journal`` or a provider reaches only its importers.
+    Pass ``SourceTree.from_git`` so untracked or generated files and local
+    edits cannot change the selection (#1474).
     """
+    source = SourceTree.of(tree)
     paths = [path for path in paths if not is_skipped_doc(path)]
     roots = set(changed_test_packages(paths))
     modules = {module for path in paths if (module := _module_of(path))}
     modules |= {token for path in paths if (token := provider_token(path))}
     everything = any(is_global_config(path) for path in paths)
     if modules or everything:
-        graph = package_graph(tree, base_aliases)
+        graph = package_graph(source, base_aliases)
         roots |= dependent_packages(graph, modules)
         if everything:
             roots |= set(graph.uses) | set(EXTRA_SUITES)
-    roots |= script_test_roots(tree, paths)
+    roots |= script_test_roots(source, paths)
     if any(root.startswith("openbb_platform/") for root in roots):
         roots.update(SHARED_SUITES)
     return sorted(roots)
@@ -2572,18 +2692,34 @@ def no_suite_result(key: str, changed: list[str]) -> Result:
     return Result(key, PASS, "no changed package has a unit-test suite")
 
 
+def unit_test_selection(
+    repo: Path, base: str, head: str
+) -> tuple[list[str], list[str]]:
+    """Return ``(changed paths, suite roots)`` for ``base...head``.
+
+    Reads only git: the diff from the merge base and ``head``'s committed
+    files. Files earlier jobs generate in the shared run tree, and a dirty
+    working tree, cannot change which suites run (#1474).
+    """
+    changed = changed_paths(repo, base, head)
+    merge_base = git(repo, "merge-base", base, head)
+    source = SourceTree.from_git(repo, head)
+    roots = [
+        root
+        for root in affected_test_packages(
+            source, changed, base_provider_aliases(repo, merge_base)
+        )
+        if source.is_dir(suite_dir(root))
+    ]
+    return changed, roots
+
+
 def _portfolio_unit_tests(  # pylint: disable=too-many-locals
     ctx: Context, sel: Selected
 ) -> Result:
     """Run affected suites on head in a pool; re-run head's failures on the base."""
-    changed = changed_paths(ctx.repo, ctx.base, ctx.head)
+    changed, roots = unit_test_selection(ctx.repo, ctx.base, ctx.head)
     merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
-    base_aliases = base_provider_aliases(ctx.repo, merge_base)
-    roots = [
-        root
-        for root in affected_test_packages(ctx.tree, changed, base_aliases)
-        if (ctx.tree / suite_dir(root)).is_dir()
-    ]
     if not roots:
         return no_suite_result(sel.key, changed)
     gaps = unmapped_sources(changed, skip_global=True)

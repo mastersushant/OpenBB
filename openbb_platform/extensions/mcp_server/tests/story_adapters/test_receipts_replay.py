@@ -626,11 +626,24 @@ def test_fresh_artifact_claim_stays_uncertain(env, monkeypatch):
 
 def test_artifact_claim_age_ignores_delivery_bumps(env, monkeypatch):
     """Re-deliveries refresh updated_at but never the claim's age."""
+    from openbb_mcp_server.story_adapters import receipts as receipts_module
+
     run_id, _ = _crash_first_artifact_write(env, monkeypatch)
     with sqlite3.connect(env.store) as connection:
         connection.execute(
             "UPDATE story_receipts SET claimed_at = '2000-01-01T00:00:00+00:00'"
         )
+    # #1475: the takeover stamps updated_at == claimed_at, and the outcome write
+    # stamps updated_at again. On a coarse wall clock both can be the same
+    # instant, so ``updated_at > claimed_at`` flaked. A strictly increasing
+    # injected clock makes every receipt stamp distinct and ordered.
+    ticks = iter(range(10_000))
+    base = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        receipts_module,
+        "_now",
+        lambda: (base + timedelta(seconds=next(ticks))).isoformat(),
+    )
     retry = env.table(run_id, {**TABLE, "name": "positions-retry"})
     assert retry.status_code == 200, retry.text
     assert env.count("SELECT updated_at > claimed_at FROM story_receipts") == 1
