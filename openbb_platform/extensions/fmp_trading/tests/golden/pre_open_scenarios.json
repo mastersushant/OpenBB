@@ -1,0 +1,46 @@
+{
+  "eval_set_id": "intraday_pre_open_golden",
+  "description": "Recorded scripted-backend scenarios for PreOpenAgentTurn (#136-#140, #181). Each step is a backend reply: a tool call (args), or an 'unavailable' error. Offline; no LLM.",
+  "good_plan": {
+    "as_of": "2026-07-13T13:30:00+00:00",
+    "date": "2026-07-13",
+    "watchlist": ["MSFT", "AAPL"],
+    "preset": "intraday_momentum",
+    "alerts": [],
+    "session_risk": {},
+    "thesis": "Momentum after earnings.",
+    "agent_backend": "claude"
+  },
+  "scenarios": [
+    {
+      "id": "valid_plan_accepted",
+      "steps": [{"reply": "good"}],
+      "expect": {"fallback": false, "watchlist": ["MSFT", "AAPL"], "backend_calls": 1}
+    },
+    {
+      "id": "invalid_then_valid_retries_once",
+      "steps": [{"reply": "bad"}, {"reply": "good"}],
+      "expect": {"fallback": false, "watchlist": ["MSFT", "AAPL"], "backend_calls": 2, "retry_prompt_mentions": "watchlist"}
+    },
+    {
+      "id": "invalid_twice_falls_back",
+      "steps": [{"reply": "bad"}, {"reply": "bad"}],
+      "expect": {"fallback": true, "backend_calls": 2}
+    },
+    {
+      "id": "backend_unavailable_falls_back_without_retry",
+      "steps": [{"reply": "unavailable"}],
+      "expect": {"fallback": true, "backend_calls": 1}
+    },
+    {
+      "id": "over_input_cap_falls_back_without_retry",
+      "steps": [{"reply": "good", "input_tokens": 60000}],
+      "expect": {"fallback": true, "backend_calls": 1}
+    },
+    {
+      "id": "over_output_cap_falls_back_without_retry",
+      "steps": [{"reply": "good", "output_tokens": 5000}],
+      "expect": {"fallback": true, "backend_calls": 1}
+    }
+  ]
+}
