@@ -6,6 +6,8 @@ real workflows, installs packages, or touches the network.
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -750,3 +752,286 @@ def test_populate_submodule_from_local_objects(tmp_path: Path) -> None:
     local_ci.populate_submodule(main, commit, "third_party/ws", tree)
     assert (tree / "third_party/ws/pinned.txt").read_text(encoding="utf-8") == "v1\n"
     assert _git(main, "--git-dir", str(modules), "worktree", "list") == before
+
+
+# ---------------------------------------------------------------------------
+# Portfolio unit tests (#1460): package mapping, isolation, baseline diff
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        (
+            ["openbb_platform/extensions/backtest/openbb_backtest/a.py"],
+            ["openbb_platform/extensions/backtest"],
+        ),
+        (
+            ["openbb_platform/providers/fmp_cached/tests/test_x.py"],
+            ["openbb_platform/providers/fmp_cached"],
+        ),
+        (
+            ["openbb_platform/tools/portfolio_export/x/y.py"],
+            ["openbb_platform/tools/portfolio_export"],
+        ),
+        (["openbb_platform/core/openbb_core/app/a.py"], ["openbb_platform/core"]),
+        (["scripts/local_ci.py", "scripts/tests/test_x.py"], ["scripts/tests"]),
+        (["Analysis/stock_analysis.py"], ["Analysis/tests"]),
+        # Docs, top-level files and unrelated trees map to nothing.
+        (
+            [
+                "openbb_platform/extensions/backtest/README.md",
+                "openbb_platform/extensions/README.md",
+                "openbb_platform/pyproject.toml",
+                "docs/x.py",
+                "scripts",
+                ".github/workflows/portfolio-unit-tests.yml",
+            ],
+            [],
+        ),
+        # Sorted and de-duplicated across packages.
+        (
+            [
+                "openbb_platform/providers/fmp/b.py",
+                "openbb_platform/extensions/techtrade/a.py",
+                "openbb_platform/providers/fmp/c/d.py",
+            ],
+            [
+                "openbb_platform/extensions/techtrade",
+                "openbb_platform/providers/fmp",
+            ],
+        ),
+    ],
+)
+def test_changed_test_packages_maps_paths_to_package_roots(
+    paths: list[str], expected: list[str]
+) -> None:
+    """Each changed file maps to the package root whose suite covers it."""
+    assert local_ci.changed_test_packages(paths) == expected
+
+
+def test_suite_dir_is_package_tests_or_the_tests_root_itself() -> None:
+    """Package roots run ``<root>/tests``; ``scripts/tests`` runs as is."""
+    assert local_ci.suite_dir("openbb_platform/core") == "openbb_platform/core/tests"
+    assert local_ci.suite_dir("scripts/tests") == "scripts/tests"
+    assert local_ci.suite_dir("Analysis/tests") == "Analysis/tests"
+
+
+def test_remap_editable_lines_keeps_only_openbb_platform_dirs() -> None:
+    """Editable ``.pth`` entries become tree-relative package dirs."""
+    lines = [
+        "C:/repo/openbb_platform/core",
+        "C:\\repo\\.worktrees\\x\\openbb_platform\\extensions\\fmp_cached_mcp\\",
+        "C:/repo/openbb_platform/core",
+        "import _virtualenv",
+        "# comment",
+        "win32\\lib",
+        "",
+    ]
+    assert local_ci.remap_editable_lines(lines) == [
+        "openbb_platform/core",
+        "openbb_platform/extensions/fmp_cached_mcp",
+    ]
+
+
+def test_isolated_test_env_uses_dummy_databases_and_temp_homes(
+    tmp_path: Path,
+) -> None:
+    """Every DB/MySQL setting is a dead dummy; homes are the temp dir."""
+    base = {"FMP_CACHED_TESTS_ALLOW_REAL_DB": "1", "DB_HOST": "real", "PATH": "p"}
+    env = local_ci.isolated_test_env(
+        base, tmp_path, ["a", "b"], tmp_path / "report.json"
+    )
+    assert "FMP_CACHED_TESTS_ALLOW_REAL_DB" not in env
+    assert env["PATH"] == "p"
+    for prefix in ("DB", "MYSQL"):
+        assert env[f"{prefix}_HOST"] == "127.0.0.1"
+        assert env[f"{prefix}_PORT"] == "1"
+        assert env[f"{prefix}_USER"] == "nobody"
+        assert env[f"{prefix}_PASSWORD"] == "x"
+    assert env["DB_NAME"] == env["MYSQL_DATABASE"] == "nonexistent"
+    for name in ("HOME", "USERPROFILE"):
+        assert env[name] == str(tmp_path)
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        assert Path(env[name]).is_relative_to(tmp_path)
+    assert env["PYTHONPATH"] == f"a{os.pathsep}b"
+    assert env["LOCAL_CI_PYTEST_REPORT"] == str(tmp_path / "report.json")
+    settings = tmp_path / ".openbb_platform" / "user_settings.json"
+    creds = json.loads(settings.read_text(encoding="utf-8"))["credentials"]
+    assert set(creds.values()) == {"MOCK_API_KEY"}
+
+
+def test_load_suite_report_reads_plugin_json(tmp_path: Path) -> None:
+    """A normal report keeps counts and failing node ids."""
+    report = tmp_path / "r.json"
+    report.write_text(
+        json.dumps(
+            {
+                "passed": 3,
+                "skipped": 1,
+                "failed": ["t.py::a"],
+                "blocked": ["api.example"],
+                "exitstatus": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    run = local_ci.load_suite_report(report, 1)
+    assert (run.passed, run.skipped, run.failed) == (3, 1, ["t.py::a"])
+    assert run.blocked == ["api.example"]
+
+
+@pytest.mark.parametrize("status", [2, 3, 4])
+def test_load_suite_report_marks_aborted_sessions(tmp_path: Path, status: int) -> None:
+    """Interrupted, internal and usage errors count as a failure of the suite."""
+    report = tmp_path / "r.json"
+    report.write_text(json.dumps({"exitstatus": status}), encoding="utf-8")
+    assert local_ci.load_suite_report(report, status).failed == [
+        f"<pytest exit {status}>"
+    ]
+
+
+def test_load_suite_report_without_report_is_a_failure(tmp_path: Path) -> None:
+    """No report (crash, timeout) is a suite failure, not a pass."""
+    run = local_ci.load_suite_report(tmp_path / "missing.json", 127)
+    assert run.failed == ["<pytest exit 127, no report>"]
+    assert run.passed == 0
+
+
+def _run(passed: int = 0, failed: tuple[str, ...] = ()) -> local_ci.SuiteRun:
+    return local_ci.SuiteRun(passed=passed, failed=list(failed))
+
+
+def test_new_failures_ignore_failures_already_on_base() -> None:
+    """Only failures absent from the merge-base run count."""
+    head = {
+        "pkg/a": _run(5, ("t::old", "t::new")),
+        "pkg/b": _run(2),
+        "pkg/c": _run(0, ("t::brand_new_package",)),
+    }
+    base = {"pkg/a": _run(6, ("t::old", "t::fixed_on_head"))}
+    assert local_ci.new_failures(base, head) == {
+        "pkg/a": ["t::new"],
+        "pkg/c": ["t::brand_new_package"],
+    }
+
+
+def test_unit_test_result_passes_on_pre_existing_failures_only() -> None:
+    """Known failures on the base do not fail the gate but are reported."""
+    head = {"pkg/a": _run(5, ("t::old",)), "pkg/b": _run(2)}
+    base = {"pkg/a": _run(5, ("t::old",))}
+    result = local_ci.unit_test_result("k", head, base)
+    assert result.status == local_ci.PASS
+    first = result.detail.splitlines()[0]
+    assert "7 passed" in first
+    assert "1 failed (1 pre-existing, 0 new)" in first
+
+
+def test_unit_test_result_fails_on_new_failures_and_names_them() -> None:
+    """A failure unique to head fails the job and is listed."""
+    head = {"pkg/a": _run(5, ("t::old", "t::new"))}
+    base = {"pkg/a": _run(5, ("t::old",))}
+    result = local_ci.unit_test_result("k", head, base)
+    assert result.status == local_ci.FAIL
+    assert "1 new" in result.detail.splitlines()[0]
+    assert "t::new" in result.detail
+    assert "t::old" not in result.detail.split("New failures", 1)[1]
+
+
+def test_unit_test_result_reports_blocked_hosts() -> None:
+    """Refused network hosts are surfaced in the summary line."""
+    run = _run(1)
+    run.blocked = ["financialmodelingprep.com"]
+    result = local_ci.unit_test_result("k", {"pkg/a": run}, {})
+    assert "blocked network: financialmodelingprep.com" in result.detail
+
+
+def test_portfolio_unit_tests_workflow_runs_for_portfolio_package_changes() -> None:
+    """The real workflow triggers on portfolio PRs that touch a package."""
+    workflows = local_ci.load_workflows(ROOT / ".github" / "workflows")
+    key = "portfolio-unit-tests:changed-packages"
+
+    def triggered(base: str, changed: list[str]) -> bool:
+        sel = local_ci.select_jobs(workflows, base_branch=base, changed=changed)
+        return next(s for s in sel if s.key == key).triggered
+
+    assert triggered("portfolio", ["openbb_platform/extensions/x/a.py"])
+    assert triggered("portfolio", ["Analysis/stock_analysis.py"])
+    assert triggered("portfolio", ["scripts/local_ci.py"])
+    assert not triggered("portfolio", ["docs/a.md"])
+    assert not triggered("develop", ["openbb_platform/extensions/x/a.py"])
+    assert ("portfolio-unit-tests", "changed-packages") in local_ci.RUNNERS
+
+
+def test_pytest_plugin_blocks_network_and_records_outcomes(tmp_path: Path) -> None:
+    """The injected plugin refuses remote hosts and writes failing node ids."""
+    (tmp_path / "test_sample.py").write_text(
+        textwrap.dedent(
+            """
+            import socket
+
+            import pytest
+
+
+            def test_ok():
+                assert True
+
+
+            def test_remote_refused():
+                with pytest.raises(ConnectionRefusedError):
+                    socket.create_connection(("example.invalid", 80), timeout=1)
+                with pytest.raises(ConnectionRefusedError):
+                    socket.create_connection(("192.0.2.1", 80), timeout=1)
+
+
+            def test_loopback_allowed():
+                server = socket.socket()
+                server.bind(("127.0.0.1", 0))
+                server.listen()
+                with socket.create_connection(server.getsockname(), timeout=1):
+                    pass
+                server.close()
+
+
+            def test_fails():
+                assert False
+
+
+            @pytest.mark.skip
+            def test_skipped():
+                pass
+            """
+        ),
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "scripts"),
+        "LOCAL_CI_PYTEST_REPORT": str(report),
+    }
+    completed = subprocess.run(  # noqa: S603
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "local_ci_pytest_plugin",
+            "-p",
+            "no:cacheprovider",
+            "test_sample.py",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["passed"] == 3
+    assert data["skipped"] == 1
+    assert data["failed"] == ["test_sample.py::test_fails"]
+    assert data["blocked"] == ["example.invalid", "192.0.2.1"]
+    assert data["exitstatus"] == 1

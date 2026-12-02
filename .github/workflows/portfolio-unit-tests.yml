@@ -1,0 +1,68 @@
+name: Portfolio unit tests
+
+# GH issue 1460. On PRs into portfolio, run the unit-test suites of every
+# package the PR touches (openbb_platform/{core,extensions/*,providers/*,
+# tools/*}, scripts/tests, Analysis/tests) and fail only on failures the merge
+# base does not already have. Local CI (scripts/local_ci.py) is the merge gate
+# and replays this job with its own runner: temp HOME/USERPROFILE/APPDATA,
+# dummy DB_* and MYSQL_* settings, a fake FMP key, recorded HTTP replayed
+# through pytest-recorder/vcrpy, and every non-loopback socket refused. Marks
+# integration, live, benchmark, requires_agents and requires_mysql are
+# excluded. This workflow runs that same runner; it is not the gate.
+
+on:
+  pull_request:
+    branches:
+      - portfolio
+    paths:
+      - "openbb_platform/core/**"
+      - "openbb_platform/extensions/**"
+      - "openbb_platform/providers/**"
+      - "openbb_platform/tools/**"
+      - "scripts/**"
+      - "Analysis/**"
+      - ".github/workflows/portfolio-unit-tests.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changed-packages:
+    name: Unit tests of changed packages (new failures vs merge base)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Create .venv_portfolio
+        run: |
+          python -m venv .venv_portfolio
+          .venv_portfolio/bin/python -m pip install --upgrade pip
+          .venv_portfolio/bin/python -m pip install \
+            -e openbb_platform/core \
+            -e openbb_platform/extensions/backtest \
+            -e openbb_platform/providers/fmp_cached \
+            -e openbb_platform/providers/fmp \
+            -e openbb_platform/providers/yfinance \
+            pytest pytest-asyncio pytest-mock pyyaml
+          .venv_portfolio/bin/python scripts/pi_install.py
+
+      - name: Run changed packages' unit tests
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          .venv_portfolio/bin/python scripts/local_ci.py \
+            --base "origin/$BASE_REF" \
+            --head-branch "$HEAD_REF" \
+            --jobs portfolio-unit-tests:changed-packages

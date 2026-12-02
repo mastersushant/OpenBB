@@ -1617,12 +1617,275 @@ def _workspace_contract(ctx: Context, sel: Selected) -> Result:
     )
 
 
+# ---------------------------------------------------------------------------
+# Portfolio unit tests (#1460): changed packages, gated on new failures
+# ---------------------------------------------------------------------------
+
+UNIT_TEST_MARKS = (
+    "not integration and not live and not benchmark and not requires_agents"
+    " and not requires_mysql"
+)
+# Cassette replay for ``record_http`` tests; without these the tests go live.
+# --no-deps: the operator venv already has pytest, PyYAML, dateutil, cryptography.
+RECORDER_PLUGINS = (
+    "pytest-recorder==1.0.0",
+    "vcrpy==9.4.2",
+    "time-machine==2.19.0",
+    "wrapt==2.5.2",
+)
+UNIT_SUITE_TIMEOUT = 1800
+_PACKAGE_PARENTS = (
+    "openbb_platform/extensions/",
+    "openbb_platform/providers/",
+    "openbb_platform/tools/",
+)
+_PYTEST_PLUGIN = Path(__file__).with_name("local_ci_pytest_plugin.py")
+
+
+def changed_test_packages(paths: list[str]) -> list[str]:
+    """Map changed files to the package roots whose test suites cover them."""
+    roots = set()
+    for path in paths:
+        parts = path.split("/")
+        if path.endswith(".md"):
+            continue
+        if path.startswith(_PACKAGE_PARENTS) and len(parts) >= 4:
+            roots.add("/".join(parts[:3]))
+        elif path.startswith("openbb_platform/core/"):
+            roots.add("openbb_platform/core")
+        elif parts[0] == "scripts" and len(parts) > 1:
+            roots.add("scripts/tests")
+        elif parts[0] == "Analysis" and len(parts) > 1:
+            roots.add("Analysis/tests")
+    return sorted(roots)
+
+
+def suite_dir(root: str) -> str:
+    """Return the tests directory pytest runs for a package root."""
+    return root if root.endswith("/tests") else f"{root}/tests"
+
+
+def remap_editable_lines(lines: list[str]) -> list[str]:
+    """Return the ``openbb_platform/...`` dirs named by editable ``.pth`` lines."""
+    out: list[str] = []
+    for line in lines:
+        text = line.strip().replace("\\", "/").rstrip("/")
+        if not text or text.startswith(("#", "import")):
+            continue
+        _, sep, rest = text.partition("/openbb_platform/")
+        rel = f"openbb_platform/{rest}"
+        if sep and rest and rel not in out:
+            out.append(rel)
+    return out
+
+
+def editable_package_dirs(python: Path) -> list[str]:
+    """Return the repo-relative package dirs ``python``'s venv has editable."""
+    venv = python.parent.parent
+    lines: list[str] = []
+    for pth in sorted(
+        [
+            *venv.glob("Lib/site-packages/*.pth"),
+            *venv.glob("lib/python*/site-packages/*.pth"),
+        ]
+    ):
+        lines += pth.read_text(encoding="utf-8", errors="replace").splitlines()
+    return remap_editable_lines(lines)
+
+
+def portfolio_python(repo: Path) -> Path | str:
+    """Return the main checkout's ``.venv_portfolio`` interpreter or a reason."""
+    override = os.environ.get("LOCAL_CI_PORTFOLIO_PYTHON")
+    if override:
+        path = Path(override)
+    else:
+        common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        path = Path(common).parent / ".venv_portfolio" / BIN / f"python{EXE}"
+    if path.is_file():
+        return path
+    return (
+        f"no portfolio interpreter at {path} "
+        "(create .venv_portfolio per CLAUDE.md or set LOCAL_CI_PORTFOLIO_PYTHON)"
+    )
+
+
+def isolated_test_env(
+    base: dict[str, str], home: Path, pythonpath: list[str], report: Path
+) -> dict[str, str]:
+    """Return ``base`` with temp homes, dead DB/MySQL settings and a fake key."""
+    env = {k: v for k, v in base.items() if k != "FMP_CACHED_TESTS_ALLOW_REAL_DB"}
+    settings = home / ".openbb_platform"
+    settings.mkdir(parents=True, exist_ok=True)
+    fake = {"fmp_api_key": "MOCK_API_KEY", "fmp_cached_api_key": "MOCK_API_KEY"}
+    (settings / "user_settings.json").write_text(
+        json.dumps({"credentials": fake}), encoding="utf-8"
+    )
+    dummy = {"HOST": "127.0.0.1", "PORT": "1", "USER": "nobody", "PASSWORD": "x"}
+    for prefix in ("DB", "MYSQL"):
+        env.update({f"{prefix}_{name}": value for name, value in dummy.items()})
+    env["DB_NAME"] = env["MYSQL_DATABASE"] = "nonexistent"
+    env["HOME"] = env["USERPROFILE"] = str(home)
+    env["APPDATA"] = str(home / "AppData" / "Roaming")
+    env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    env["LOCAL_CI_PYTEST_REPORT"] = str(report)
+    return env
+
+
+@dataclass
+class SuiteRun:
+    """Outcome of one package's pytest run, as the injected plugin reports it."""
+
+    passed: int = 0
+    skipped: int = 0
+    failed: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
+    seconds: float = 0.0
+
+
+def load_suite_report(path: Path, returncode: int) -> SuiteRun:
+    """Read the plugin's JSON report; a missing or aborted run is a failure."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return SuiteRun(failed=[f"<pytest exit {returncode}, no report>"])
+    run = SuiteRun(
+        passed=int(data.get("passed", 0)),
+        skipped=int(data.get("skipped", 0)),
+        failed=list(data.get("failed", [])),
+        blocked=list(data.get("blocked", [])),
+    )
+    status = int(data.get("exitstatus", returncode))
+    if status in (2, 3, 4):  # interrupted, internal error, usage error
+        run.failed.append(f"<pytest exit {status}>")
+    return run
+
+
+def new_failures(
+    base: dict[str, SuiteRun], head: dict[str, SuiteRun]
+) -> dict[str, list[str]]:
+    """Return, per package, head failures that did not fail on the base."""
+    out = {}
+    for root, run in head.items():
+        before = set(base[root].failed) if root in base else set()
+        new = [nodeid for nodeid in run.failed if nodeid not in before]
+        if new:
+            out[root] = new
+    return out
+
+
+def unit_test_result(
+    key: str, head: dict[str, SuiteRun], base: dict[str, SuiteRun]
+) -> Result:
+    """Return PASS unless head has failures the merge base does not have."""
+    new = new_failures(base, head)
+    n_new = sum(len(ids) for ids in new.values())
+    passed = sum(run.passed for run in head.values())
+    skipped = sum(run.skipped for run in head.values())
+    failed = sum(len(run.failed) for run in head.values())
+    summary = (
+        f"{len(head)} packages: {passed} passed, {skipped} skipped, "
+        f"{failed} failed ({failed - n_new} pre-existing, {n_new} new)"
+    )
+    blocked = sorted({host for run in head.values() for host in run.blocked})
+    if blocked:
+        summary += f"; blocked network: {', '.join(blocked)}"
+    lines = [summary]
+    for root, run in head.items():
+        lines.append(
+            f"  {root}: {run.passed} passed, {len(run.failed)} failed, "
+            f"{len(new.get(root, []))} new ({run.seconds:.0f}s"
+            + (f"; base {base[root].seconds:.0f}s)" if root in base else ")")
+        )
+    if new:
+        lines.append("New failures (not failing on the merge base):")
+        lines += [f"  {nodeid}" for ids in new.values() for nodeid in ids]
+    return Result(key, FAIL if new else PASS, "\n".join(lines))
+
+
+def _recorder_plugins(ctx: Context, python: Path) -> Path:
+    """Install the cassette plugins once into a cached ``--target`` dir."""
+    spec = "\n".join([str(python), *RECORDER_PLUGINS])
+    target = ctx.cache / "pp" / hashlib.sha256(spec.encode()).hexdigest()[:10]
+    stamp = target / ".local-ci-ready"
+    if stamp.exists():
+        return target
+    shutil.rmtree(target, ignore_errors=True)
+    argv = [str(python), "-m", "pip", "install", "--no-deps", "--target"]
+    code, out = run_cmd(
+        [*argv, str(target), *RECORDER_PLUGINS], cwd=ctx.cache, env=ctx.env()
+    )
+    if code != 0:
+        raise LocalCiError(f"pytest plugins: {_tail(out, 10)}")
+    stamp.write_text(spec, encoding="utf-8")
+    return target
+
+
+def run_unit_suite(
+    ctx: Context, python: Path, tree: Path, root: str, paths: list[str]
+) -> SuiteRun:
+    """Run one package's unit tests in ``tree`` with the isolated environment."""
+    home = Path(tempfile.mkdtemp(prefix="ut-", dir=ctx.work))
+    pythonpath = [*paths]
+    if root.startswith("openbb_platform/"):
+        pythonpath.append(str(tree / root))
+    report = home / "pytest-report.json"
+    env = isolated_test_env(ctx.env(), home, pythonpath, report)
+    argv = [str(python), "-m", "pytest", suite_dir(root), "-q", "-m"]
+    argv += [UNIT_TEST_MARKS, "-p", "local_ci_pytest_plugin", "-p", "no:cacheprovider"]
+    argv += ["--continue-on-collection-errors"]
+    start = time.monotonic()
+    code, out = run_cmd(argv, cwd=tree, env=env, timeout=UNIT_SUITE_TIMEOUT)
+    log = ctx.work / "logs" / "portfolio-unit-tests.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(f"## {tree.name} {root} (exit {code})\n{out}\n")
+    run = load_suite_report(report, code)
+    run.seconds = time.monotonic() - start
+    return run
+
+
+def _portfolio_unit_tests(ctx: Context, sel: Selected) -> Result:
+    """Run changed packages' suites on head; re-run failing ones on the base."""
+    roots = [
+        root
+        for root in changed_test_packages(changed_paths(ctx.repo, ctx.base, ctx.head))
+        if (ctx.tree / suite_dir(root)).is_dir()
+    ]
+    if not roots:
+        return Result(sel.key, PASS, "no changed package has a unit-test suite")
+    python = portfolio_python(ctx.repo)
+    if isinstance(python, str):
+        return Result(sel.key, NOT_REPRODUCIBLE, python)
+    plugin_dir = ctx.work / "ut-plugin"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(_PYTEST_PLUGIN, plugin_dir / _PYTEST_PLUGIN.name)
+    plugins = [str(plugin_dir), str(_recorder_plugins(ctx, python))]
+    editable = editable_package_dirs(python)
+
+    def paths(tree: Path) -> list[str]:
+        # Shadow the venv's editable installs (main checkout) with ``tree``.
+        return plugins + [str(tree / rel) for rel in editable if (tree / rel).is_dir()]
+
+    head = {r: run_unit_suite(ctx, python, ctx.tree, r, paths(ctx.tree)) for r in roots}
+    base: dict[str, SuiteRun] = {}
+    failing = [root for root, run in head.items() if run.failed]
+    if failing:
+        merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
+        with checkout(ctx.repo, merge_base, ctx.work / "ut-base") as tree:
+            for root in failing:
+                if (tree / suite_dir(root)).is_dir():
+                    base[root] = run_unit_suite(ctx, python, tree, root, paths(tree))
+    return unit_test_result(sel.key, head, base)
+
+
 RUNNERS: dict[tuple[str, str], Callable[[Context, Selected], Result]] = {
     ("portfolio-mcp-coverage", "compare-portfolio-inventories"): _compare_inventories,
     ("portfolio-mcp-coverage", "verify-workspace-contract"): _workspace_contract,
     ("general-linting", "code-linting"): _code_linting,
     ("general-linting", "markdown-link-check"): _markdown_lint,
     ("general-linting", "json-yaml-validate"): _json_yaml,
+    ("portfolio-unit-tests", "changed-packages"): _portfolio_unit_tests,
     ("portfolio-intel-closes-syntax", "check-closes-syntax"): lambda ctx, sel: _rekey(
         run_closes_syntax(ctx.tree, ctx.head_branch, ctx.pr_body), sel
     ),
