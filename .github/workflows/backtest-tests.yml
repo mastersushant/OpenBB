@@ -1,0 +1,51 @@
+name: Backtest Tests
+
+# GH issue 5 (backtest harness, NFR and license guard). Runs the offline,
+# synthetic-data test suite of the backtest extension: unit, golden,
+# integration and the license guard. The NFR benchmark tier (`-m benchmark`)
+# is excluded here by design (wall-clock gates flake on shared runners); run it
+# on demand with `pytest -m benchmark`. Local CI (scripts/local_ci.py) is the
+# merge gate and replays this job.
+
+on:
+  pull_request:
+    branches:
+      - portfolio
+    paths:
+      - "openbb_platform/extensions/backtest/**"
+      - ".github/workflows/backtest-tests.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Backtest tests (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install backtest extension
+        run: |
+          python -m pip install --upgrade pip
+          pip install ./openbb_platform/core ./openbb_platform/extensions/backtest pytest
+
+      - name: Run backtest tests
+        env:
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "1"
+          DB_USER: nobody
+          DB_PASSWORD: x
+          DB_NAME: nonexistent
+        run: |
+          pytest openbb_platform/extensions/backtest/tests -q

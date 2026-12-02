@@ -36,6 +36,7 @@ def _include_subrouters() -> None:
         ("openbb_fmp_trading.routers.alert_router", "router"),
         ("openbb_fmp_trading.routers.session_state_router", "router"),
         ("openbb_fmp_trading.routers.report_router", "router"),
+        ("openbb_fmp_trading.validation.validate_router", "router"),
     ):
         try:
             module = import_module(module_path)

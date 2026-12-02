@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "96e20d1c0ec964a112041503ee33cd63840dfc0bd5530836a223586cc20ddaf9"
+    "sha256": "5816a1c691138abdbbfa43bec160f949bcf018bf7722d7679668e686c41da559"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -149,6 +149,16 @@
       "access_class": "provider_read",
       "admitted_profiles": ["portfolio-read", "portfolio-ops"],
       "reason": "Read-only intraday alert listing, alert history and market snapshot; alert create, delete and evaluate mutate state and stay portfolio-ops only."
+    },
+    {
+      "id": "fmp-trading-validate-read",
+      "priority": 95,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "paths": ["/api/v1/fmp_trading/validate"],
+      "disposition": "direct",
+      "access_class": "provider_read",
+      "admitted_profiles": ["portfolio-read", "portfolio-ops"],
+      "reason": "Read-only backtest validation report computed from cached fmp_cached bars; places no orders and writes nothing."
     },
     {
       "id": "operator-cache-jobs",
@@ -804,6 +814,16 @@
         "review_triggers": ["alert route added", "alert write semantics changed", "snapshot route changed", "admitted profile changed"],
         "implementation_state": "implemented_product"
       },
+      "fmp-trading-validate-bridge": {
+        "owner_issues": ["#134 fmp_trading validate backtest bridge"],
+        "rationale": "The fmp_trading validate route returns a read-only backtest validation report computed from cached fmp_cached bars; it places no orders and writes nothing, so it is a provider read admitted to portfolio-read and portfolio-ops like the other read-only analytics routes.",
+        "source_evidence": [
+          "openbb_platform/extensions/fmp_trading/openbb_fmp_trading/validation/validate_router.py",
+          "openbb_platform/extensions/fmp_trading/tests/unit/test_backtest_bridge.py"
+        ],
+        "review_triggers": ["validate route changed", "validate route gains a write or order path", "admitted profile changed"],
+        "implementation_state": "implemented_product"
+      },
       "url-fetch-hardening": {
         "owner_issues": ["#2242 Harden caller-controlled document URL fetchers", "#2290 Admit SSRF-hardened document URL fetchers to MCP profiles"],
         "rationale": "Caller-controlled document URL fetches pass openbb_core.provider.utils.url_safety (exact host allowlists, https, default port, no credentials, public addresses, per-hop redirect checks). They are admitted as provider reads to platform-standard, portfolio-read and portfolio-ops (#2290).",
@@ -832,6 +852,7 @@
       "operator-job-control": "jobs-and-cache-operations",
       "operator-cache-jobs": "jobs-and-cache-operations",
       "fmp-trading-reads": "fmp-trading-alerts-snapshot",
+      "fmp-trading-validate-read": "fmp-trading-validate-bridge",
       "fmp-trading-alert-writes": "fmp-trading-alerts-snapshot",
       "public-manifests": "intelligence-widgets",
       "coverage-metadata": "fmp-routing-waves",

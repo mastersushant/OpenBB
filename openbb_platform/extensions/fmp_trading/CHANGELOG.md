@@ -22,6 +22,16 @@ first tagged release.
 - XLSX report: techtrade's 6-sheet base workbook plus IntradayFills, Vetoes,
   PerSymbolPnL, TickSummary, AlertLog and PositionLedger sheets.
 - Optional extras `xlsxwriter` and `validation` in `pyproject.toml`.
+- `obb.fmp_trading.validate(preset, symbols, start_date, end_date, method)`
+  (Phase 6, P6.1): replays a techtrade confluence preset flat-by-close over
+  5-minute `fmp_cached` bars and returns a `ValidationReport` (verdict
+  robust / fragile / overfit, PBO, Deflated Sharpe, WFO or CPCV OOS Sharpe).
+  Reuses `openbb_backtest.validation` (`pbo`, `deflated_sharpe`, `verdict`,
+  `walk_forward`, `cpcv`); `openbb_backtest` is imported lazily and a missing
+  `[validation]` extra raises `FmpTradingDependencyError` with a pip hint.
+- Packaging polish (Phase 6, P6.5): extras `[agent]`, `[xlsxwriter]` and
+  `[validation]` and the `openbb_core_extension` / `openbb-daytrade` entry
+  points documented in `pyproject.toml`. Version intentionally unchanged.
 
 ### Security
 - Report writes refuse symlinks and escape from the output jail; agent base URL

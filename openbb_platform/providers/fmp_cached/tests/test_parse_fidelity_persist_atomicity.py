@@ -26,7 +26,7 @@ import pandas as pd
 import pytest
 
 
-# Ensure the repo's Tools/ directory is importable.
+# Ensure the repo's Tools/ directory is importable (formerly top-level Tools/; now openbb_platform/tools/portfolio_utils).
 _REPO_ROOT = os.path.normpath(
     os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -35,7 +35,9 @@ _REPO_ROOT = os.path.normpath(
         "..",
     )
 )
-_TOOLS_DIR = os.path.join(_REPO_ROOT, "Tools")
+_TOOLS_DIR = os.path.join(
+    _REPO_ROOT, "openbb_platform", "tools", "portfolio_utils", "portfolio_utils"
+)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 

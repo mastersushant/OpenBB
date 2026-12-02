@@ -757,6 +757,25 @@ def test_populate_submodule_from_local_objects(tmp_path: Path) -> None:
     assert _git(main, "--git-dir", str(modules), "worktree", "list") == before
 
 
+def test_backtest_venv_label_tracks_core_and_extension_sources(tmp_path: Path) -> None:
+    """A PR changing openbb_core (or backtest code) must not reuse a stale venv."""
+    ext = "openbb_platform/extensions/backtest"
+    core_file = tmp_path / "openbb_platform" / "core" / "openbb_core" / "mod.py"
+    ext_file = tmp_path / ext / "openbb_backtest" / "mod.py"
+    for path in (core_file, ext_file, tmp_path / ext / "pyproject.toml"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("v1", encoding="utf-8")
+    base = local_ci.backtest_venv_label(tmp_path, ext)
+    assert local_ci.backtest_venv_label(tmp_path, ext) == base
+
+    core_file.write_text("v2", encoding="utf-8")
+    after_core = local_ci.backtest_venv_label(tmp_path, ext)
+    assert after_core != base
+
+    ext_file.write_text("v2", encoding="utf-8")
+    assert local_ci.backtest_venv_label(tmp_path, ext) != after_core
+
+
 # ---------------------------------------------------------------------------
 # Portfolio unit tests (#1460): package mapping, isolation, baseline diff
 # ---------------------------------------------------------------------------

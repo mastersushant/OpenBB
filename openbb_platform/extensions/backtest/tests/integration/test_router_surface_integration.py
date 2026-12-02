@@ -42,7 +42,9 @@ def _backtest_extension_installed() -> bool:
     """
     from importlib.metadata import entry_points
 
-    return any(ep.name == "backtest" for ep in entry_points(group="openbb_core_extension"))
+    return any(
+        ep.name == "backtest" for ep in entry_points(group="openbb_core_extension")
+    )
 
 
 pytestmark = [
@@ -89,9 +91,10 @@ def _backtest_namespace():
         import openbb
 
         return openbb.obb.backtest
-    except Exception as exc:  # noqa: BLE001 - build failure is an env gap, not a surface defect
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 - build failure is an env gap, not a surface defect
         pytest.skip(f"static package build unavailable: {exc!r}")
-
 
 
 def test_obb_exposes_all_backtest_commands():
@@ -164,5 +167,12 @@ def test_mcp_tool_list_includes_backtest():
     from openbb_mcp_server.models.settings import MCPSettings
 
     mcp = create_mcp_server(MCPSettings(), app)
-    tools = asyncio.run(mcp.get_tools())
-    assert any("backtest" in name for name in tools), "MCP tool list missing backtest tools"
+    # mcp_server requires fastmcp>=3.2.0, where ``list_tools()`` returns Tool
+    # objects (``get_tools()`` was removed after 2.x and returned a name map).
+    if hasattr(mcp, "list_tools"):
+        names = [tool.name for tool in asyncio.run(mcp.list_tools())]
+    else:
+        names = list(asyncio.run(mcp.get_tools()))
+    assert any(
+        "backtest" in name for name in names
+    ), "MCP tool list missing backtest tools"

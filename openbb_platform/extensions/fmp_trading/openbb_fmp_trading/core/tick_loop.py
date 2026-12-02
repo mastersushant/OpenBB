@@ -4,10 +4,11 @@ Stateless w.r.t. the session between ticks — the session's mutable state
 changes only through ``IntradaySession.emit()`` side effects. Rationale:
 makes the whole loop replay-safe per PRD §11 golden-test contract.
 
-P2.4 scope: full signal wiring. Bar-close detection triggers
-``obb.techtrade.signals`` → ``obb.techtrade.plan`` → ``session._process_signal``
+P2.4 scope: full signal wiring. Bar-close detection triggers TechTrade
+signals (``openbb_techtrade.engine``, in process, scoring the session's
+closed 5-min bars; #1463) → TechTrade plan assembly → ``session._process_signal``
 (chokepoint) → RiskManager → PaperBroker. Every quant op delegates to
-``obb.techtrade.*``. NO signal math reimplemented here (G3 / NG2).
+TechTrade. NO signal math reimplemented here (G3 / NG2).
 
 Data-fetch seams (bd-9nd.9 refactor): ``run_tick`` accepts an optional
 ``provider: DataProvider`` parameter. When omitted, a module-level
@@ -30,7 +31,7 @@ through the module attribute at call time.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -115,7 +116,12 @@ def run_tick(
             )
             events.append(signal_event)
             session.emit(signal_event)
-            plan = _build_techtrade_plan(sig, tick)
+            account_size, risk = _sizing_inputs(session)
+            plan = _build_techtrade_plan(
+                sig, tick, account_size=account_size, risk=risk
+            )
+            if plan is None:  # flat signal / no orders / too little history
+                continue
             # _process_signal handles RiskManager + broker.submit + journal
             # of veto/order/fill events. Its return value extends this list.
             events.extend(session._process_signal(plan, tick))
@@ -158,44 +164,180 @@ def _fetch_batch_quote(symbols: list[str], provider: str) -> list[dict[str, Any]
 
 
 def _fetch_recent_bars(symbols: list[str]) -> dict[str, list[Any]]:
-    """Fetch the last N 5-min bars per symbol (window sized by indicator lookback)."""
-    from openbb import obb
+    """Fetch the last N 5-min bars per symbol (window sized by indicator lookback).
 
-    return {
-        s: obb.fmp_trading.bars_intraday(
-            symbols=[s], interval="5min", provider="fmp_cached"
-        ).results
-        for s in symbols
-    }
+    Routes through ``obb.fmp_cached.equity_intraday_historical`` and maps rows to
+    ``IntradayBar`` in exchange session time (#1462).
+    """
+    from openbb_fmp_trading.core import live_data
+
+    return dict(live_data.fetch_recent_bars(symbols))
 
 
 def _fetch_session_status(exchange: str) -> Any:
-    """Fetch the live session status (is_market_open, next_close, etc.)."""
-    from openbb import obb
+    """Fetch the live session status (is_market_open, next_close, etc.).
 
-    return obb.fmp_trading.session_status(
-        exchange=exchange, provider="fmp_cached"
-    ).results
+    Uses the same ``exchange_calendars`` source as the agent ``session_status``
+    tool (#1462).
+    """
+    from openbb_fmp_trading.core import live_data
+
+    return live_data.session_status(exchange)
 
 
 def _run_techtrade_signals(plan: Any, tick: Any) -> list[Any]:
-    """Delegate signal computation to openbb-techtrade (G3 / NG2 — no math here)."""
-    from openbb import obb
+    """Score the session's closed 5-min bars with the TechTrade engine (#1463).
 
-    result = obb.techtrade.signals(
-        symbols=plan.watchlist,
-        preset=plan.preset,
-        bars=tick.bars_recent,
+    In-process call into ``openbb_techtrade.engine``: the router
+    ``obb.techtrade.signals`` fetches its own daily history and takes no
+    bars. Each symbol's panel is built by TechTrade's
+    ``build_indicator_panel`` from the bars in ``tick.bars_recent`` that
+    closed by ``tick.ts``, with the PRD default indicator config (no
+    daily-tuned overrides), then scored by ``build_signals`` under the
+    session preset. No math here (G3 / NG2). Symbols with no closed bar are
+    skipped.
+    """
+    from openbb_techtrade.engine.indicators import (
+        DEFAULT_CONFIG,
+        build_indicator_panel,
     )
-    return list(result.results)
+    from openbb_techtrade.engine.signals import build_signals
+
+    closed = {
+        symbol: _closed_bars(tick.bars_recent.get(symbol) or [], tick.ts)
+        for symbol in plan.watchlist
+    }
+    symbols = [symbol for symbol in plan.watchlist if closed[symbol]]
+    if not symbols:
+        return []
+
+    def panel_fetcher(symbol: str, *, as_of: date) -> Any:
+        return build_indicator_panel(
+            symbol, as_of, closed[symbol], config=DEFAULT_CONFIG
+        )
+
+    return list(
+        build_signals(
+            symbols=symbols,
+            preset=_techtrade_preset(plan.preset),
+            as_of=_session_date(tick.ts),
+            panel_fetcher=panel_fetcher,
+        )
+    )
 
 
-def _build_techtrade_plan(signal: Any, tick: Any) -> Any:
-    """Delegate plan construction to openbb-techtrade."""
-    from openbb import obb
+def _sizing_inputs(session: Any) -> tuple[Decimal, float]:
+    """Return ``(account_size, risk_per_trade)`` for sizing this session's plans.
 
-    result = obb.techtrade.plan(signal=signal, tick=tick)
-    return result.results
+    The account size is the risk manager's equity, the same base the G6 / G7
+    notional caps use, so sizing and caps agree. The risk fraction is the
+    session's ``RiskConfig.risk_per_trade``.
+    """
+    manager = session.risk_manager
+    return Decimal(str(manager.starting_equity)), float(manager.config.risk_per_trade)
+
+
+def _build_techtrade_plan(
+    signal: Any,
+    tick: Any,
+    *,
+    account_size: Decimal = Decimal("100000"),
+    risk: float = 0.01,
+) -> Any:
+    """Build an opening plan for ``signal`` with TechTrade's plan assembly (#1463).
+
+    ``account_size`` and ``risk`` size the plan (session equity and risk
+    fraction); the defaults are TechTrade's own.
+
+    Runs ``openbb_techtrade.engine.plan.build_plans`` for this one signal,
+    with levels (last closed close, ATR, fast EMA) read off a TechTrade
+    panel of the session's closed bars, then ``materialize_orders``. Returns
+    an :class:`OpenPlan` for the chokepoint, or ``None`` for a flat signal,
+    a plan with no orders, or too little history for the levels.
+    """
+    import logging
+
+    from openbb_techtrade.engine.indicators import (
+        DEFAULT_CONFIG,
+        build_indicator_panel,
+    )
+    from openbb_techtrade.engine.plan import build_plans, materialize_orders
+
+    from openbb_fmp_trading.core.risk_manager import OpenPlan
+
+    if signal.direction == "flat":
+        return None
+    bars = _closed_bars(tick.bars_recent.get(signal.symbol) or [], tick.ts)
+
+    def level_fetcher(symbol: str, *, as_of: date) -> tuple:
+        if not bars:
+            raise ValueError(f"no closed bars for {symbol!r}")
+        panel = build_indicator_panel(symbol, as_of, bars, config=DEFAULT_CONFIG)
+        # pylint infers the pydantic dict fields as FieldInfo.
+        # pylint: disable=no-member
+        atr = panel.volatility.get("atr")
+        if atr is None:
+            raise ValueError(f"too few closed bars for ATR on {symbol!r}")
+        return bars[-1].close, atr, panel.trend.get("ema_fast")
+
+    try:
+        trade_plan = build_plans(
+            symbols=[signal.symbol],
+            risk=risk,
+            account_size=account_size,
+            signal_fetcher=lambda *_args, **_kwargs: [signal],
+            level_fetcher=level_fetcher,
+        )[0]
+    except ValueError as exc:
+        logging.getLogger(__name__).warning(
+            "no plan for %s at %s: %s", signal.symbol, tick.ts, exc
+        )
+        return None
+    # Only the entry leg is submitted now. materialize_orders also returns the
+    # exit legs (stop, target, time, signal); the paper broker fills market
+    # legs on the same bar, so submitting them with the entry would close the
+    # position at once and flip the account net opposite the signal. The full
+    # ``trade_plan`` (with its exit legs) stays on the plan for later exit
+    # handling; proper bracket / OCO exits are tracked in #1465. Until then,
+    # positions close via flat-by-close and the signal-driven ClosePlan path.
+    orders = [
+        order
+        for order in materialize_orders(trade_plan)
+        if order.intent in ("entry", "entry_limit")
+    ]
+    if not orders:
+        return None
+    return OpenPlan(
+        symbol=trade_plan.symbol,
+        intent="OPEN_LONG" if signal.direction == "long" else "OPEN_SHORT",
+        notional=trade_plan.recommendation.entry_price * trade_plan.position_size,
+        orders=orders,
+        trade_plan=trade_plan,
+    )
+
+
+#: Session presets with no TechTrade preset of the same name. Design Q5:
+#: run ``trend_follow`` on 5-min bars until 5-min-tuned presets exist.
+TECHTRADE_PRESET_ALIASES = {"intraday_momentum": "trend_follow"}
+#: Signal-bar length; a bar starting at ``ts`` has closed once ``ts + 5min``.
+SIGNAL_BAR = timedelta(minutes=5)
+
+
+def _techtrade_preset(preset: str) -> str:
+    """Map a session preset to the TechTrade preset it runs."""
+    return TECHTRADE_PRESET_ALIASES.get(preset, preset)
+
+
+def _closed_bars(bars: list[Any], tick_ts: datetime) -> list[Any]:
+    """Return the bars that closed by ``tick_ts`` (no look-ahead into a forming bar)."""
+    return [candle for candle in bars if candle.ts + SIGNAL_BAR <= tick_ts]
+
+
+def _session_date(tick_ts: datetime) -> date:
+    """Exchange-local trading date of a tick."""
+    from openbb_fmp_trading.core.live_data import to_exchange_time
+
+    return to_exchange_time(tick_ts).date()
 
 
 def _build_tick_data(

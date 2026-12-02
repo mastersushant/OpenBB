@@ -51,23 +51,14 @@ CLOSE_INTENTS = frozenset({"CLOSE_LONG", "CLOSE_SHORT"})
 _CLOSE_SIDE = {"CLOSE_LONG": "sell", "CLOSE_SHORT": "buy_to_cover"}
 
 
-@dataclass(frozen=True, eq=False)
-class ClosePlan(Mapping[str, Any]):
-    """A position-reducing exit plan (force-close / flatten).
+class _PlanMapping(Mapping[str, Any]):
+    """Read-only Mapping view over a plan dataclass's ``_KEYS`` fields.
 
-    A Mapping (what :meth:`RiskManager.propose_trade` reads) that also
-    exposes ``symbol`` / ``intent`` / ``orders`` as attributes (what
-    ``IntradaySession._process_signal`` reads). ``position_qty`` is the
-    signed open position being closed (positive long, negative short);
-    the GX guard checks every order against it.
+    The Mapping is what :meth:`RiskManager.propose_trade` reads; the same
+    fields as attributes are what ``IntradaySession._process_signal`` reads.
     """
 
-    symbol: str
-    intent: str
-    position_qty: Decimal
-    orders: list[Any]
-
-    _KEYS = ("symbol", "intent", "position_qty", "orders")
+    _KEYS: tuple[str, ...] = ()
 
     def __getitem__(self, key: str) -> Any:
         """Return a plan field by key."""
@@ -82,6 +73,42 @@ class ClosePlan(Mapping[str, Any]):
     def __len__(self) -> int:
         """Return the number of plan fields."""
         return len(self._KEYS)
+
+
+@dataclass(frozen=True, eq=False)
+class ClosePlan(_PlanMapping):
+    """A position-reducing exit plan (force-close / flatten).
+
+    ``position_qty`` is the signed open position being closed (positive
+    long, negative short); the GX guard checks every order against it.
+    """
+
+    symbol: str
+    intent: str
+    position_qty: Decimal
+    orders: list[Any]
+
+    _KEYS = ("symbol", "intent", "position_qty", "orders")
+
+
+@dataclass(frozen=True, eq=False)
+class OpenPlan(_PlanMapping):
+    """A position-opening plan built from a TechTrade ``TradePlan`` (#1463).
+
+    ``notional`` is entry price times shares, for the G6 / G7 caps.
+    ``sector`` is ``None`` until the session resolves one (G5 then skips).
+    ``trade_plan`` keeps the full TechTrade plan for audit; it is an
+    attribute only, not a Mapping key.
+    """
+
+    symbol: str
+    intent: str
+    notional: Decimal
+    orders: list[Any]
+    sector: str | None = None
+    trade_plan: Any = None
+
+    _KEYS = ("symbol", "intent", "notional", "sector", "orders")
 
 
 def _plan_intent(plan: Any) -> Any:
@@ -192,7 +219,11 @@ class RiskManager:
     # ------------------------------------------------------------------ G1
     def _g1(self, plan: TradePlan, tick: TickData) -> TradeDecision | None:
         """flat_by_close — no new opens after config.flat_by_close_time_et ET."""
-        cutoff_h, cutoff_m = map(int, self.config.flat_by_close_time_et.split(":"))
+        # pylint infers pydantic fields as FieldInfo (false positive).
+        cutoff_h, cutoff_m = map(
+            int,
+            self.config.flat_by_close_time_et.split(":"),  # pylint: disable=no-member
+        )
         cal = xcals.get_calendar(self.exchange)
         now_local = tick.ts.astimezone(cal.tz)
         if now_local.time() >= time(cutoff_h, cutoff_m):
@@ -249,7 +280,8 @@ class RiskManager:
     def _g4(self, plan: TradePlan, tick: TickData) -> TradeDecision | None:
         """per_symbol_cooldown — symbol in G4 cooldown after a prior stopout."""
         symbol = plan["symbol"]
-        until = self.state.cooldowns.get(symbol)
+        # pylint infers pydantic fields as FieldInfo (false positive).
+        until = self.state.cooldowns.get(symbol)  # pylint: disable=no-member
         if until is not None and tick.ts < until:
             # Ceiling-division to minutes so "14min 30s" reports as 15min, not 14.
             mins = int((until - tick.ts).total_seconds() // 60) + 1

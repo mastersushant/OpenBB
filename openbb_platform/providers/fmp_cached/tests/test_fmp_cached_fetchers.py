@@ -35,7 +35,7 @@ cassettes under ``tests/record/http/test_fmp_cached_fetchers/``.
 """
 
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 from openbb_core.app.service.user_service import UserService
@@ -55,6 +55,23 @@ def response_filter(response):
             for x in response["headers"]["Location"]
         ]
     return response
+
+
+@pytest.fixture
+def frozen_cassette_date():
+    """Freeze "today" to the day the relative-date cassettes were recorded (#198).
+
+    Fetchers whose default window is relative to today (calendar events,
+    company filings, treasury rates, discovery filings) put the date in the
+    request URL, and VCR matches on the query string. The cassettes were
+    recorded on 2026-07-20, so without a frozen clock they age out. Needs
+    ``time-machine`` (a ``pytest-recorder`` dependency); skipped without it.
+    """
+    time_machine = pytest.importorskip("time_machine")
+    with time_machine.travel(
+        datetime(2026, 7, 20, 12, 0, tzinfo=timezone.utc), tick=False
+    ):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -568,6 +585,7 @@ def test_fmp_cached_share_statistics_fetcher(credentials=test_credentials):
 
 
 @pytest.mark.record_http
+@pytest.mark.usefixtures("frozen_cassette_date")
 def test_fmp_cached_calendar_events_fetcher(credentials=test_credentials):
     """Test FMP cached calendar events fetcher (#955)."""
     from openbb_fmp_cached import fmp_cached_provider
@@ -725,6 +743,7 @@ def test_fmp_cached_revenue_geographic_fetcher(credentials=test_credentials):
 
 
 @pytest.mark.record_http
+@pytest.mark.usefixtures("frozen_cassette_date")
 def test_fmp_cached_company_filings_fetcher(credentials=test_credentials):
     """Test FMP cached company filings fetcher (#955)."""
     from openbb_fmp_cached import fmp_cached_provider
@@ -735,6 +754,7 @@ def test_fmp_cached_company_filings_fetcher(credentials=test_credentials):
 
 
 @pytest.mark.record_http
+@pytest.mark.usefixtures("frozen_cassette_date")
 def test_fmp_cached_treasury_rates_fetcher(credentials=test_credentials):
     """Test FMP cached treasury rates fetcher (#955)."""
     from openbb_fmp_cached import fmp_cached_provider
@@ -804,6 +824,7 @@ def test_fmp_cached_government_trades_fetcher(credentials=test_credentials):
 
 
 @pytest.mark.record_http
+@pytest.mark.usefixtures("frozen_cassette_date")
 def test_fmp_cached_discovery_filings_fetcher(credentials=test_credentials):
     """Test FMP cached discovery filings fetcher (#955)."""
     from openbb_fmp_cached import fmp_cached_provider
@@ -1840,7 +1861,7 @@ def test_fmp_cached_financial_reports_json_fetcher(credentials=test_credentials)
     cls = fmp_cached_provider.fetcher_dict["FinancialReportsJson"]
     fetcher = cls()
     assert (
-        fetcher.test({"symbol": "AAPL", "year": "2025", "period": "Q1"}, credentials)
+        fetcher.test({"symbol": "AAPL", "year": 2025, "period": "Q1"}, credentials)
         is None
     )
 

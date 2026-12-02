@@ -146,7 +146,7 @@ class TestAC1FullSession:
                 return fake_signals
             return []
 
-        def _plan_stub(sig, tick):
+        def _plan_stub(sig, tick, **_kw):
             side, qty = open_sides[sig.symbol]
             order = Order(
                 symbol=sig.symbol, side=side, quantity=Decimal(qty),
@@ -195,6 +195,8 @@ class TestAC1FullSession:
         # Real RiskManager mock: approves everything (broker is what we
         # care about here; risk gates are tested exhaustively elsewhere).
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         rm.propose_trade.return_value = SimpleNamespace(
             verdict="APPROVED", reason_code=None, gate=None, reason=None,
         )
