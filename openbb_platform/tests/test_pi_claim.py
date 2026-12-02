@@ -160,8 +160,11 @@ def _marker(
     }
 
 
-def _comments_path(number: int) -> str:
-    return f"/repos/rashmijain02/OpenBB/issues/{number}/comments?per_page=100"
+def _comments_path(number: int, page: int = 1) -> str:
+    return (
+        f"/repos/rashmijain02/OpenBB/issues/{number}/comments"
+        f"?per_page=100&page={page}"
+    )
 
 
 def _fake_comments(monkeypatch, module, by_issue: dict[int, list[dict]]) -> list:
@@ -171,8 +174,9 @@ def _fake_comments(monkeypatch, module, by_issue: dict[int, list[dict]]) -> list
     def fake_gh_json(*args: str) -> object:
         calls.append(args)
         for number, comments in by_issue.items():
-            if args == ("api", _comments_path(number)):
-                return comments
+            for page in range(1, len(comments) // 100 + 2):
+                if args == ("api", _comments_path(number, page)):
+                    return comments[(page - 1) * 100 : page * 100]
         raise AssertionError(f"unexpected gh call: {args}")
 
     monkeypatch.setattr(module, "gh_json", fake_gh_json)
@@ -575,3 +579,62 @@ def test_listings_neutralise_control_characters_in_titles(monkeypatch, capsys):
     assert out.count("#") == 2
     assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", out)
     assert "Fix ?]0;pwned? bug?[2J? done" in out
+
+
+def _filler(count: int, start: int = 1000) -> list[dict]:
+    return [
+        {"id": start + i, "author_association": "NONE", "body": "chatter"}
+        for i in range(count)
+    ]
+
+
+def test_latest_heartbeat_found_on_later_page(monkeypatch):
+    """A heartbeat past comment 100 (and on the last page) is the latest one."""
+    module = _load_module()
+    _freeze(module, monkeypatch)
+    comments = (
+        [_marker("old", timedelta(hours=5), cid=1)]
+        + _filler(150)
+        + [_marker("new", timedelta(minutes=1), cid=2)]
+    )
+    calls = _fake_comments(monkeypatch, module, {7: comments})
+    hb, cid = module.latest_heartbeat("7")
+    assert (hb["owner"], cid) == ("new", "2")
+    assert len(calls) == 2
+
+
+def test_latest_heartbeat_on_middle_page_when_last_has_none(monkeypatch):
+    """Last page without markers must not hide a marker on an earlier page."""
+    module = _load_module()
+    _freeze(module, monkeypatch)
+    comments = (
+        _filler(40)
+        + [_marker("mid", timedelta(minutes=3), cid=5)]
+        + _filler(159, start=2000)
+    )
+    assert len(comments) == 200  # exact page boundary: needs a 3rd, empty page
+    calls = _fake_comments(monkeypatch, module, {7: comments})
+    hb, cid = module.latest_heartbeat("7")
+    assert (hb["owner"], cid) == ("mid", "5")
+    assert len(calls) == 3
+
+
+def test_latest_heartbeat_ignores_untrusted_on_later_page(monkeypatch):
+    """An untrusted marker on a later page must not shadow a trusted one."""
+    module = _load_module()
+    _freeze(module, monkeypatch)
+    comments = (
+        [_marker("real", timedelta(minutes=9), cid=1)]
+        + _filler(120)
+        + [_marker("evil", timedelta(minutes=1), assoc="NONE", cid=2)]
+    )
+    _fake_comments(monkeypatch, module, {7: comments})
+    hb, cid = module.latest_heartbeat("7")
+    assert (hb["owner"], cid) == ("real", "1")
+
+
+def test_latest_heartbeat_none_across_pages(monkeypatch):
+    """No markers on any page yields (None, None)."""
+    module = _load_module()
+    _fake_comments(monkeypatch, module, {7: _filler(230)})
+    assert module.latest_heartbeat("7") == (None, None)
