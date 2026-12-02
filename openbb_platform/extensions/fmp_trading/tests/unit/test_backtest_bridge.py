@@ -163,7 +163,7 @@ def test_router_returns_bare_obbject(monkeypatch):
 
 def test_provider_must_be_fmp_cached():
     with pytest.raises(ValueError):
-        BacktestBridge(provider="fmp")
+        BacktestBridge(provider="fmp")  # provider-purity-exempt
 
 
 @requires_bt
