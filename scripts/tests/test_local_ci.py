@@ -966,8 +966,7 @@ def test_portfolio_unit_tests_workflow_runs_for_portfolio_package_changes() -> N
 def test_pytest_plugin_blocks_network_and_records_outcomes(tmp_path: Path) -> None:
     """The injected plugin refuses remote hosts and writes failing node ids."""
     (tmp_path / "test_sample.py").write_text(
-        textwrap.dedent(
-            """
+        textwrap.dedent("""
             import socket
 
             import pytest
@@ -1000,8 +999,7 @@ def test_pytest_plugin_blocks_network_and_records_outcomes(tmp_path: Path) -> No
             @pytest.mark.skip
             def test_skipped():
                 pass
-            """
-        ),
+            """),
         encoding="utf-8",
     )
     report = tmp_path / "report.json"
