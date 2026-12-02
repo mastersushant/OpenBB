@@ -46,7 +46,7 @@ def validate(  # pylint: disable=R0913,R0917
     start_date: date,
     end_date: date,
     method: Literal["wfo", "cpcv"] = "wfo",
-    entry_threshold: Decimal = DEFAULT_ENTRY_THRESHOLD,
+    entry_threshold: float = float(DEFAULT_ENTRY_THRESHOLD),
     provider: str = PROVIDER,
 ) -> OBBject:
     """Test a confluence preset for overfitting (WFO/CPCV, PBO, Deflated Sharpe).
@@ -60,6 +60,6 @@ def validate(  # pylint: disable=R0913,R0917
         start_date=start_date,
         end_date=end_date,
         method=method,
-        entry_threshold=entry_threshold,
+        entry_threshold=Decimal(str(entry_threshold)),
     )
     return OBBject(results=report.to_dict())
