@@ -996,7 +996,10 @@ def create_company_filings_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        INDEX idx_composite (symbol, date, period)
+        INDEX idx_composite (symbol, date, period),
+        -- Held-symbol + time-window scans (#189): symbol = ? AND is_valid
+        -- AND date >= ? ORDER BY date DESC (utils/cache_manager.py).
+        INDEX idx_company_filings_symbol_valid_date (symbol, is_valid, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -1074,7 +1077,10 @@ def create_company_news_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        INDEX idx_composite (symbol, date, period)
+        INDEX idx_composite (symbol, date, period),
+        -- Held-symbol + time-window scans (#189): symbol = ? AND is_valid
+        -- AND date >= ? ORDER BY date DESC (utils/cache_manager.py).
+        INDEX idx_company_news_symbol_valid_date (symbol, is_valid, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
@@ -5377,7 +5383,10 @@ def create_world_news_table():
         INDEX idx_exchange (exchange),
         INDEX idx_cached_at (cached_at),
         INDEX idx_is_valid (is_valid),
-        INDEX idx_composite (symbol, date, period)
+        INDEX idx_composite (symbol, date, period),
+        -- Time-window scans (#189), no per-symbol filter: is_valid = TRUE
+        -- AND date >= ? ORDER BY date DESC (utils/cache_manager.py).
+        INDEX idx_world_news_valid_date (is_valid, date)
 
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """
