@@ -41,6 +41,13 @@ Usage
     p5  = phase5_risk(cfg)
     p6  = phase6_peer_relative(cfg, p1)
     p7  = phase7_decision(cfg, p1, p2, p3, p4, p5, p6)
+
+Relationship to the portfolio extension (gh-2)
+----------------------------------------------
+``openbb_platform/extensions/portfolio/openbb_portfolio/stock_analysis.py`` is a
+separate layer, not a copy of this module. The two share no functions, the
+indicator maths differ (Wilder smoothing here, simple rolling means there) and
+the decision labels differ. Do not dedupe them blindly.
 """
 
 from __future__ import annotations
