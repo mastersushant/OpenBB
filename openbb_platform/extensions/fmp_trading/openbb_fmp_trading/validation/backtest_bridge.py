@@ -36,6 +36,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from openbb_core.app.model.abstract.error import OpenBBError
@@ -43,6 +44,7 @@ from pydantic import BaseModel, ConfigDict
 
 PROVIDER = "fmp_cached"
 INTERVAL = "5min"
+_EXCHANGE_TZ = ZoneInfo("America/New_York")
 
 #: Trailing bars handed to the techtrade indicator builder per signal.
 SIGNAL_LOOKBACK_BARS = 100
@@ -136,17 +138,52 @@ def _direction(score: float, entry_threshold: Decimal) -> Direction:
     return "flat"
 
 
+def _exchange_naive(value: Any) -> datetime:
+    """Bar-start as tz-naive America/New_York wall-clock (the session clock).
+
+    ``fmp_cached`` already returns exchange-local naive timestamps (its UTC key
+    column is not exposed); a tz-aware value (e.g. UTC) is converted so the
+    session date is never the UTC date.
+    """
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    if value.tzinfo is not None:
+        value = value.astimezone(_EXCHANGE_TZ).replace(tzinfo=None)
+    return value
+
+
 def fetch_bars_fmp_cached(symbol: str, start: date, end: date) -> Sequence[Any]:
-    """Default bar source: ``obb.fmp_trading.bars_intraday`` via ``fmp_cached``."""
+    """Default bar source: ``obb.fmp_cached.equity_intraday_historical``.
+
+    Maps the fetcher's ``date`` (bar start) to the bridge's ``ts`` and keeps
+    OHLCV; ``is_extended`` rows (if any) are passed through for filtering.
+    """
     from openbb import obb
 
-    return obb.fmp_trading.bars_intraday(  # type: ignore[union-attr]
-        symbols=[symbol],
+    results = obb.fmp_cached.equity_intraday_historical(  # type: ignore[union-attr]
+        symbol=symbol,
         interval=INTERVAL,
         start_date=start,
         end_date=end,
+        extended_hours=False,
         provider=PROVIDER,
     ).results
+    return [
+        {
+            "ts": _exchange_naive(_field(rec, "date")),
+            "open": _field(rec, "open"),
+            "high": _field(rec, "high"),
+            "low": _field(rec, "low"),
+            "close": _field(rec, "close"),
+            "volume": _field(rec, "volume"),
+            "is_extended": bool(
+                rec.get("is_extended", False)
+                if isinstance(rec, Mapping)
+                else getattr(rec, "is_extended", False)
+            ),
+        }
+        for rec in results or []
+    ]
 
 
 def _field(record: Any, name: str) -> Any:
@@ -160,9 +197,7 @@ class _Bar:  # pylint: disable=too-few-public-methods
 
     def __init__(self, record: Any) -> None:
         ts = _field(record, "ts")
-        if isinstance(ts, str):
-            ts = datetime.fromisoformat(ts)
-        self.ts: datetime = ts
+        self.ts: datetime = _exchange_naive(ts)
         self.open = Decimal(str(_field(record, "open")))
         self.high = Decimal(str(_field(record, "high")))
         self.low = Decimal(str(_field(record, "low")))
@@ -390,7 +425,7 @@ class BacktestBridge:
         skew = float(np.mean(centred**3) / m2**1.5)
         kurt = float(np.mean(centred**4) / m2**2)
         dsr = float(
-            bt.deflated_sharpe(  # pylint: disable=unexpected-keyword-arg
+            bt.deflated_sharpe(
                 per_obs, n_trials, skew, kurt, int(oos.size), sr_variance=sr_var
             )
         )

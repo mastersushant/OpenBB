@@ -216,3 +216,111 @@ def test_real_techtrade_scorer_end_to_end():
     pytest.importorskip("openbb_techtrade")
     rep = run(bridge(make_bars(n_sessions=9, seed=3), score_fn=None), method="wfo")
     assert rep.verdict in {"robust", "fragile", "overfit"}
+
+
+class _FakeRow:
+    """Attribute record shaped like FMPCachedEquityIntradayHistoricalData."""
+
+    def __init__(self, when, close, **extra):
+        self.symbol = "SYN"
+        self.interval = "5min"
+        self.date = when
+        self.open = close - 0.5
+        self.high = close + 1.0
+        self.low = close - 1.0
+        self.close = close
+        self.volume = 1200
+        for key, value in extra.items():
+            setattr(self, key, value)
+
+
+def _patch_obb(monkeypatch, rows):
+    """Patch ``obb.fmp_cached.equity_intraday_historical``; return the call log."""
+    from types import SimpleNamespace
+
+    import openbb
+
+    calls: list[dict] = []
+
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(results=rows)
+
+    fake_obb = SimpleNamespace(
+        fmp_cached=SimpleNamespace(equity_intraday_historical=fake)
+    )
+    monkeypatch.setattr(openbb, "obb", fake_obb, raising=False)
+    return calls
+
+
+def test_default_fetcher_calls_fmp_cached_and_maps_fields(monkeypatch):
+    rows = [
+        _FakeRow(datetime(2026, 3, 2, 9, 30), 100.5),
+        {  # dict row carrying an extended-hours flag
+            "date": datetime(2026, 3, 2, 8, 0),
+            "open": 1,
+            "high": 2,
+            "low": 0.5,
+            "close": 1.5,
+            "volume": 7,
+            "is_extended": True,
+        },
+    ]
+    calls = _patch_obb(monkeypatch, rows)
+    out = bb.fetch_bars_fmp_cached("SYN", date(2026, 3, 2), date(2026, 3, 3))
+    assert calls == [
+        {
+            "symbol": "SYN",
+            "interval": "5min",
+            "start_date": date(2026, 3, 2),
+            "end_date": date(2026, 3, 3),
+            "extended_hours": False,
+            "provider": "fmp_cached",
+        }
+    ]
+    assert out[0] == {
+        "ts": datetime(2026, 3, 2, 9, 30),
+        "open": 100.0,
+        "high": 101.5,
+        "low": 99.5,
+        "close": 100.5,
+        "volume": 1200,
+        "is_extended": False,
+    }
+    assert out[1]["is_extended"] is True
+    # the bridge drops the extended row and parses the mapped record
+    bars = bb._normalise_bars(out)
+    assert [b.close for b in bars] == [Decimal("100.5")]
+
+
+def test_default_fetcher_session_date_across_utc_midnight(monkeypatch):
+    """A UTC-aware bar after 00:00Z belongs to the PREVIOUS exchange session."""
+    rows = [
+        # 19:55 EST Jan 2 == 00:55 UTC Jan 3
+        _FakeRow(datetime(2025, 1, 3, 0, 55, tzinfo=timezone.utc), 50.0),
+        # naive exchange-local bars are untouched
+        _FakeRow(datetime(2025, 1, 3, 15, 55), 51.0),
+        # 20:30 UTC in June == 16:30 EDT, still June 2 in New York
+        _FakeRow("2025-06-02T20:30:00+00:00", 52.0),
+    ]
+    _patch_obb(monkeypatch, rows)
+    out = bb.fetch_bars_fmp_cached("SYN", date(2025, 1, 2), date(2025, 6, 3))
+    bars = bb._normalise_bars(out)
+    assert [b.ts for b in bars] == [
+        datetime(2025, 1, 2, 19, 55),
+        datetime(2025, 1, 3, 15, 55),
+        datetime(2025, 6, 2, 16, 30),
+    ]
+
+
+@requires_bt
+def test_validate_with_default_fetcher_end_to_end(monkeypatch):
+    rows = [
+        _FakeRow(
+            b["ts"].astimezone(bb._EXCHANGE_TZ).replace(tzinfo=None), float(b["close"])
+        )
+        for b in make_bars()
+    ]
+    _patch_obb(monkeypatch, rows)
+    rep = run(BacktestBridge(score_fn=momentum_score))
+    assert rep.n_trials == len(bb.THRESHOLD_GRID)
