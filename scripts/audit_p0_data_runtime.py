@@ -228,10 +228,11 @@ def _probe_522_form_13f(obb) -> list[ProbeResult]:
 
 
 def _probe_523_senate(obb) -> list[ProbeResult]:
-    """#523 Senate disclosures."""
+    """#523 Senate disclosures (gh-187: senate_trades moved to government_trades)."""
     return [
-        _try(523, "obb.regulators.sec.senate_trades", "Senate trades",
-             lambda: obb.regulators.sec.senate_trades(symbol=TEST_SYMBOL)),
+        _try(523, "obb.equity.ownership.government_trades", "Senate trades",
+             lambda: obb.equity.ownership.government_trades(
+                 symbol=TEST_SYMBOL, chamber="senate", provider="fmp_cached")),
     ]
 
 
@@ -292,7 +293,7 @@ def _write_report(rows: list[ProbeResult]) -> None:
     lines: list[str] = [
         "# P0 Data-Layer runtime audit (#513-#525)\n\n",
         f"**Date:** {date.today().isoformat()}\n\n",
-        f"**Symbol universe:** AAPL / SPY / sp500\n\n",
+        "**Symbol universe:** AAPL / SPY / sp500\n\n",
         "**Summary:** "
         f"{ok}/{total} OK, {empty} EMPTY, {err} ERROR, {unav} UNAVAILABLE, "
         f"{skip} SKIPPED.\n\n",
