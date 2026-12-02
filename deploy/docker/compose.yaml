@@ -1,4 +1,4 @@
-# OpenBB stack on masterslab. Compose project `openbb`; every container,
+# OpenBB stack on the Docker host. Compose project `openbb`; every container,
 # image, volume and network name starts with `openbb-`.
 #
 # Always run through ./compose.sh (it sets OPENBB_ENV_DIR, OPENBB_RELEASE
@@ -90,7 +90,7 @@ services:
       - "6120"
     environment:
       <<: *openbb-env
-      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-masterslab.lan}:1420,http://10.0.0.83:1420
+      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
     ports:
       - "0.0.0.0:6120:6120"
     healthcheck:
@@ -257,7 +257,7 @@ services:
     pull_policy: build
     restart: unless-stopped
     environment:
-      WORKSPACE_BACKEND_URL: http://${OPENBB_PUBLIC_HOST:-masterslab.lan}:1421
+      WORKSPACE_BACKEND_URL: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1421
     ports:
       - "0.0.0.0:1420:80"
     networks:

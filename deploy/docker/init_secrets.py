@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the stack's internal secrets on masterslab (never printed).
+"""Generate the stack's internal secrets on the Docker host (never printed).
 
 Run by remote.sh on every deploy; it only creates files that are missing,
 so existing secrets (and therefore Workspace logins, stored data
@@ -15,7 +15,7 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
   overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
   LAN origins, with freshly generated JWT/AES/storage secrets.
 * ``workspace/admin-config.toml`` and ``workspace/admin-credentials.json``:
-  the local Workspace admin login (read it on masterslab; never copy it).
+  the local Workspace admin login (read it on the Docker host; never copy it).
 
 The Workspace template (``backend/envs/.env.sqlite.example``) is read from
 the release tree; the submodule itself is not modified.
@@ -36,8 +36,8 @@ import sys
 from pathlib import Path
 
 SECRETS_TEMPLATE = """\
-# OpenBB masterslab stack secrets: TEMPLATE (placeholders only).
-# The owner fills in every CHANGE_ME value on masterslab. Keep mode 600.
+# OpenBB the Docker host stack secrets: TEMPLATE (placeholders only).
+# The owner fills in every CHANGE_ME value on the Docker host. Keep mode 600.
 # Never commit, print or copy this file. After editing, run:
 #   ~/openbb-env/current/deploy/docker/remote.sh up
 
@@ -45,18 +45,18 @@ SECRETS_TEMPLATE = """\
 FMP_API_KEY=CHANGE_ME
 FMP_CACHED_API_KEY=CHANGE_ME
 
-# MySQL fmp_cached database on the owner's PC (LAN, firewall scoped to masterslab)
-DB_HOST=10.0.0.4
+# MySQL fmp_cached database on the owner's PC (LAN, firewall scoped to the Docker host)
+DB_HOST=CHANGE_ME_DB_HOST
 DB_PORT=3306
 DB_USER=fmp_user
 DB_PASSWORD=CHANGE_ME
 DB_NAME=openbb_fmp_cache_test
 
-# LiteLLM proxy on the owner's PC (LAN bind, firewall scoped to masterslab)
-LITELLM_BASE_URL=http://10.0.0.4:4000
+# LiteLLM proxy on the owner's PC (LAN bind, firewall scoped to the Docker host)
+LITELLM_BASE_URL=http://CHANGE_ME_LLM_HOST:4000
 LITELLM_API_KEY=CHANGE_ME
 # portfolio-api custom copilot reads these names; keep them equal to the above
-COPILOT_PROXY_BASE_URL=http://10.0.0.4:4000/v1
+COPILOT_PROXY_BASE_URL=http://CHANGE_ME_LLM_HOST:4000/v1
 COPILOT_PROXY_API_KEY=CHANGE_ME
 """
 
@@ -104,8 +104,11 @@ def _backend_env(
         dict.fromkeys(
             [
                 frontend,
-                f"http://10.0.0.83:{frontend_port}",
-                f"http://masterslab:{frontend_port}",
+                *(
+                    f"http://{host}:{frontend_port}"
+                    for host in (os.environ.get("OPENBB_PUBLIC_IP"),)
+                    if host
+                ),
             ]
         )
     )
@@ -122,8 +125,8 @@ def _backend_env(
             "FRONTENDURL": frontend,
             "SELFURL": f"http://{public_host}:{backend_port}",
             "PROURL": frontend,
-            "OPENBB_FRONTEND_USER_AGENT": "workspace-masterslab",
-            "OPENBB_AI_USER_AGENT": "workspace-masterslab",
+            "OPENBB_FRONTEND_USER_AGENT": "workspace-docker-host",
+            "OPENBB_AI_USER_AGENT": "workspace-docker-host",
             "STORAGE_PROVIDER": "folder",
             "FOLDER_STORAGE_PATH": "/opt/code/local_storage",
             "LOCAL_STORAGE_SECRET_KEY": _token(48),
@@ -142,7 +145,7 @@ def main() -> int:
     """Run the command-line entry point."""
     env_dir = Path(os.environ["OPENBB_ENV_DIR"])
     release = Path(os.environ["OPENBB_RELEASE_DIR"])
-    public_host = os.environ.get("OPENBB_PUBLIC_HOST", "masterslab.lan")
+    public_host = os.environ.get("OPENBB_PUBLIC_HOST", "docker-host.example")
     frontend_port = os.environ.get("WORKSPACE_PORT", "1420")
     backend_port = os.environ.get("WORKSPACE_BACKEND_PORT", "1421")
     created: list[str] = []
@@ -174,7 +177,7 @@ def main() -> int:
         _write_private(
             config,
             "[entity]\n"
-            'name = "masterslab"\nseats = 10\naum = 0\n'
+            'name = "openbb-docker"\nseats = 10\naum = 0\n'
             'company_type = "CORPORATION"\norganization_size = "SMALL"\ncountry = "DOM"\n\n'
             "[[admins]]\n"
             f'email = "{email}"\nfirst_name = "Local"\nlast_name = "Admin"\n'

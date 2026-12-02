@@ -1,4 +1,4 @@
-# OpenBB portfolio stack image (masterslab Docker environment).
+# OpenBB portfolio stack image (Docker environment).
 #
 # Build context: the repository root of a `git archive` release.
 # One image serves openbb-api, portfolio-api, portfolio-intel-ux,
@@ -80,7 +80,7 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     OPENBB_INSTALLED_SERVICE=true \
     OPENBB_REVISION=${OPENBB_REVISION}
 
-# uid/gid 1000 matches the deploying user on masterslab, so named volumes
+# uid/gid 1000 matches the deploying user on the Docker host, so named volumes
 # and backups stay owned by that user (no sudo needed to manage them).
 RUN groupadd --gid 1000 openbb \
     && useradd --uid 1000 --gid 1000 --home-dir /data --no-create-home openbb \

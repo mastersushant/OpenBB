@@ -1,13 +1,13 @@
-# masterslab Docker stack
+# Docker stack
 
 Runs the OpenBB portfolio services, the pinned OpenBB Workspace and a local
-CI runner on masterslab (Ubuntu 24.04, Docker 29, Compose v5), a shared
-host on the LAN. Plan and owner decisions: the 2026-12-01 masterslab
+CI runner on the Docker host (Ubuntu 24.04, Docker 29, Compose v5), a shared
+host on the LAN. Plan and owner decisions: the 2026-12-01 Docker-host
 proposal (local file, not in the repo).
 
 Everything here is named `openbb-*` (compose project `openbb`). Nothing
 in these scripts stops, prunes or removes Docker objects that are not
-ours. Never run `docker system|volume|network prune` on masterslab.
+ours. Never run `docker system|volume|network prune` on the Docker host.
 
 ## Services
 
@@ -24,7 +24,7 @@ ours. Never run `docker system|volume|network prune` on masterslab.
 | Workspace Redis | `openbb-workspace-redis` | - (internal) | - | `redis-cli ping` |
 | Local CI runner (profile `ci`) | `openbb-ci-runner` | - | - | git, uv, `/ci` writable |
 
-All ports bind `0.0.0.0` on masterslab (LAN-visible). Every service has
+All ports bind `0.0.0.0` on the Docker host (LAN-visible). Every service has
 `restart: unless-stopped` and a healthcheck.
 
 A service whose DB or LLM is not reachable yet keeps running and reports
@@ -34,7 +34,7 @@ not crash-loop. `status.sh` shows these as `waiting`.
 
 SitePing (1425) is not deployed: see "Not deployed" below.
 
-## Layout on masterslab
+## Layout on the Docker host
 
 | Path | Disk | Contents |
 |---|---|---|
@@ -50,26 +50,26 @@ SitePing (1425) is not deployed: see "Not deployed" below.
 ## Secrets
 
 `~/openbb-env/secrets.env` is created as a template with `CHANGE_ME`
-placeholders. The owner fills it in **on masterslab** (never copy it
+placeholders. The owner fills it in **on the Docker host** (never copy it
 anywhere, never commit it):
 
 - `FMP_API_KEY`, `FMP_CACHED_API_KEY`
-- `DB_HOST=10.0.0.4`, `DB_PORT=3306`, `DB_USER=fmp_user`, `DB_PASSWORD`,
+- `DB_HOST=<db-host-ip>`, `DB_PORT=3306`, `DB_USER=fmp_user`, `DB_PASSWORD`,
   `DB_NAME=openbb_fmp_cache_test`
-- `LITELLM_BASE_URL=http://10.0.0.4:4000`, `LITELLM_API_KEY` (master key),
+- `LITELLM_BASE_URL=http://<db-host-ip>:4000`, `LITELLM_API_KEY` (master key),
   and the same values as `COPILOT_PROXY_BASE_URL` (with `/v1`) and
   `COPILOT_PROXY_API_KEY`
 
 Then apply them:
 
 ```bash
-ssh masterslab ~/openbb-env/current/deploy/docker/remote.sh up
+ssh openbb-host ~/openbb-env/current/deploy/docker/remote.sh up
 ```
 
 `init_secrets.py` also generates, once, the widget backend token
 (`generated.env`) and the Workspace backend secrets and admin login
 (`workspace/`). They survive redeploys. The Workspace admin login is in
-`~/openbb-env/workspace/admin-credentials.json` on masterslab.
+`~/openbb-env/workspace/admin-credentials.json` on the Docker host.
 
 ## Deploy (from Git Bash on the owner's PC)
 
@@ -81,7 +81,7 @@ deploy/docker/deploy.sh portfolio  # or any branch, tag or sha
 It runs `git archive` on the commit (tracked files only) and on the pinned
 `third_party/workspace` commit (the local submodule, or the fork's tarball
 when it is not checked out), copies both with `scp`, then `remote.sh
-install` on masterslab:
+install` on the Docker host:
 
 1. extracts to `~/openbb-env/src/<sha>` and archives the tarballs to
    `/mnt/data1/openbb-releases/` (last 10);
@@ -96,14 +96,14 @@ install` on masterslab:
 ## Operate
 
 ```bash
-ssh masterslab ~/openbb-env/current/deploy/docker/status.sh             # health, images, disk
-ssh masterslab ~/openbb-env/current/deploy/docker/compose.sh ps
-ssh masterslab ~/openbb-env/current/deploy/docker/compose.sh logs -f portfolio-api
-ssh masterslab ~/openbb-env/current/deploy/docker/remote.sh rollback <sha>
+ssh openbb-host ~/openbb-env/current/deploy/docker/status.sh             # health, images, disk
+ssh openbb-host ~/openbb-env/current/deploy/docker/compose.sh ps
+ssh openbb-host ~/openbb-env/current/deploy/docker/compose.sh logs -f portfolio-api
+ssh openbb-host ~/openbb-env/current/deploy/docker/remote.sh rollback <sha>
 ```
 
-Health from the PC: `curl http://masterslab.lan:6900/widgets.json`,
-`curl http://masterslab.lan:6120/health`, `http://masterslab.lan:1420`.
+Health from the PC: `curl http://<docker-host>:6900/widgets.json`,
+`curl http://<docker-host>:6120/health`, `http://<docker-host>:1420`.
 
 ## Backups
 
@@ -130,16 +130,16 @@ and runs `scripts/local_ci.py` in a synthetic two-commit repo
 (`origin/portfolio` = base, your branch = head). Jobs needing `pwsh` or
 Docker-in-Docker report NOT-REPRODUCIBLE there.
 
-## Owner checklist (the PC at 10.0.0.4)
+## Owner checklist (the PC at <db-host-ip>)
 
 1. MySQL: add the LAN address to `bind-address` (keep loopback), restart
-   MySQL in a maintenance window, and grant `fmp_user` from masterslab
-   only: `CREATE USER 'fmp_user'@'10.0.0.83' IDENTIFIED BY '...';`
-   `GRANT <same privileges as fmp_user@localhost> ON openbb_fmp_cache_test.* TO 'fmp_user'@'10.0.0.83';`
-2. Firewall: inbound TCP 3306 and 4000 allowed from 10.0.0.83 only.
-3. LiteLLM: bind to 10.0.0.4 (plus loopback), require the master key,
+   MySQL in a maintenance window, and grant `fmp_user` from the Docker host
+   only: `CREATE USER 'fmp_user'@'<docker-host-ip>' IDENTIFIED BY '...';`
+   `GRANT <same privileges as fmp_user@localhost> ON openbb_fmp_cache_test.* TO 'fmp_user'@'<docker-host-ip>';`
+2. Firewall: inbound TCP 3306 and 4000 allowed from <docker-host-ip> only.
+3. LiteLLM: bind to <db-host-ip> (plus loopback), require the master key,
    restart the proxy. Update the workspace `CLAUDE.md` loopback-only rule.
-4. Fill in `~/openbb-env/secrets.env` on masterslab, then `remote.sh up`.
+4. Fill in `~/openbb-env/secrets.env` on the Docker host, then `remote.sh up`.
 5. Before the first write-enabled start, back up `openbb_fmp_cache_test`.
 
 ## Notes and known gaps

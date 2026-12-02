@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# masterslab side of the deploy. deploy.sh pipes this file over ssh for
+# Docker-host side of the deploy. deploy.sh pipes this file over ssh for
 # `install`; afterwards run it from the release:
 #
 #   remote.sh install <sha> <workspace-sha>  # used by deploy.sh
@@ -171,7 +171,7 @@ cmd_install() {
   prev=$(cat "$ENV_DIR/PREVIOUS" 2>/dev/null || true)
   echo
   if [ -n "$prev" ]; then
-    echo "Rollback: ssh masterslab ~/openbb-env/current/deploy/docker/remote.sh rollback $prev"
+    echo "Rollback: ssh openbb-host ~/openbb-env/current/deploy/docker/remote.sh rollback $prev"
   else
     echo "Rollback: none available (first release)"
   fi

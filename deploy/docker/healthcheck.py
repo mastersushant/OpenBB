@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Container health probe for the masterslab OpenBB stack.
+"""Container health probe for the Docker host OpenBB stack.
 
 Usage (compose healthcheck)::
 

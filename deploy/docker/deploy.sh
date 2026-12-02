@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy a commit of this repository to masterslab (run from Git Bash on
+# Deploy a commit of this repository to the Docker host (run from Git Bash on
 # the owner's PC, at the repository root or anywhere inside it).
 #
 #   deploy/docker/deploy.sh            # deploy HEAD
@@ -7,14 +7,14 @@
 #
 # Steps: git archive the commit (tracked files only: no .env, no
 # user_settings, no notebooks_local) plus the pinned third_party/workspace
-# submodule; scp both to masterslab; then remote.sh extracts the release to
+# submodule; scp both to the Docker host; then remote.sh extracts the release to
 # ~/openbb-env/src/<sha>, archives the tarballs to /mnt/data1/openbb-releases
 # (last 10), snapshots the volumes to /mnt/data1/openbb-backups, flips the
 # `current` symlink, builds, starts, health-checks and prints the rollback
-# command. Secrets are never transferred; they live only on masterslab.
+# command. Secrets are never transferred; they live only on the Docker host.
 set -euo pipefail
 
-host=${OPENBB_SSH_HOST:-masterslab}
+host=${OPENBB_DEPLOY_HOST:-${OPENBB_SSH_HOST:-openbb-host}}
 rev=${1:-HEAD}
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run local CI for a commit on the masterslab ci-runner (Git Bash, this PC).
+# Run local CI for a commit on the Docker host ci-runner (Git Bash, this PC).
 #
 #   deploy/docker/ci.sh [<rev>] [-- <local_ci.py args>]
 #   deploy/docker/ci.sh HEAD -- --jobs general-linting:code-linting
@@ -11,7 +11,7 @@
 # secrets; local_ci.py scrubs its job environment as well.
 set -euo pipefail
 
-host=${OPENBB_SSH_HOST:-masterslab}
+host=${OPENBB_DEPLOY_HOST:-${OPENBB_SSH_HOST:-openbb-host}}
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15)
 rev=HEAD
 if [ $# -gt 0 ] && [ "$1" != "--" ]; then rev=$1; shift; fi

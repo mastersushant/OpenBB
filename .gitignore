@@ -59,7 +59,7 @@ obb/*
 !build/conda/installer/*.sh
 # Portfolio-intel CI scripts sourced by .github/workflows/*.yml
 !.github/scripts/*.sh
-# masterslab Docker deploy scripts
+# Docker deploy scripts
 !deploy/docker/*.sh
 *.pkg
 
