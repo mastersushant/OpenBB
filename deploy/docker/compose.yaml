@@ -15,6 +15,8 @@ x-openbb-env: &openbb-env
   FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
   LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
   COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+  LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+  COPILOT_PROXY_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000/v1
   HOME: /data
   OPENBB_AUTO_BUILD: "false"
   OPENBB_INSTALLED_SERVICE: "true"
@@ -123,6 +125,8 @@ services:
       FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
       LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
       COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+      LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+      COPILOT_PROXY_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000/v1
       HOME: /data
       OPENBB_AUTO_BUILD: "false"
       OPENBB_INSTALLED_SERVICE: "true"
@@ -168,6 +172,8 @@ services:
       FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
       LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
       COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+      LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+      COPILOT_PROXY_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000/v1
       HOME: /data
       OPENBB_AUTO_BUILD: "false"
       OPENBB_INSTALLED_SERVICE: "true"
@@ -345,6 +351,36 @@ services:
       retries: 3
       start_period: 20s
 
+  # --- LLM relay -------------------------------------------------------
+  # LiteLLM stays loopback-only on the owner's PC. The PC keeps a reverse ssh
+  # tunnel to this host (127.0.0.1:14000, see windows/install-llm-tunnel.ps1);
+  # this relay re-exposes that loopback port ONLY on the openbb-net gateway
+  # address so the openbb containers can use http://<gateway>:14000. It runs
+  # in the host network namespace so it can reach the loopback tunnel end.
+  llm-relay:
+    image: alpine/socat:1.8.0.3
+    container_name: openbb-llm-relay
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      OPENBB_NET_GATEWAY: ${OPENBB_NET_GATEWAY:-192.168.48.1}
+    command:
+      - -d
+      - "TCP-LISTEN:14000,bind=${OPENBB_NET_GATEWAY:-192.168.48.1},fork,reuseaddr"
+      - "TCP:127.0.0.1:14000"
+    logging: *logging
+    # The gateway address only exists once the bridge is up, which needs a
+    # running container on openbb-net.
+    depends_on:
+      workspace-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z $${OPENBB_NET_GATEWAY} 14000"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   # --- Local CI runner (profile `ci`; not started by default) -----------
   ci-runner:
     image: openbb-ci-runner:${OPENBB_RELEASE}
@@ -397,3 +433,9 @@ volumes:
 networks:
   openbb-net:
     name: openbb-net
+    # Pinned so the llm-relay can bind the gateway address. Defaults equal
+    # the subnet Docker already assigned on the host.
+    ipam:
+      config:
+        - subnet: ${OPENBB_NET_SUBNET:-192.168.48.0/20}
+          gateway: ${OPENBB_NET_GATEWAY:-192.168.48.1}

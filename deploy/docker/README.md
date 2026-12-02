@@ -22,6 +22,7 @@ ours. Never run `docker system|volume|network prune` on the Docker host.
 | Workspace backend | `openbb-workspace-backend` | 1421 | - | `GET /health` |
 | Workspace RQ worker | `openbb-workspace-worker` | - | - | worker process |
 | Workspace Redis | `openbb-workspace-redis` | - (internal) | - | `redis-cli ping` |
+| LLM relay | `openbb-llm-relay` | - (gateway only) | PC tunnel | `nc -z <gateway> 14000` |
 | Local CI runner (profile `ci`) | `openbb-ci-runner` | - | - | git, uv, `/ci` writable |
 
 All ports bind `0.0.0.0` on the Docker host (LAN-visible). Every service has
@@ -56,9 +57,11 @@ anywhere, never commit it):
 - `FMP_API_KEY`, `FMP_CACHED_API_KEY`
 - `DB_HOST=<db-host-ip>`, `DB_PORT=3306`, `DB_USER=fmp_user`, `DB_PASSWORD`,
   `DB_NAME=openbb_fmp_cache_test`
-- `LITELLM_BASE_URL=http://<db-host-ip>:4000`, `LITELLM_API_KEY` (master key),
-  and the same values as `COPILOT_PROXY_BASE_URL` (with `/v1`) and
-  `COPILOT_PROXY_API_KEY`
+- `LITELLM_API_KEY` (master key) and the same value as
+  `COPILOT_PROXY_API_KEY`. The base URLs are NOT set here: compose sets
+  `LITELLM_BASE_URL` / `COPILOT_PROXY_BASE_URL` to the relay
+  (`http://<openbb-net gateway>:14000`, with `/v1` for the copilot one), and
+  `init_secrets.py` drops any stale base-URL lines from `runtime.env`
 
 Then apply them:
 
@@ -80,6 +83,39 @@ variables; `openbb-entrypoint` exports the real `DB_PASSWORD`, `FMP_API_KEY`,
 app process (OpenBB reads them from the environment), and
 `openbb-healthcheck` reads the files itself. Note `generated.env`
 (`PI_WIDGET_BACKEND_TOKEN`) and `workspace/backend.env` still use `env_file`.
+
+## LLM access: reverse tunnel + relay
+
+LiteLLM stays loopback-only (127.0.0.1:4000) on the owner's PC. Nothing on
+the LAN can reach it directly:
+
+```text
+openbb containers --> <gateway>:14000 (openbb-llm-relay, host network, socat)
+  --> masterslab 127.0.0.1:14000 (tunnel end) --ssh -R--> PC 127.0.0.1:4000
+```
+
+- The PC keeps `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30
+  -o ServerAliveCountMax=3 -R 127.0.0.1:14000:127.0.0.1:4000 masterslab` open.
+  `windows/install-llm-tunnel.ps1` (PowerShell 7, no admin) registers the
+  per-user Scheduled Task "OpenBB LLM tunnel": hidden, at logon and every 5
+  minutes, never two instances, reconnect loop with backoff
+  (`windows/run-llm-tunnel.ps1`). Log: `%LOCALAPPDATA%\OpenBB\llm-tunnel.log`.
+  Options: `-SshHost`, `-RemotePort 14000`, `-LocalPort 4000`, `-Status`,
+  `-Uninstall`. It never starts, stops or restarts LiteLLM.
+- sshd on the host has no GatewayPorts and there is no sudo, so the tunnel end
+  exists only at the host's 127.0.0.1:14000. Port 14000 avoids 4000, which the
+  other stack on that host uses for its own LiteLLM.
+- `llm-relay` (`alpine/socat`, pinned tag, `network_mode: host`) listens only
+  on the `openbb-net` gateway address and forwards to 127.0.0.1:14000.
+- `openbb-net` is pinned to `OPENBB_NET_SUBNET` / `OPENBB_NET_GATEWAY`
+  (defaults 192.168.48.0/20 and 192.168.48.1, matching the live network) so
+  the relay knows the address to bind. Compose may treat the added IPAM config
+  as a network change and recreate `openbb-net` plus the `openbb-*` containers
+  attached to it (this project only; volumes are kept and the pre-deploy
+  snapshot is taken first).
+- With the tunnel down, services that need the LLM report `WAITING for LLM
+  access ... LLM tunnel not connected (start the PC tunnel task)` and recover
+  by themselves when it returns.
 
 ## Deploy gate
 
@@ -165,9 +201,12 @@ Docker-in-Docker report NOT-REPRODUCIBLE there.
    MySQL in a maintenance window, and grant `fmp_user` from the Docker host
    only: `CREATE USER 'fmp_user'@'<docker-host-ip>' IDENTIFIED BY '...';`
    `GRANT <same privileges as fmp_user@localhost> ON openbb_fmp_cache_test.* TO 'fmp_user'@'<docker-host-ip>';`
-2. Firewall: inbound TCP 3306 and 4000 allowed from <docker-host-ip> only.
-3. LiteLLM: bind to <db-host-ip> (plus loopback), require the master key,
-   restart the proxy. Update the workspace `CLAUDE.md` loopback-only rule.
+2. Firewall: inbound TCP 3306 allowed from <docker-host-ip> only (MySQL
+   stays on the LAN).
+3. LiteLLM: stays on loopback. Run
+   `pwsh -File deploy/docker/windows/install-llm-tunnel.ps1` (see "LLM
+   access"). Cleanup: you may remove the Windows firewall rule "OpenBB
+   masterslab - LiteLLM 4000"; it is no longer needed.
 4. Fill in `~/openbb-env/secrets.env` on the Docker host, then `remote.sh up`.
 5. Before the first write-enabled start, back up `openbb_fmp_cache_test`.
 
