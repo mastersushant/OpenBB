@@ -50,7 +50,8 @@ interactions:
       - application/json
       Date:
       - Sun, 06 Oct 2024 18:59:51 GMT
-      Etag: null
+      Etag:
+      - MOCK_VALUE
       Expires:
       - Sun, 06 Oct 2024 18:59:51 GMT
       Pragma:
@@ -61,16 +62,22 @@ interactions:
       Vary:
       - Accept-Encoding
       - Accept-Encoding
-      Via: null
-      X-Amz-Cf-Id: null
-      X-Amz-Cf-Pop: null
-      X-Api-Umbrella-Request-Id: null
-      X-Cache: null
+      Via:
+      - MOCK_VALUE
+      X-Amz-Cf-Id:
+      - MOCK_VALUE
+      X-Amz-Cf-Pop:
+      - MOCK_VALUE
+      X-Api-Umbrella-Request-Id:
+      - MOCK_VALUE
+      X-Cache:
+      - MOCK_VALUE
       X-Content-Type-Options:
       - nosniff
       X-Frame-Options:
       - SAMEORIGIN
-      X-Vcap-Request-Id: null
+      X-Vcap-Request-Id:
+      - MOCK_VALUE
       X-Xss-Protection:
       - 1; mode=block
     status:
@@ -126,7 +133,8 @@ interactions:
       - application/json
       Date:
       - Sun, 06 Oct 2024 18:59:51 GMT
-      Etag: null
+      Etag:
+      - MOCK_VALUE
       Expires:
       - Sun, 06 Oct 2024 18:59:51 GMT
       Pragma:
@@ -137,16 +145,22 @@ interactions:
       Vary:
       - Accept-Encoding
       - Accept-Encoding
-      Via: null
-      X-Amz-Cf-Id: null
-      X-Amz-Cf-Pop: null
-      X-Api-Umbrella-Request-Id: null
-      X-Cache: null
+      Via:
+      - MOCK_VALUE
+      X-Amz-Cf-Id:
+      - MOCK_VALUE
+      X-Amz-Cf-Pop:
+      - MOCK_VALUE
+      X-Api-Umbrella-Request-Id:
+      - MOCK_VALUE
+      X-Cache:
+      - MOCK_VALUE
       X-Content-Type-Options:
       - nosniff
       X-Frame-Options:
       - SAMEORIGIN
-      X-Vcap-Request-Id: null
+      X-Vcap-Request-Id:
+      - MOCK_VALUE
       X-Xss-Protection:
       - 1; mode=block
     status:
@@ -197,7 +211,8 @@ interactions:
       - application/json
       Date:
       - Sun, 06 Oct 2024 18:59:51 GMT
-      Etag: null
+      Etag:
+      - MOCK_VALUE
       Expires:
       - Sun, 06 Oct 2024 18:59:51 GMT
       Pragma:
@@ -208,16 +223,22 @@ interactions:
       Vary:
       - Accept-Encoding
       - Accept-Encoding
-      Via: null
-      X-Amz-Cf-Id: null
-      X-Amz-Cf-Pop: null
-      X-Api-Umbrella-Request-Id: null
-      X-Cache: null
+      Via:
+      - MOCK_VALUE
+      X-Amz-Cf-Id:
+      - MOCK_VALUE
+      X-Amz-Cf-Pop:
+      - MOCK_VALUE
+      X-Api-Umbrella-Request-Id:
+      - MOCK_VALUE
+      X-Cache:
+      - MOCK_VALUE
       X-Content-Type-Options:
       - nosniff
       X-Frame-Options:
       - SAMEORIGIN
-      X-Vcap-Request-Id: null
+      X-Vcap-Request-Id:
+      - MOCK_VALUE
       X-Xss-Protection:
       - 1; mode=block
     status:

@@ -1817,7 +1817,8 @@ interactions:
       Request-Context:
       - appId=cid-v1:091e3ef9-df68-4d69-9df4-ab8f80183701
       - appId=cid-v1:eccdbd2e-a85f-4676-a932-e967891b0fc6
-      Set-Cookie: null
+      Set-Cookie:
+      - MOCK_VALUE
       Strict-Transport-Security:
       - max-age=63072000
       Vary:
@@ -3103,7 +3104,8 @@ interactions:
       Request-Context:
       - appId=cid-v1:091e3ef9-df68-4d69-9df4-ab8f80183701
       - appId=cid-v1:eccdbd2e-a85f-4676-a932-e967891b0fc6
-      Set-Cookie: null
+      Set-Cookie:
+      - MOCK_VALUE
       Strict-Transport-Security:
       - max-age=63072000
       Vary:

@@ -11,7 +11,8 @@ Covers:
 
 Network strategy
 ----------------
-All tests that require HTTP make real network requests — no VCR cassettes.
+All tests that require HTTP make real network requests — no VCR cassettes —
+and are marked ``integration`` so the hermetic unit gate (#1476) skips them.
 
 **Module-scoped fixtures** ensure each expensive download or parse happens
 at most **once per pytest run** of this file.  Cheap index-page fetches
@@ -766,6 +767,7 @@ class TestXBRLManagerRegistry:
 class TestXBRLManagerSmall:
     """Small / unique HTTP tests (cheap index-page fetches)."""
 
+    @pytest.mark.integration
     def test_get_available_years_us_gaap(self, manager: XBRLManager):
         """us-gaap should have many years of taxonomy data."""
         years = manager.get_available_years("us-gaap")
@@ -773,6 +775,7 @@ class TestXBRLManagerSmall:
         assert len(years) > 5
         assert 2024 in years
 
+    @pytest.mark.integration
     def test_get_available_years_dei(self, manager: XBRLManager):
         """DEI should have available years."""
         years = manager.get_available_years("dei")
@@ -784,6 +787,7 @@ class TestXBRLManagerSmall:
         years = manager.get_available_years("nonexistent")
         assert years == []
 
+    @pytest.mark.integration
     def test_list_available_components_us_gaap(self, manager: XBRLManager):
         """us-gaap 2024 should have multiple components."""
         components = manager.list_available_components("us-gaap", 2024)
@@ -792,6 +796,7 @@ class TestXBRLManagerSmall:
         assert "sfp-cls" in components
         assert "soi" in components
 
+    @pytest.mark.integration
     def test_list_available_components_dei(self, manager: XBRLManager):
         """Single-component taxonomies should return one standard component."""
         components = manager.list_available_components("dei", 2024)
@@ -799,6 +804,7 @@ class TestXBRLManagerSmall:
         assert len(components) >= 1
 
 
+@pytest.mark.integration
 class TestUSGaapComponents:
     """Tests sharing the ``us_gaap_components_meta`` fixture (fetched once)."""
 
@@ -818,6 +824,7 @@ class TestUSGaapComponents:
         assert result is None
 
 
+@pytest.mark.integration
 class TestDEIStructure:
     """Tests sharing the ``dei_standard_nodes`` fixture (fetched once)."""
 
@@ -844,6 +851,7 @@ class TestDEIStructure:
         assert result is None
 
 
+@pytest.mark.integration
 class TestUSGaapStructure:
     """Tests sharing the ``us_gaap_sfp_cls_nodes`` fixture (fetched once)."""
 
@@ -877,6 +885,7 @@ class TestUSGaapStructure:
         assert result is None
 
 
+@pytest.mark.integration
 class TestInstanceParsing:
     """Full instance document parsing — sharing ``apple_10k_parsed`` (parsed once)."""
 
@@ -982,6 +991,7 @@ class TestSchemaFilesFetcher:
         result = fetcher.test(params, test_credentials)
         assert result is None
 
+    @pytest.mark.integration
     def test_mode2_taxonomy_only(self):
         """Mode 2: taxonomy only → auto-resolve year, list components."""
         params: dict[str, Any] = {"taxonomy": "dei"}
@@ -1007,6 +1017,7 @@ class TestSchemaFilesFetcher:
             fetcher.test(params, test_credentials)
 
 
+@pytest.mark.integration
 class TestUSGaapLabelsParsing:
     """Tests for label/documentation/presentation linkbase parsing.
 
@@ -1081,6 +1092,7 @@ class TestUSGaapLabelsParsing:
         assert any("Assets" in eid for eid in element_ids)
 
 
+@pytest.mark.integration
 class TestCalculationParsing:
     """Tests for calculation linkbase parsing."""
 
@@ -1152,6 +1164,7 @@ class TestHMRCDPLTaxonomy:
         assert components == ["standard"]
 
 
+@pytest.mark.integration
 class TestHMRCDPLNetwork:
     """HMRC DPL HTTP tests — sharing ``hmrc_dpl_loaded`` (fetched once).
 

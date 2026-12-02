@@ -15,14 +15,16 @@ import pytest
 
 from openbb_sec.utils import thirteen_f_index as tfi
 
-# Make Tools/ingest_sec_13f.py importable (it has no import-time side effects
+# Make portfolio_utils/ingest_sec_13f.py importable (moved from Tools/, #1630) (it has no import-time side effects
 # beyond sys.path bootstrap + env setdefault).
 _PROJECT_ROOT = os.path.dirname(
     os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     )
 )
-_TOOLS_DIR = os.path.join(_PROJECT_ROOT, "Tools")
+_TOOLS_DIR = os.path.join(
+    _PROJECT_ROOT, "openbb_platform", "tools", "portfolio_utils", "portfolio_utils"
+)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
