@@ -7,6 +7,7 @@
 import json
 import logging
 import os
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -14,6 +15,29 @@ from typing import Any
 import pymysql.cursors
 
 logger = logging.getLogger(__name__)
+
+
+# Fixed hints per known MySQL error code. Driver text is never logged: it can
+# carry user@host, hostnames, IPv6 addresses or database names (#1426).
+_ERROR_HINTS = {
+    1045: "access denied",
+    1049: "unknown database",
+    1142: "privilege denied",
+    1146: "table missing",
+    2002: "cannot connect",
+    2003: "cannot connect",
+    2006: "connection lost",
+    2013: "connection lost",
+}
+
+
+def sanitize_exception(exc: BaseException) -> str:
+    """Return ``Type code`` plus a fixed hint for known codes; never driver text."""
+    head = describe_db_error(exc)
+    code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+    hint = _ERROR_HINTS.get(code) if code is not None else None
+    return f"{head} ({hint})" if hint else head
+
 
 # The single definition of the auto-create setting (#1293). Both
 # ``init_database()`` and ``cache_schema.should_auto_create()`` read it via
@@ -299,12 +323,10 @@ def execute_many(query: str, params_list: list) -> int:
 #   empty (bd-ihdn / n3sf / 2650 / gykp / hyzu).
 
 
-import re as _re  # local alias — module already imports os but not re
-
 # MySQL 8.x unquoted identifier grammar (SQL-92 subset): 1-64 chars,
 # leading letter/underscore, alphanumeric+underscore body. Rejects the
 # entire universe of "identifiers-that-are-actually-SQL-fragments".
-_IDENTIFIER_ALLOWLIST = _re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_IDENTIFIER_ALLOWLIST = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 def safe_identifier(name: str) -> str:
@@ -540,10 +562,10 @@ def replace_rows(
             # capture.
             logger.error(
                 "replace_rows rollback failed for table %r: "
-                "original exception was %r (rollback error: %r)",
+                "original exception was %s (rollback error: %s)",
                 safe_table,
-                orig_exc,
-                rollback_exc,
+                sanitize_exception(orig_exc),
+                sanitize_exception(rollback_exc),
             )
         raise
     finally:
@@ -701,7 +723,9 @@ def _ensure_schema_version_table() -> bool:
         execute_query(_SCHEMA_VERSION_DDL)
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.warning("schema_version table create failed: %s", exc)
+        logger.warning(
+            "schema_version table create failed: %s", sanitize_exception(exc)
+        )
         return False
 
 
@@ -726,7 +750,9 @@ def migration_ran(version: str) -> bool:
         )
         return bool(rows)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("migration_ran query failed for %r: %s", version, exc)
+        logger.warning(
+            "migration_ran query failed for %r: %s", version, sanitize_exception(exc)
+        )
         return False
 
 
@@ -746,13 +772,16 @@ def record_migration(version: str, notes: str | None = None) -> bool:
         return False
     try:
         # INSERT IGNORE so re-recording is a no-op (idempotent).
+        # TODO(#1426): INSERT IGNORE also downgrades strict-mode errors; revisit.
         execute_query(
             "INSERT IGNORE INTO schema_version (version, notes) VALUES (%s, %s)",
             (version, notes),
         )
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.warning("record_migration failed for %r: %s", version, exc)
+        logger.warning(
+            "record_migration failed for %r: %s", version, sanitize_exception(exc)
+        )
         return False
 
 
@@ -772,5 +801,5 @@ def list_migrations() -> list[dict]:
             or []
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("list_migrations failed: %s", exc)
+        logger.warning("list_migrations failed: %s", sanitize_exception(exc))
         return []

@@ -298,11 +298,17 @@ class Store:
         self, table: str, cols: list[str], keys: Iterable[str]
     ) -> str:
         marks = ", ".join(["%s"] * len(cols))
+        keys = list(keys)
+        # First writer wins, and ONLY a duplicate key is skipped. MySQL's
+        # INSERT IGNORE would also downgrade strict-mode errors (too-long or
+        # invalid data) to warnings and store altered rows (#1426); the no-op
+        # ON DUPLICATE KEY UPDATE lets those raise. SQLite's ON CONFLICT (key)
+        # DO NOTHING likewise skips only that key's conflict.
         if self.db.dialect == "mysql":
-            verb, tail = "INSERT IGNORE", ""
+            tail = f" ON DUPLICATE KEY UPDATE {keys[0]}={keys[0]}"
         else:
-            verb, tail = "INSERT", f" ON CONFLICT ({', '.join(keys)}) DO NOTHING"
-        return f"{verb} INTO {table} ({', '.join(cols)}) VALUES ({marks}){tail}"  # noqa: S608
+            tail = f" ON CONFLICT ({', '.join(keys)}) DO NOTHING"
+        return f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({marks}){tail}"  # noqa: S608
 
     def _upsert(self, table: str, row: dict[str, Any], keys: Iterable[str]) -> None:
         sql = self._upsert_sql(table, list(row), keys)

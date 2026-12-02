@@ -19,7 +19,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-
 # ---------------------------------------------------------------------------
 # safe_identifier
 # ---------------------------------------------------------------------------
@@ -221,9 +220,8 @@ class TestReplaceRows:
         fake = _FakeConn(executemany_raises=boom)
         rows = [{"a": 1}, {"a": 2}]
 
-        with self._patch_connect(fake):
-            with pytest.raises(RuntimeError, match="simulated INSERT"):
-                replace_rows("my_table", "symbol", "AAPL", rows)
+        with self._patch_connect(fake), pytest.raises(RuntimeError, match="simulated INSERT"):
+            replace_rows("my_table", "symbol", "AAPL", rows)
 
         # DELETE fired, INSERT raised, rollback called, commit NOT called.
         assert len(fake.delete_calls) == 1
@@ -345,15 +343,14 @@ class TestReplaceRows:
             {"symbol": "AAPL", "value": 1},
             {"symbol": "AAPL"},  # missing 'value'
         ]
-        with self._patch_connect(fake):
-            with pytest.raises(KeyError, match="value"):
-                replace_rows(
-                    "my_table",
-                    "symbol",
-                    "AAPL",
-                    rows,
-                    columns=["symbol", "value"],
-                )
+        with self._patch_connect(fake), pytest.raises(KeyError, match="value"):
+            replace_rows(
+                "my_table",
+                "symbol",
+                "AAPL",
+                rows,
+                columns=["symbol", "value"],
+            )
 
     def test_inferred_columns_missing_key_becomes_null(self):
         """PR #414 code-reviewer P2: inferred columns keep None-fill (regression lock).
@@ -394,21 +391,18 @@ class TestReplaceRows:
         # Force rollback itself to fail so we hit the log branch.
         fake.rollback = MagicMock(side_effect=RuntimeError("rollback failure"))
 
-        with caplog.at_level(logging.ERROR, logger="openbb_fmp_cached.utils.database"):
-            with self._patch_connect(fake):
-                with pytest.raises(RuntimeError, match="original failure"):
-                    replace_rows("my_table", "symbol", "AAPL", [{"a": 1}])
+        with caplog.at_level(logging.ERROR, logger="openbb_fmp_cached.utils.database"), self._patch_connect(fake):
+            with pytest.raises(RuntimeError, match="original failure"):
+                replace_rows("my_table", "symbol", "AAPL", [{"a": 1}])
 
-        # The error log MUST mention the original exception, not just
-        # the rollback failure. Otherwise operators lose the causal
-        # chain in monitoring systems.
+        # The log names BOTH exceptions by type and code only (#1426): the
+        # driver text can carry user@host, so it is never logged.
         error_records = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert error_records, "no ERROR-level log captured on rollback failure"
         msg = error_records[0].getMessage()
-        assert "original failure" in msg, (
-            f"rollback-failure log doesn't name the original exception. "
-            f"Log message: {msg!r}"
-        )
+        assert "original exception was RuntimeError" in msg
+        assert "rollback error: RuntimeError" in msg
+        assert "original failure" not in msg and "rollback failure" not in msg
 
 
 class TestSafeIdentifierNonStr:
@@ -426,7 +420,7 @@ class TestSafeIdentifierNonStr:
         ],
     )
     def test_rejects_non_str_inputs(self, bad):
-        """isinstance guard rejects non-str inputs.
+        """Isinstance guard rejects non-str inputs.
 
         Pre-review-fix this branch had zero test coverage — if someone
         refactored the isinstance check away, the tests stayed GREEN
