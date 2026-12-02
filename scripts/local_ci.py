@@ -1666,9 +1666,13 @@ RECORDER_PLUGINS = (
 UNIT_SUITE_TIMEOUT = 1800
 _PACKAGE_PARENTS = (
     "openbb_platform/extensions/",
+    "openbb_platform/obbject_extensions/",
     "openbb_platform/providers/",
     "openbb_platform/tools/",
 )
+# Repo-root files every pytest session reads: a change runs every suite.
+ROOT_CONFIG_FILES = ("conftest.py", "pytest.ini", "pyproject.toml")
+EXTRA_SUITES = ("scripts/tests", "Analysis/tests")
 _PYTEST_PLUGIN = Path(__file__).with_name("local_ci_pytest_plugin.py")
 # Cross-package suites: they import many packages, so any platform change runs them.
 SHARED_SUITES = (
@@ -1678,7 +1682,18 @@ SHARED_SUITES = (
 )
 # Proxy-aware HTTP clients go here; nothing listens on port 9 (discard).
 DEAD_PROXY = "http://127.0.0.1:9"
-_IMPORT_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+_FROM_RE = re.compile(r"^[ \t]*from[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+# ``import a.b as c, d``: every comma-separated name, not only the first.
+_IMPORT_RE = re.compile(r"^[ \t]*import[ \t]+([^\n#;]+)", re.MULTILINE)
+# ``mock.patch("openbb_x.y")``, ``importlib.import_module("openbb_x")``.
+_QUOTED_MODULE_RE = re.compile(r"""["'](openbb\w*)(?=[."'])""")
+_PROVIDER_SECTION_RE = re.compile(
+    r"^\[[^\]\n]*openbb_provider_extension[^\]\n]*\][ \t]*$(.*?)(?=^\[|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+_ENTRY_NAME_RE = re.compile(r"""^[ \t]*["']?([A-Za-z_]\w*)["']?[ \t]*=""", re.MULTILINE)
+# A quoted provider name (``provider="fmp_cached"``) is a use of that provider.
+PROVIDER_PREFIX = "provider:"
 _NOT_MODULES = {"tests", "integration", "docs", "build", "dist", "scripts", "examples"}
 
 
@@ -1690,6 +1705,31 @@ def package_root(path: str) -> str | None:
     if path.startswith("openbb_platform/core/"):
         return "openbb_platform/core"
     return None
+
+
+def is_global_config(path: str) -> bool:
+    """Return True for a file outside every package that all suites read.
+
+    The repo-root ``conftest.py``, ``pytest.ini`` and ``pyproject.toml``, and
+    any ``openbb_platform`` file outside a package or shared suite (e.g.
+    ``openbb_platform/conftest.py``, which holds the MySQL guard).
+    """
+    if path in ROOT_CONFIG_FILES:
+        return True
+    if not path.startswith("openbb_platform/") or is_skipped_doc(path):
+        return False
+    if any(path.startswith(f"{suite}/") for suite in SHARED_SUITES):
+        return False
+    return package_root(path) is None
+
+
+def is_skipped_doc(path: str) -> bool:
+    """Return True for a ``.md`` file outside every package's module dirs.
+
+    README and docs pages change no test outcome; a ``.md`` shipped inside a
+    module (e.g. ``openbb_mcp_server/skills/*/SKILL.md``) is runtime data.
+    """
+    return path.endswith(".md") and _module_of(path) is None
 
 
 def suite_root(path: str) -> str | None:
@@ -1715,7 +1755,7 @@ def changed_test_packages(paths: list[str]) -> list[str]:
     """
     roots = set()
     for path in paths:
-        if path.endswith(".md"):
+        if is_skipped_doc(path):
             continue
         root = suite_root(path)
         if root:
@@ -1742,12 +1782,57 @@ def _python_files(directory: Path) -> Iterator[Path]:
             yield path
 
 
-def _imports(path: Path) -> set[str]:
+def import_names(text: str, provider_re: re.Pattern[str] | None = None) -> set[str]:
+    """Return the top-level names ``text`` imports or names in a module string.
+
+    Covers ``from a import``, every name of ``import a, b.c as d``, quoted
+    ``"openbb_x.y"`` strings (``mock.patch``, ``import_module``) and, given
+    ``provider_re``, quoted provider names as ``provider:<name>`` tokens.
+    """
+    names = set(_FROM_RE.findall(text))
+    for match in _IMPORT_RE.findall(text):
+        for part in match.split(","):
+            words = part.split()
+            name = words[0].split(".", 1)[0] if words else ""
+            if name.isidentifier():
+                names.add(name)
+    names.update(_QUOTED_MODULE_RE.findall(text))
+    if provider_re is not None:
+        names.update(PROVIDER_PREFIX + name for name in provider_re.findall(text))
+    return names
+
+
+def _imports(path: Path, provider_re: re.Pattern[str] | None = None) -> set[str]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
-    return set(_IMPORT_RE.findall(text))
+    return import_names(text, provider_re)
+
+
+def provider_names(directory: Path) -> set[str]:
+    """Return the names a provider package registers (entry points + its dir)."""
+    names = {directory.name}
+    try:
+        text = (directory / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return names
+    for section in _PROVIDER_SECTION_RE.findall(text):
+        names.update(_ENTRY_NAME_RE.findall(section))
+    return names
+
+
+def provider_token(path: str) -> str | None:
+    """Return the ``provider:<dir>`` token of a changed provider source file.
+
+    Like imports, only library files propagate; a provider's tests do not.
+    """
+    root = package_root(path)
+    if not root or not root.startswith("openbb_platform/providers/"):
+        return None
+    if _module_of(path) is None:
+        return None
+    return PROVIDER_PREFIX + root.rsplit("/", 1)[1]
 
 
 @dataclass
@@ -1757,7 +1842,8 @@ class PackageGraph:
     ``owner`` maps each top-level import name a package provides to its
     package root; ``src`` maps that module to the top-level names its own
     files import; ``uses`` maps each package root to every name any of its
-    files (library, tests, conftest) imports.
+    files (library, tests, conftest) imports, plus a ``provider:<dir>`` token
+    for each provider it names in a string (``provider="fmp"``).
     """
 
     owner: dict[str, str]
@@ -1773,13 +1859,28 @@ def package_graph(tree: Path) -> PackageGraph:
         base = tree / parent
         if base.is_dir():
             dirs += sorted(d for d in base.iterdir() if d.is_dir())
+    dirs = [d for d in dirs if (d / "pyproject.toml").is_file()]
+    # Providers load through entry points, so ``provider="fmp"`` is a use.
+    alias: dict[str, str] = {}
     for directory in dirs:
-        if not (directory / "pyproject.toml").is_file():
-            continue
+        if directory.parent.name == "providers":
+            alias.update(dict.fromkeys(provider_names(directory), directory.name))
+    provider_re = None
+    if alias:
+        alternatives = "|".join(re.escape(name) for name in sorted(alias))
+        provider_re = re.compile(rf"""["']({alternatives})["']""")
+    for directory in dirs:
         root = directory.relative_to(tree).as_posix()
         uses: set[str] = set()
         for path in _python_files(directory):
-            names = _imports(path)
+            names = {
+                (
+                    PROVIDER_PREFIX + alias[name[len(PROVIDER_PREFIX) :]]
+                    if name.startswith(PROVIDER_PREFIX)
+                    else name
+                )
+                for name in _imports(path, provider_re)
+            }
             uses |= names
             module = path.relative_to(directory).parts[0]
             if (
@@ -1787,7 +1888,11 @@ def package_graph(tree: Path) -> PackageGraph:
                 and (directory / module / "__init__.py").is_file()
             ):
                 graph.owner.setdefault(module, root)
-                graph.src.setdefault(module, set()).update(names)
+                # A provider mention is a direct use only: core naming "fmp"
+                # in a default must not make every package depend on fmp.
+                graph.src.setdefault(module, set()).update(
+                    name for name in names if not name.startswith(PROVIDER_PREFIX)
+                )
         graph.uses[root] = uses
     return graph
 
@@ -1854,11 +1959,16 @@ def affected_test_packages(tree: Path, paths: list[str]) -> list[str]:
     A change inside ``openbb_core`` reaches every package, so it runs every
     suite; ``openbb_core_journal`` or a provider reaches only its importers.
     """
-    paths = [path for path in paths if not path.endswith(".md")]
+    paths = [path for path in paths if not is_skipped_doc(path)]
     roots = set(changed_test_packages(paths))
     modules = {module for path in paths if (module := _module_of(path))}
-    if modules:
-        roots |= dependent_packages(package_graph(tree), modules)
+    modules |= {token for path in paths if (token := provider_token(path))}
+    everything = any(is_global_config(path) for path in paths)
+    if modules or everything:
+        graph = package_graph(tree)
+        roots |= dependent_packages(graph, modules)
+        if everything:
+            roots |= set(graph.uses) | set(EXTRA_SUITES)
     roots |= script_test_roots(tree, paths)
     if any(root.startswith("openbb_platform/") for root in roots):
         roots.update(SHARED_SUITES)
@@ -1973,6 +2083,10 @@ def load_suite_report(path: Path, returncode: int) -> SuiteRun:
     )
     if run.exitstatus in (2, 3, 4):  # interrupted, internal error, usage error
         run.failed.append(f"<pytest exit {run.exitstatus}>")
+    elif returncode != run.exitstatus:
+        # The report was written, then the process hung at shutdown (timeout,
+        # 124) or crashed: the session's own status cannot be trusted.
+        run.failed.append(f"<pytest exit {returncode}>")
     return run
 
 
@@ -2323,6 +2437,27 @@ def save_durations(path: Path, runs: dict[str, SuiteRun]) -> None:
     path.write_text(json.dumps(seconds, indent=1, sort_keys=True), encoding="utf-8")
 
 
+def no_suite_result(key: str, changed: list[str]) -> Result:
+    """Return the result when no suite ran: FAIL if platform code changed.
+
+    A changed ``openbb_platform`` ``.py`` file that no suite covers is a
+    mapping gap, not evidence that nothing needs testing.
+    """
+    sources = [
+        path
+        for path in changed
+        if path.startswith("openbb_platform/") and path.endswith(".py")
+    ]
+    if sources:
+        return Result(
+            key,
+            FAIL,
+            "no unit-test suite mapped for changed openbb_platform sources: "
+            + ", ".join(sources[:10]),
+        )
+    return Result(key, PASS, "no changed package has a unit-test suite")
+
+
 def _portfolio_unit_tests(  # pylint: disable=too-many-locals
     ctx: Context, sel: Selected
 ) -> Result:
@@ -2334,7 +2469,7 @@ def _portfolio_unit_tests(  # pylint: disable=too-many-locals
         if (ctx.tree / suite_dir(root)).is_dir()
     ]
     if not roots:
-        return Result(sel.key, PASS, "no changed package has a unit-test suite")
+        return no_suite_result(sel.key, changed)
     python = portfolio_python(ctx.repo)
     if isinstance(python, str):
         return Result(sel.key, NOT_REPRODUCIBLE, python)

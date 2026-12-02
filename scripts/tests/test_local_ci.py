@@ -999,6 +999,206 @@ def test_script_changes_run_the_tests_that_import_them(tmp_path: Path) -> None:
     )
 
 
+_FAKE_PACKAGES = [
+    "openbb_platform/core",
+    "openbb_platform/extensions/built_on",
+    "openbb_platform/extensions/core_only",
+    "openbb_platform/extensions/journal_user",
+    "openbb_platform/extensions/top",
+    "openbb_platform/extensions/tu_user",
+    "openbb_platform/providers/test_user",
+]
+
+
+def test_obbject_extensions_are_packages_with_importers(tmp_path: Path) -> None:
+    """``obbject_extensions/charting`` is a package; its importers run too."""
+    _fake_platform(tmp_path)
+    plat = tmp_path / "openbb_platform"
+    _put(plat / "obbject_extensions/charting/pyproject.toml")
+    _put(plat / "obbject_extensions/charting/openbb_charting/__init__.py")
+    _put(plat / "obbject_extensions/charting/openbb_charting/c.py", "x = 1\n")
+    _put(plat / "core/openbb_core/chart.py", "from openbb_charting import c\n")
+    path = "openbb_platform/obbject_extensions/charting/openbb_charting/c.py"
+    assert local_ci.suite_root(path) == "openbb_platform/obbject_extensions/charting"
+    roots = _platform_roots(local_ci.affected_test_packages(tmp_path, [path]))
+    assert roots == sorted(
+        [*_FAKE_PACKAGES, "openbb_platform/obbject_extensions/charting"]
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "conftest.py",
+        "pytest.ini",
+        "pyproject.toml",
+        "openbb_platform/conftest.py",
+        "openbb_platform/pyproject.toml",
+        "openbb_platform/extensions/stray.py",
+    ],
+)
+def test_global_config_changes_run_every_suite(tmp_path: Path, path: str) -> None:
+    """Root pytest config and platform files outside a package run all suites."""
+    _fake_platform(tmp_path)
+    roots = local_ci.affected_test_packages(tmp_path, [path])
+    assert roots == sorted(
+        {*_FAKE_PACKAGES, *local_ci.SHARED_SUITES, "scripts/tests", "Analysis/tests"}
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "README.md",
+        "openbb_platform/README.md",
+        "openbb_platform/extensions/journal_user/README.md",
+        "openbb_platform/extensions/journal_user/docs/x.py",
+        "openbb_platform/tests/test_x.py",
+        "scripts/x.ps1",
+    ],
+)
+def test_non_global_files_do_not_run_every_suite(path: str) -> None:
+    """Docs, package files and shared-suite files are not global config."""
+    assert not local_ci.is_global_config(path)
+
+
+def test_no_suite_for_changed_platform_source_is_a_failure() -> None:
+    """A platform ``.py`` change with no suite fails; docs-only changes pass."""
+    fail = local_ci.no_suite_result("k", ["openbb_platform/x/y.py", "README.md"])
+    assert fail.status == local_ci.FAIL
+    assert "openbb_platform/x/y.py" in fail.detail
+    ok = local_ci.no_suite_result("k", ["docs/a.md", "openbb_platform/README.md"])
+    assert ok.status == local_ci.PASS
+
+
+def test_import_names_cover_every_import_form() -> None:
+    """``import a, b``, ``mock.patch`` and ``import_module`` strings all count."""
+    text = textwrap.dedent("""\
+        import json, openbb_ju.a as ju, openbb_bo  # trailing
+        from openbb_top import t
+        patch("openbb_tu.d.fetch")
+        importlib.import_module('openbb_co')
+        x = "import openbb_tuu"
+        y = "openbb_not_a_module_ref is text"
+        """)
+    assert local_ci.import_names(text) == {
+        "json",
+        "openbb_ju",
+        "openbb_bo",
+        "openbb_top",
+        "openbb_tu",
+        "openbb_co",
+    }
+
+
+def test_affected_packages_follow_patch_strings_and_later_imports(
+    tmp_path: Path,
+) -> None:
+    """Tests that only ``mock.patch`` or ``import x, ju`` a module still run."""
+    _fake_platform(tmp_path)
+    plat = tmp_path / "openbb_platform"
+    _put(
+        plat / "extensions/core_only/tests/test_patch.py",
+        "from unittest import mock\nP = mock.patch('openbb_ju.a.r')\n",
+    )
+    _put(plat / "extensions/tu_user/tests/test_two.py", "import json, openbb_ju\n")
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/extensions/journal_user/openbb_ju/a.py"]
+    )
+    assert _platform_roots(roots) == [
+        "openbb_platform/extensions/built_on",
+        "openbb_platform/extensions/core_only",
+        "openbb_platform/extensions/journal_user",
+        "openbb_platform/extensions/top",
+        "openbb_platform/extensions/tu_user",
+        "openbb_platform/providers/test_user",
+    ]
+
+
+def _fake_provider(tree: Path) -> None:
+    """Add a provider registered as ``fx_alias`` and used only by name."""
+    plat = tree / "openbb_platform"
+    _put(
+        plat / "providers/fx/pyproject.toml",
+        """\
+        [tool.poetry.plugins."openbb_provider_extension"]
+        fx_alias = "openbb_fx:fx_provider"
+
+        [tool.poetry.plugins."openbb_core_extension"]
+        not_a_provider = "openbb_fx.router:router"
+        """,
+    )
+    _put(plat / "providers/fx/openbb_fx/__init__.py")
+    _put(plat / "providers/fx/openbb_fx/f.py", "x = 1\n")
+    _put(plat / "providers/fx/tests/test_f.py", "import openbb_fx\n")
+    # by_alias tests call the provider by its entry-point name.
+    _put(plat / "extensions/by_alias/pyproject.toml")
+    _put(plat / "extensions/by_alias/openbb_ba/__init__.py")
+    _put(plat / "extensions/by_alias/tests/test_a.py", "obb.x(provider='fx_alias')\n")
+    # by_dir's library uses the dir name; on_by_dir imports by_dir.
+    _put(plat / "extensions/by_dir/pyproject.toml")
+    _put(plat / "extensions/by_dir/openbb_bd/__init__.py")
+    _put(plat / "extensions/by_dir/openbb_bd/d.py", 'PROVIDER = "fx"\n')
+    _put(plat / "extensions/on_by_dir/pyproject.toml")
+    _put(plat / "extensions/on_by_dir/openbb_obd/__init__.py")
+    _put(plat / "extensions/on_by_dir/openbb_obd/o.py", "import openbb_bd\n")
+    # Unrelated strings: a longer name and the core extension's entry name.
+    _put(plat / "extensions/other/pyproject.toml")
+    _put(plat / "extensions/other/openbb_ot/__init__.py")
+    _put(
+        plat / "extensions/other/openbb_ot/o.py",
+        "A = 'fx_other'\nB = 'not_a_provider'\nC = 'the fx'\n",
+    )
+
+
+def test_provider_changes_run_packages_that_name_the_provider(
+    tmp_path: Path,
+) -> None:
+    """Entry-point providers are used by name; those direct users run.
+
+    A name mention does not propagate: ``on_by_dir`` imports ``by_dir``,
+    whose library only names the provider, so it does not run.
+    """
+    _fake_provider(tmp_path)
+    assert local_ci.provider_names(tmp_path / "openbb_platform/providers/fx") == {
+        "fx",
+        "fx_alias",
+    }
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/providers/fx/openbb_fx/f.py"]
+    )
+    assert _platform_roots(roots) == [
+        "openbb_platform/extensions/by_alias",
+        "openbb_platform/extensions/by_dir",
+        "openbb_platform/providers/fx",
+    ]
+    # A provider's own tests reach no other package.
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/providers/fx/tests/test_f.py"]
+    )
+    assert _platform_roots(roots) == ["openbb_platform/providers/fx"]
+
+
+def test_module_markdown_is_runtime_data_but_readmes_are_skipped(
+    tmp_path: Path,
+) -> None:
+    """``SKILL.md`` inside a module runs its package; README/docs do not."""
+    _fake_platform(tmp_path)
+    skill = "openbb_platform/extensions/built_on/openbb_bo/skills/s/SKILL.md"
+    assert _platform_roots(local_ci.affected_test_packages(tmp_path, [skill])) == [
+        "openbb_platform/extensions/built_on",
+        "openbb_platform/extensions/top",
+    ]
+    assert local_ci.changed_test_packages([skill]) == sorted(
+        {"openbb_platform/extensions/built_on", *local_ci.SHARED_SUITES}
+    )
+    for doc in (
+        "openbb_platform/extensions/built_on/README.md",
+        "openbb_platform/extensions/built_on/docs/guide.md",
+    ):
+        assert local_ci.affected_test_packages(tmp_path, [doc]) == []
+
+
 def test_suite_dir_is_package_tests_or_the_tests_root_itself() -> None:
     """Package roots run ``<root>/tests``; ``scripts/tests`` runs as is."""
     assert local_ci.suite_dir("openbb_platform/core") == "openbb_platform/core/tests"
@@ -1096,6 +1296,22 @@ def test_load_suite_report_without_report_is_a_failure(tmp_path: Path) -> None:
     run = local_ci.load_suite_report(tmp_path / "missing.json", 127)
     assert run.failed == ["<pytest exit 127, no report>"]
     assert run.passed == 0
+
+
+@pytest.mark.parametrize(("status", "code"), [(0, 124), (1, 3221225477), (5, 1)])
+def test_load_suite_report_fails_when_process_exit_disagrees(
+    tmp_path: Path, status: int, code: int
+) -> None:
+    """A report followed by a hang (124) or crash is not trusted as a pass."""
+    report = tmp_path / "r.json"
+    report.write_text(json.dumps({"passed": 4, "exitstatus": status}), encoding="utf-8")
+    run = local_ci.load_suite_report(report, code)
+    assert run.failed == [f"<pytest exit {code}>"]
+    head = {"pkg/a": run}
+    assert local_ci.new_failures({"pkg/a": run}, head) == {
+        "pkg/a": [f"<pytest exit {code}>"]
+    }
+    assert local_ci.load_suite_report(report, status).failed == []
 
 
 def _run(passed: int = 0, failed: tuple[str, ...] = ()) -> local_ci.SuiteRun:
