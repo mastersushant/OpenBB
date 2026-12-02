@@ -36,7 +36,9 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import faulthandler
 import fnmatch
+import functools
 import hashlib
 import itertools
 import json
@@ -44,14 +46,18 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -82,6 +88,14 @@ EXE = ".exe" if os.name == "nt" else ""
 
 class LocalCiError(RuntimeError):
     """A local CI precondition failed (bad ref, merge conflict, git error)."""
+
+
+class JobInterrupted(Exception):
+    """A job was interrupted; carries its FAIL result for the report."""
+
+    def __init__(self, result: Result) -> None:
+        super().__init__(result.detail)
+        self.result = result
 
 
 @dataclass
@@ -537,8 +551,21 @@ def run_cmd(
     cwd: Path,
     env: dict[str, str] | None = None,
     timeout: float = 3600,
+    own_console: bool = False,
 ) -> tuple[int, str]:
-    """Run ``argv``; return ``(returncode, redacted combined output)``."""
+    """Run ``argv``; return ``(returncode, redacted combined output)``.
+
+    ``own_console`` gives the child its own hidden console and process group
+    on Windows (its own session elsewhere), so a console control event a test
+    sends cannot reach local CI or the shell that started it.
+    """
+    extra: dict[str, Any] = {}
+    if own_console and os.name == "nt":
+        extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    elif own_console:
+        extra["start_new_session"] = True
     try:
         completed = subprocess.run(  # noqa: S603
             argv,
@@ -550,8 +577,11 @@ def run_cmd(
             errors="replace",
             timeout=timeout,
             check=False,
+            **extra,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        return 124, redact(f"{argv[0]}: timed out after {exc.timeout:.0f}s")
+    except OSError as exc:
         return 127, redact(f"{argv[0]}: {exc}")
     return completed.returncode, redact(completed.stdout + completed.stderr)
 
@@ -1662,12 +1692,983 @@ def _workspace_contract(ctx: Context, sel: Selected) -> Result:
     )
 
 
+# ---------------------------------------------------------------------------
+# Portfolio unit tests (#1460): changed packages, gated on new failures
+# ---------------------------------------------------------------------------
+
+UNIT_TEST_MARKS = (
+    "not integration and not live and not benchmark and not requires_agents"
+    " and not requires_mysql"
+)
+# Cassette replay for ``record_http`` tests; without these the tests go live.
+# --no-deps: the operator venv already has pytest, PyYAML, dateutil, cryptography.
+RECORDER_PLUGINS = (
+    "pytest-recorder==1.0.0",
+    "vcrpy==9.4.2",
+    "time-machine==2.19.0",
+    "wrapt==2.5.2",
+)
+UNIT_SUITE_TIMEOUT = 1800
+_PACKAGE_PARENTS = (
+    "openbb_platform/extensions/",
+    "openbb_platform/obbject_extensions/",
+    "openbb_platform/providers/",
+    "openbb_platform/tools/",
+)
+# Repo-root files every pytest session reads: a change runs every suite.
+ROOT_CONFIG_FILES = ("conftest.py", "pytest.ini", "pyproject.toml")
+EXTRA_SUITES = ("scripts/tests", "Analysis/tests", "cli/tests")
+# Top-level code dir -> its suite root (``suite_dir`` keeps ``/tests`` as is).
+TOP_LEVEL_SUITES = {
+    "scripts": "scripts/tests",
+    "Analysis": "Analysis/tests",
+    "cli": "cli/tests",
+}
+# The ONLY changed ``.py`` paths allowed to map to no suite: top-level dirs
+# holding docs, examples, templates and assets that no test imports. Test-only
+# files (see ``is_test_only``) are allowed too. Anything else (``services/``,
+# ``apps/``, ``.github/``...) that no suite covers FAILs the job.
+NO_SUITE_ALLOWED_PREFIXES = ("docs/", "notebooks/", "cookiecutter/", "assets/")
+_PYTEST_PLUGIN = Path(__file__).with_name("local_ci_pytest_plugin.py")
+# Cross-package suites: they import many packages, so any platform change runs them.
+SHARED_SUITES = (
+    "openbb_platform/tests",
+    "openbb_platform/extensions/tests",
+    "openbb_platform/providers/tests",
+)
+# Proxy-aware HTTP clients go here; nothing listens on port 9 (discard).
+DEAD_PROXY = "http://127.0.0.1:9"
+_FROM_RE = re.compile(r"^[ \t]*from[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+# ``import a.b as c, d``: every comma-separated name, not only the first.
+_IMPORT_RE = re.compile(r"^[ \t]*import[ \t]+([^\n#;]+)", re.MULTILINE)
+# ``mock.patch("openbb_x.y")``, ``importlib.import_module("openbb_x")``.
+_QUOTED_MODULE_RE = re.compile(r"""["'](openbb\w*)(?=[."'])""")
+_PROVIDER_SECTION_RE = re.compile(
+    r"^\[[^\]\n]*openbb_provider_extension[^\]\n]*\][ \t]*$(.*?)(?=^\[|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+_ENTRY_NAME_RE = re.compile(r"""^[ \t]*["']?([A-Za-z_]\w*)["']?[ \t]*=""", re.MULTILINE)
+# A quoted provider name (``provider="fmp_cached"``) is a use of that provider.
+PROVIDER_PREFIX = "provider:"
+_NOT_MODULES = {"tests", "integration", "docs", "build", "dist", "scripts", "examples"}
+
+
+def package_root(path: str) -> str | None:
+    """Return the ``openbb_platform`` package root owning ``path``, if any."""
+    parts = path.split("/")
+    if path.startswith(_PACKAGE_PARENTS) and len(parts) >= 4:
+        return "/".join(parts[:3])
+    if path.startswith("openbb_platform/core/"):
+        return "openbb_platform/core"
+    return None
+
+
+def is_global_config(path: str) -> bool:
+    """Return True for a file outside every package that all suites read.
+
+    The repo-root ``conftest.py``, ``pytest.ini`` and ``pyproject.toml``, and
+    any ``openbb_platform`` file outside a package or shared suite (e.g.
+    ``openbb_platform/conftest.py``, which holds the MySQL guard).
+    """
+    if path in ROOT_CONFIG_FILES:
+        return True
+    if not path.startswith("openbb_platform/") or is_skipped_doc(path):
+        return False
+    if any(path.startswith(f"{suite}/") for suite in SHARED_SUITES):
+        return False
+    return package_root(path) is None
+
+
+def is_skipped_doc(path: str) -> bool:
+    """Return True for a ``.md`` file outside every package's module dirs.
+
+    README and docs pages change no test outcome; a ``.md`` shipped inside a
+    module (e.g. ``openbb_mcp_server/skills/*/SKILL.md``) is runtime data.
+    """
+    return path.endswith(".md") and _module_of(path) is None
+
+
+def suite_root(path: str) -> str | None:
+    """Return the suite root (as ``suite_dir`` takes it) that owns ``path``."""
+    for suite in SHARED_SUITES:
+        if path.startswith(f"{suite}/"):
+            return suite
+    root = package_root(path)
+    if root:
+        return root
+    top = path.split("/", 1)[0]
+    if "/" in path and top in TOP_LEVEL_SUITES:
+        return TOP_LEVEL_SUITES[top]
+    return None
+
+
+def is_test_only(path: str) -> bool:
+    """Return True for a test or integration-test file (no library code)."""
+    parts = path.split("/")
+    name = parts[-1]
+    return (
+        "tests" in parts[:-1]
+        or "integration" in parts[:-1]
+        or name.startswith("test_")
+        or name == "conftest.py"
+    )
+
+
+def unmapped_sources(paths: list[str], *, skip_global: bool = False) -> list[str]:
+    """Return changed ``.py`` files that no suite covers and nothing excuses.
+
+    ``skip_global`` leaves out global-config files (they run every suite).
+    """
+    return [
+        path
+        for path in paths
+        if path.endswith(".py")
+        and suite_root(path) is None
+        and not path.startswith(NO_SUITE_ALLOWED_PREFIXES)
+        and not is_test_only(path)
+        and not (skip_global and is_global_config(path))
+    ]
+
+
+def changed_test_packages(paths: list[str]) -> list[str]:
+    """Map changed files to the package roots whose test suites cover them.
+
+    Any change under ``openbb_platform`` also runs the shared suites.
+    """
+    roots = set()
+    for path in paths:
+        if is_skipped_doc(path):
+            continue
+        root = suite_root(path)
+        if root:
+            roots.add(root)
+        if root and root.startswith("openbb_platform/"):
+            roots.update(SHARED_SUITES)
+    return sorted(roots)
+
+
+def _module_of(path: str) -> str | None:
+    """Return the top-level import name a package file belongs to."""
+    root = package_root(path)
+    if not root:
+        return None
+    rest = path[len(root) + 1 :].split("/")
+    if len(rest) < 2 or rest[0] in _NOT_MODULES or not rest[0].isidentifier():
+        return None
+    return rest[0]
+
+
+def _python_files(directory: Path) -> Iterator[Path]:
+    for path in directory.rglob("*.py"):
+        if "node_modules" not in path.parts and ".venv" not in path.parts:
+            yield path
+
+
+def import_names(text: str, provider_re: re.Pattern[str] | None = None) -> set[str]:
+    """Return the top-level names ``text`` imports or names in a module string.
+
+    Covers ``from a import``, every name of ``import a, b.c as d``, quoted
+    ``"openbb_x.y"`` strings (``mock.patch``, ``import_module``) and, given
+    ``provider_re``, quoted provider names as ``provider:<name>`` tokens.
+    """
+    names = set(_FROM_RE.findall(text))
+    for match in _IMPORT_RE.findall(text):
+        for part in match.split(","):
+            words = part.split()
+            name = words[0].split(".", 1)[0] if words else ""
+            if name.isidentifier():
+                names.add(name)
+    names.update(_QUOTED_MODULE_RE.findall(text))
+    if provider_re is not None:
+        names.update(PROVIDER_PREFIX + name for name in provider_re.findall(text))
+    return names
+
+
+def _imports(path: Path, provider_re: re.Pattern[str] | None = None) -> set[str]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return import_names(text, provider_re)
+
+
+def provider_names(directory: Path) -> set[str]:
+    """Return the names a provider package registers (entry points + its dir)."""
+    names = {directory.name}
+    try:
+        text = (directory / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return names
+    for section in _PROVIDER_SECTION_RE.findall(text):
+        names.update(_ENTRY_NAME_RE.findall(section))
+    return names
+
+
+def provider_token(path: str) -> str | None:
+    """Return the ``provider:<dir>`` token of a changed provider file.
+
+    Any non-test file under the provider root counts, including its
+    ``pyproject.toml`` (an entry-point rename changes what ``provider="..."``
+    loads). A provider's tests do not propagate.
+    """
+    root = package_root(path)
+    if not root or not root.startswith("openbb_platform/providers/"):
+        return None
+    if is_test_only(path):
+        return None
+    return PROVIDER_PREFIX + root.rsplit("/", 1)[1]
+
+
+@dataclass
+class PackageGraph:
+    """Static import graph between ``openbb_platform`` packages.
+
+    ``owner`` maps each top-level import name a package provides to its
+    package root; ``src`` maps that module to the top-level names its own
+    files import; ``uses`` maps each package root to every name any of its
+    files (library, tests, conftest) imports, plus a ``provider:<dir>`` token
+    for each provider it names in a string (``provider="fmp"``).
+    """
+
+    owner: dict[str, str]
+    src: dict[str, set[str]]
+    uses: dict[str, set[str]]
+
+
+def base_provider_aliases(repo: Path, rev: str) -> dict[str, str]:
+    """Return ``{provider name: dir}`` for the providers at git ``rev``.
+
+    Read through git, so providers the head deleted or renamed still count.
+    """
+    prefix = "openbb_platform/providers/"
+    aliases: dict[str, str] = {}
+    listing = git(repo, "ls-tree", "--name-only", rev, prefix, check=False)
+    for entry in listing.splitlines():
+        directory = entry.rstrip("/").rsplit("/", 1)[-1]
+        if not directory:
+            continue
+        text = git(
+            repo, "show", f"{rev}:{prefix}{directory}/pyproject.toml", check=False
+        )
+        if not text:
+            continue
+        names = {directory}
+        for section in _PROVIDER_SECTION_RE.findall(text):
+            names.update(_ENTRY_NAME_RE.findall(section))
+        aliases.update(dict.fromkeys(names, directory))
+    return aliases
+
+
+def package_graph(
+    tree: Path, base_aliases: dict[str, str] | None = None
+) -> PackageGraph:
+    """Scan every package under ``tree/openbb_platform`` for its imports.
+
+    ``base_aliases`` (``base_provider_aliases``) adds the provider names of the
+    merge base; the head's names win a clash.
+    """
+    graph = PackageGraph({}, {}, {})
+    dirs = [tree / "openbb_platform" / "core"]
+    for parent in _PACKAGE_PARENTS:
+        base = tree / parent
+        if base.is_dir():
+            dirs += sorted(d for d in base.iterdir() if d.is_dir())
+    dirs = [d for d in dirs if (d / "pyproject.toml").is_file()]
+    # Providers load through entry points, so ``provider="fmp"`` is a use.
+    alias: dict[str, str] = dict(base_aliases or {})
+    for directory in dirs:
+        if directory.parent.name == "providers":
+            alias.update(dict.fromkeys(provider_names(directory), directory.name))
+    provider_re = None
+    if alias:
+        alternatives = "|".join(re.escape(name) for name in sorted(alias))
+        provider_re = re.compile(rf"""["']({alternatives})["']""")
+    for directory in dirs:
+        root = directory.relative_to(tree).as_posix()
+        uses: set[str] = set()
+        for path in _python_files(directory):
+            names = {
+                (
+                    PROVIDER_PREFIX + alias[name[len(PROVIDER_PREFIX) :]]
+                    if name.startswith(PROVIDER_PREFIX)
+                    else name
+                )
+                for name in _imports(path, provider_re)
+            }
+            uses |= names
+            module = path.relative_to(directory).parts[0]
+            if (
+                module not in _NOT_MODULES
+                and (directory / module / "__init__.py").is_file()
+            ):
+                graph.owner.setdefault(module, root)
+                # A provider mention is a direct use only: core naming "fmp"
+                # in a default must not make every package depend on fmp.
+                graph.src.setdefault(module, set()).update(
+                    name for name in names if not name.startswith(PROVIDER_PREFIX)
+                )
+        graph.uses[root] = uses
+    return graph
+
+
+def dependent_packages(graph: PackageGraph, modules: set[str]) -> set[str]:
+    """Return the package roots that import ``modules``, transitively.
+
+    A package any of whose files imports a changed module runs its suite. A
+    module whose own code imports a changed module counts as changed too, so
+    packages built on it run as well; sibling modules of the same package
+    (``openbb_core`` beside ``openbb_core_journal``) do not.
+    """
+    changed = set(modules)
+    grew = True
+    while grew:
+        added = {
+            module
+            for module, names in graph.src.items()
+            if module not in changed and names & changed
+        }
+        changed |= added
+        grew = bool(added)
+    return {root for root, names in graph.uses.items() if names & changed}
+
+
+def script_test_roots(tree: Path, paths: list[str]) -> set[str]:
+    """Return suite roots whose tests import or load a changed ``scripts/`` file."""
+    stems = {
+        Path(path).stem
+        for path in paths
+        if path.startswith("scripts/")
+        and not path.startswith("scripts/tests/")
+        and path.endswith(".py")
+    }
+    if not stems:
+        return set()
+    names = "|".join(re.escape(stem) for stem in sorted(stems))
+    pattern = re.compile(
+        rf"\b(?:from|import)[ \t]+(?:scripts\.)?(?:{names})\b|\b(?:{names})\.py\b"
+    )
+    roots: set[str] = set()
+    for top in ("openbb_platform", "Analysis", "scripts"):
+        if not (tree / top).is_dir():
+            continue
+        for path in _python_files(tree / top):
+            name = path.name
+            if "tests" not in path.parts or not (
+                name.startswith("test_") or name == "conftest.py"
+            ):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            root = suite_root(path.relative_to(tree).as_posix())
+            if root and pattern.search(text):
+                roots.add(root)
+    return roots
+
+
+def affected_test_packages(
+    tree: Path, paths: list[str], base_aliases: dict[str, str] | None = None
+) -> list[str]:
+    """Return changed packages plus their importers and the scripts' tests.
+
+    A change inside ``openbb_core`` reaches every package, so it runs every
+    suite; ``openbb_core_journal`` or a provider reaches only its importers.
+    """
+    paths = [path for path in paths if not is_skipped_doc(path)]
+    roots = set(changed_test_packages(paths))
+    modules = {module for path in paths if (module := _module_of(path))}
+    modules |= {token for path in paths if (token := provider_token(path))}
+    everything = any(is_global_config(path) for path in paths)
+    if modules or everything:
+        graph = package_graph(tree, base_aliases)
+        roots |= dependent_packages(graph, modules)
+        if everything:
+            roots |= set(graph.uses) | set(EXTRA_SUITES)
+    roots |= script_test_roots(tree, paths)
+    if any(root.startswith("openbb_platform/") for root in roots):
+        roots.update(SHARED_SUITES)
+    return sorted(roots)
+
+
+def suite_dir(root: str) -> str:
+    """Return the tests directory pytest runs for a package root."""
+    return root if root.endswith("/tests") else f"{root}/tests"
+
+
+def remap_editable_lines(lines: list[str]) -> list[str]:
+    """Return the ``openbb_platform/...`` dirs named by editable ``.pth`` lines."""
+    out: list[str] = []
+    for line in lines:
+        text = line.strip().replace("\\", "/").rstrip("/")
+        if not text or text.startswith(("#", "import")):
+            continue
+        _, sep, rest = text.partition("/openbb_platform/")
+        rel = f"openbb_platform/{rest}"
+        if sep and rest and rel not in out:
+            out.append(rel)
+    return out
+
+
+def editable_package_dirs(python: Path) -> list[str]:
+    """Return the repo-relative package dirs ``python``'s venv has editable."""
+    venv = python.parent.parent
+    lines: list[str] = []
+    for pth in sorted(
+        [
+            *venv.glob("Lib/site-packages/*.pth"),
+            *venv.glob("lib/python*/site-packages/*.pth"),
+        ]
+    ):
+        lines += pth.read_text(encoding="utf-8", errors="replace").splitlines()
+    return remap_editable_lines(lines)
+
+
+def portfolio_python(repo: Path) -> Path | str:
+    """Return the main checkout's ``.venv_portfolio`` interpreter or a reason."""
+    override = os.environ.get("LOCAL_CI_PORTFOLIO_PYTHON")
+    if override:
+        path = Path(override)
+    else:
+        common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        path = Path(common).parent / ".venv_portfolio" / BIN / f"python{EXE}"
+    if path.is_file():
+        return path
+    return (
+        f"no portfolio interpreter at {path} "
+        "(create .venv_portfolio per CLAUDE.md or set LOCAL_CI_PORTFOLIO_PYTHON)"
+    )
+
+
+def isolated_test_env(
+    base: dict[str, str], home: Path, pythonpath: list[str], report: Path
+) -> dict[str, str]:
+    """Return ``base`` with temp homes, dead DB/MySQL settings and a fake key."""
+    env = {k: v for k, v in base.items() if k != "FMP_CACHED_TESTS_ALLOW_REAL_DB"}
+    settings = home / ".openbb_platform"
+    settings.mkdir(parents=True, exist_ok=True)
+    fake = {"fmp_api_key": "MOCK_API_KEY", "fmp_cached_api_key": "MOCK_API_KEY"}
+    (settings / "user_settings.json").write_text(
+        json.dumps({"credentials": fake}), encoding="utf-8"
+    )
+    dummy = {"HOST": "127.0.0.1", "PORT": "1", "USER": "nobody", "PASSWORD": "x"}
+    for prefix in ("DB", "MYSQL"):
+        env.update({f"{prefix}_{name}": value for name, value in dummy.items()})
+    env["DB_NAME"] = env["MYSQL_DATABASE"] = "nonexistent"
+    # Backstop for clients the plugin cannot patch (libcurl, Proactor
+    # ConnectEx): every proxy-aware HTTP stack goes to a dead loopback port.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        env[name] = env[name.lower()] = DEAD_PROXY
+    env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1,::1"
+    env["HOME"] = env["USERPROFILE"] = str(home)
+    env["APPDATA"] = str(home / "AppData" / "Roaming")
+    env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    env["LOCAL_CI_PYTEST_REPORT"] = str(report)
+    return env
+
+
+@dataclass
+class SuiteRun:
+    """Outcome of one package's pytest run, as the injected plugin reports it."""
+
+    passed: int = 0
+    skipped: int = 0
+    failed: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
+    seconds: float = 0.0
+    collected: int = 0
+    exitstatus: int = 0
+    messages: dict[str, str] = field(default_factory=dict)
+
+
+def load_suite_report(path: Path, returncode: int) -> SuiteRun:
+    """Read the plugin's JSON report; a missing or aborted run is a failure."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return SuiteRun(failed=[f"<pytest exit {returncode}, no report>"])
+    run = SuiteRun(
+        passed=int(data.get("passed", 0)),
+        skipped=int(data.get("skipped", 0)),
+        failed=list(data.get("failed", [])),
+        blocked=list(data.get("blocked", [])),
+        collected=int(data.get("collected", 0)),
+        exitstatus=int(data.get("exitstatus", returncode)),
+        messages=dict(data.get("messages", {})),
+    )
+    if run.exitstatus in (2, 3, 4):  # interrupted, internal error, usage error
+        run.failed.append(f"<pytest exit {run.exitstatus}>")
+    elif returncode != run.exitstatus:
+        # The report was written, then the process hung at shutdown (timeout,
+        # 124) or crashed: the session's own status cannot be trusted.
+        run.failed.append(f"<pytest exit {returncode}>")
+    return run
+
+
+NO_TESTS_COLLECTED = 5
+
+
+def needs_base_run(run: SuiteRun) -> bool:
+    """Return True when head's outcome needs the merge base to judge it."""
+    return bool(run.failed) or run.exitstatus == NO_TESTS_COLLECTED
+
+
+def new_failures(
+    base: dict[str, SuiteRun], head: dict[str, SuiteRun]
+) -> dict[str, list[str]]:
+    """Return, per package, head failures that did not fail on the base.
+
+    An aborted head session (``<pytest exit N...>``) is never excused by the
+    base: the suite did not run, so the gate cannot pass on it. Exit 5 (no
+    tests collected) fails when the base collected tests in the same suite.
+    """
+    out = {}
+    for root, run in head.items():
+        before = set(base[root].failed) if root in base else set()
+        new = [
+            nodeid
+            for nodeid in run.failed
+            if nodeid not in before or nodeid.startswith("<pytest exit")
+        ]
+        if (
+            run.exitstatus == NO_TESTS_COLLECTED
+            and root in base
+            and base[root].collected > 0
+        ):
+            new.append(
+                f"<pytest exit 5: no tests collected; base collected "
+                f"{base[root].collected}>"
+            )
+        if new:
+            out[root] = new
+    return out
+
+
+def changed_failures(
+    base: dict[str, SuiteRun], head: dict[str, SuiteRun]
+) -> dict[str, list[str]]:
+    """Return tests failing on both sides whose first failure line differs."""
+    out = {}
+    for root, run in head.items():
+        if root not in base:
+            continue
+        before = base[root].messages
+        changed = [
+            nodeid
+            for nodeid in run.failed
+            if nodeid in base[root].failed
+            and nodeid in before
+            and nodeid in run.messages
+            and before[nodeid] != run.messages[nodeid]
+        ]
+        if changed:
+            out[root] = changed
+    return out
+
+
+def unit_test_result(
+    key: str, head: dict[str, SuiteRun], base: dict[str, SuiteRun]
+) -> Result:
+    """Return PASS unless head has failures the merge base does not have."""
+    new = new_failures(base, head)
+    n_new = sum(len(ids) for ids in new.values())
+    passed = sum(run.passed for run in head.values())
+    skipped = sum(run.skipped for run in head.values())
+    failed = sum(len(run.failed) for run in head.values())
+    summary = (
+        f"{len(head)} packages: {passed} passed, {skipped} skipped, "
+        f"{failed} failed ({failed - n_new} pre-existing, {n_new} new)"
+    )
+    blocked = sorted({host for run in head.values() for host in run.blocked})
+    if blocked:
+        summary += f"; blocked network: {', '.join(blocked)}"
+    lines = [summary]
+    for root, run in head.items():
+        lines.append(
+            f"  {root}: {run.passed} passed, {len(run.failed)} failed, "
+            f"{len(new.get(root, []))} new ({run.seconds:.0f}s"
+            + (f"; base {base[root].seconds:.0f}s)" if root in base else ")")
+        )
+    if new:
+        lines.append("New failures (not failing on the merge base):")
+        lines += [f"  {nodeid}" for ids in new.values() for nodeid in ids]
+    changed = changed_failures(base, head)
+    if changed:
+        lines.append("Changed failures (failing on both, new message; not gating):")
+        for root, ids in changed.items():
+            for nodeid in ids:
+                lines.append(f"  {nodeid}")
+                lines.append(f"    base: {base[root].messages[nodeid]}")
+                lines.append(f"    head: {head[root].messages[nodeid]}")
+    return Result(key, FAIL if new else PASS, "\n".join(lines))
+
+
+def _recorder_plugins(ctx: Context, python: Path) -> Path:
+    """Install the cassette plugins once into a cached ``--target`` dir."""
+    spec = "\n".join([str(python), *RECORDER_PLUGINS])
+    target = ctx.cache / "pp" / hashlib.sha256(spec.encode()).hexdigest()[:10]
+    stamp = target / ".local-ci-ready"
+    if stamp.exists():
+        return target
+    shutil.rmtree(target, ignore_errors=True)
+    argv = [str(python), "-m", "pip", "install", "--no-deps", "--target"]
+    code, out = run_cmd(
+        [*argv, str(target), *RECORDER_PLUGINS], cwd=ctx.cache, env=ctx.env()
+    )
+    if code != 0:
+        raise LocalCiError(f"pytest plugins: {_tail(out, 10)}")
+    stamp.write_text(spec, encoding="utf-8")
+    return target
+
+
+UNIT_WORKERS_ENV = "LOCAL_CI_UNIT_WORKERS"
+_LOG_LOCK = threading.Lock()
+_OPENBB_PACKAGE = "openbb_platform/core/openbb"
+
+
+def unit_workers(env: dict[str, str] | None = None) -> int:
+    """Return the suite pool size: ``LOCAL_CI_UNIT_WORKERS`` or CPUs / 2."""
+    raw = (os.environ if env is None else env).get(UNIT_WORKERS_ENV, "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError as exc:
+            raise LocalCiError(f"{UNIT_WORKERS_ENV}={raw!r} is not an integer") from exc
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def run_pool(
+    tasks: dict[str, Callable[[], SuiteRun]], workers: int
+) -> dict[str, SuiteRun]:
+    """Run ``tasks`` on at most ``workers`` threads, keeping the key order.
+
+    A task that raises becomes an aborted suite (never excused by the base),
+    so a crash in one suite cannot drop it from the verdict.
+    """
+
+    def guarded(key: str) -> SuiteRun:
+        try:
+            return tasks[key]()
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-except
+            detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+            return SuiteRun(failed=[f"<pytest exit 127: local CI error: {detail}>"])
+
+    if workers <= 1 or len(tasks) <= 1:
+        return {key: guarded(key) for key in tasks}
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="suite")
+    try:
+        futures = {key: pool.submit(guarded, key) for key in tasks}
+        return {key: future.result() for key, future in futures.items()}
+    finally:
+        # On an interrupt, drop queued suites instead of waiting for them.
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def private_openbb(tree: Path, home: Path) -> Path | None:
+    """Copy ``tree``'s ``openbb`` package under ``home``; return its parent.
+
+    ``import openbb`` auto-builds into its own directory, rewriting
+    ``assets/reference.json`` and ``package/*.py``. Each suite imports its
+    own copy (first on ``PYTHONPATH``), so concurrent suites never read
+    another suite's half-written build or race on the checkout's files.
+    """
+    src = tree / _OPENBB_PACKAGE
+    if not (src / "__init__.py").is_file():
+        return None
+    parent = home / "pkgs"
+    shutil.copytree(
+        src,
+        parent / "openbb",
+        ignore=shutil.ignore_patterns("__pycache__", ".build.lock"),
+    )
+    return parent
+
+
+def _append_log(ctx: Context, text: str) -> None:
+    log = ctx.work / "logs" / "portfolio-unit-tests.log"
+    with _LOG_LOCK:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+def _progress(text: str) -> None:
+    with _LOG_LOCK:
+        sys.stdout.write(f"   {text}\n")
+        sys.stdout.flush()
+
+
+def warm_openbb(ctx: Context, python: Path, tree: Path, paths: list[str]) -> str:
+    """Build ``tree``'s ``openbb`` package once, before suites copy it."""
+    if not (tree / _OPENBB_PACKAGE / "__init__.py").is_file():
+        return ""
+    home = Path(tempfile.mkdtemp(prefix="ut-warm-", dir=ctx.work))
+    env = isolated_test_env(ctx.env(), home, paths, home / "unused.json")
+    start = time.monotonic()
+    code, out = run_cmd(
+        [str(python), "-c", "import openbb"],
+        cwd=tree,
+        env=env,
+        timeout=900,
+        own_console=True,
+    )
+    _append_log(ctx, f"## {tree.name} warm openbb build (exit {code})\n{out}\n")
+    seconds = time.monotonic() - start
+    _progress(f"{tree.name} openbb warm build: exit {code} ({seconds:.0f}s)")
+    if code != 0:
+        return f"{tree.name}: openbb warm build exit {code}; each suite builds its own"
+    return f"{tree.name}: openbb warm build {seconds:.0f}s"
+
+
+def base_rerun_ids(run: SuiteRun) -> list[str]:
+    """Return head's real failing node ids (not ``<pytest exit ...>`` markers)."""
+    return [nodeid for nodeid in run.failed if not nodeid.startswith("<")]
+
+
+def base_rerun_targets(tree: Path, ids: list[str]) -> list[str]:
+    """Return the files (or dirs) of ``ids`` that exist in ``tree``, in order."""
+    targets: list[str] = []
+    for nodeid in ids:
+        path = nodeid.split("::", 1)[0]
+        if path not in targets and (tree / path).exists():
+            targets.append(path)
+    return targets
+
+
+def base_plan(run: SuiteRun) -> str | None:
+    """Return what the merge base must run for a head suite.
+
+    ``"select"``: re-run only head's failing node ids, never the whole suite.
+    ``"collect"``: head collected nothing (exit 5); the base only needs
+    ``--collect-only`` to say whether it had tests. ``None``: no base run.
+    """
+    if base_rerun_ids(run):
+        return "select"
+    if run.exitstatus == NO_TESTS_COLLECTED:
+        return "collect"
+    return None
+
+
+def run_unit_suite(  # pylint: disable=too-many-arguments,too-many-locals
+    ctx: Context,
+    python: Path,
+    tree: Path,
+    root: str,
+    paths: list[str],
+    *,
+    select: list[str] | None = None,
+    collect_only: bool = False,
+) -> SuiteRun:
+    """Run one package's unit tests in ``tree`` with the isolated environment.
+
+    Each run gets its own temp HOME, report file and ``openbb`` copy.
+    ``select`` runs only those node ids (relative to ``tree``; ids whose file
+    is missing in ``tree`` are skipped); ``collect_only`` only counts tests.
+    """
+    home = Path(tempfile.mkdtemp(prefix="ut-", dir=ctx.work))
+    pythonpath = [*paths]
+    if root.startswith("openbb_platform/"):
+        pythonpath.append(str(tree / root))
+    elif root == "cli/tests":
+        pythonpath.append(str(tree / "cli"))
+    private = private_openbb(tree, home)
+    if private:
+        pythonpath.insert(0, str(private))
+    report = home / "pytest-report.json"
+    env = isolated_test_env(ctx.env(), home, pythonpath, report)
+    targets = [suite_dir(root)]
+    if select is not None:
+        targets = base_rerun_targets(tree, select)
+        if not targets:
+            return SuiteRun()
+        selection = home / "select.json"
+        selection.write_text(json.dumps(select), encoding="utf-8")
+        env["LOCAL_CI_PYTEST_SELECT"] = str(selection)
+    argv = [str(python), "-m", "pytest", *targets, "-q", "-m"]
+    argv += [UNIT_TEST_MARKS, "-p", "local_ci_pytest_plugin", "-p", "no:cacheprovider"]
+    argv += ["--continue-on-collection-errors"]
+    if collect_only:
+        argv.append("--collect-only")
+    start = time.monotonic()
+    code, out = run_cmd(
+        argv, cwd=tree, env=env, timeout=UNIT_SUITE_TIMEOUT, own_console=True
+    )
+    mode = "collect" if collect_only else "all" if select is None else "failed ids"
+    _append_log(ctx, f"## {tree.name} {root} [{mode}] (exit {code})\n{out}\n")
+    run = load_suite_report(report, code)
+    run.seconds = time.monotonic() - start
+    _progress(
+        f"{tree.name} {root} [{mode}]: exit {code}, {run.passed} passed, "
+        f"{len(run.failed)} failed, {run.seconds:.0f}s"
+    )
+    return run
+
+
+def tree_status(tree: Path) -> set[str]:
+    """Return the ``git status --porcelain`` lines of ``tree``."""
+    completed = subprocess.run(  # noqa: S603
+        ["git", "status", "--porcelain", "--untracked-files=all"],  # noqa: S607
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    return set(completed.stdout.splitlines())
+
+
+def run_suites(
+    tasks: dict[str, Callable[[], SuiteRun]], tree: Path, workers: int
+) -> tuple[dict[str, SuiteRun], list[str]]:
+    """Run suites in the pool; return the runs and files they left changed."""
+    before = tree_status(tree)
+    runs = run_pool(tasks, workers)
+    return runs, sorted(tree_status(tree) - before)
+
+
+def longest_first(roots: list[str], path: Path) -> list[str]:
+    """Order ``roots`` by their last recorded duration, longest first.
+
+    Starting the slowest suites first keeps the pool's makespan close to the
+    longest suite. Unknown suites count as slow (they start early).
+    """
+    try:
+        seconds = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seconds = {}
+    if not isinstance(seconds, dict):
+        seconds = {}
+    return sorted(roots, key=lambda root: -float(seconds.get(root, 1e9)))
+
+
+def save_durations(path: Path, runs: dict[str, SuiteRun]) -> None:
+    """Merge the head runs' durations into the cache ``longest_first`` reads."""
+    try:
+        seconds = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seconds = {}
+    if not isinstance(seconds, dict):
+        seconds = {}
+    seconds.update({root: round(run.seconds, 1) for root, run in runs.items()})
+    path.write_text(json.dumps(seconds, indent=1, sort_keys=True), encoding="utf-8")
+
+
+def no_suite_result(key: str, changed: list[str]) -> Result:
+    """Return the result when no suite ran: FAIL if code changed.
+
+    A changed ``.py`` file that no suite covers (outside
+    ``NO_SUITE_ALLOWED_PREFIXES`` and test-only paths) is a mapping gap, not
+    evidence that nothing needs testing.
+    """
+    sources = unmapped_sources(changed)
+    if sources:
+        return Result(
+            key,
+            FAIL,
+            "no unit-test suite mapped for changed sources: " + ", ".join(sources[:10]),
+        )
+    return Result(key, PASS, "no changed package has a unit-test suite")
+
+
+def _portfolio_unit_tests(  # pylint: disable=too-many-locals
+    ctx: Context, sel: Selected
+) -> Result:
+    """Run affected suites on head in a pool; re-run head's failures on the base."""
+    changed = changed_paths(ctx.repo, ctx.base, ctx.head)
+    merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
+    base_aliases = base_provider_aliases(ctx.repo, merge_base)
+    roots = [
+        root
+        for root in affected_test_packages(ctx.tree, changed, base_aliases)
+        if (ctx.tree / suite_dir(root)).is_dir()
+    ]
+    if not roots:
+        return no_suite_result(sel.key, changed)
+    gaps = unmapped_sources(changed, skip_global=True)
+    python = portfolio_python(ctx.repo)
+    if isinstance(python, str):
+        return Result(sel.key, NOT_REPRODUCIBLE, python)
+    workers = unit_workers()
+    plugin_dir = ctx.work / "ut-plugin"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(_PYTEST_PLUGIN, plugin_dir / _PYTEST_PLUGIN.name)
+    plugins = [str(plugin_dir), str(_recorder_plugins(ctx, python))]
+    editable = editable_package_dirs(python)
+
+    def paths(tree: Path) -> list[str]:
+        # Shadow the venv's editable installs (main checkout) with ``tree``.
+        return plugins + [str(tree / rel) for rel in editable if (tree / rel).is_dir()]
+
+    _progress(f"{len(roots)} suites on {workers} workers: {', '.join(roots)}")
+    notes = [warm_openbb(ctx, python, ctx.tree, paths(ctx.tree))]
+    suite = functools.partial(run_unit_suite, ctx, python)
+    durations = ctx.cache / "unit-suite-seconds.json"
+    head, touched = run_suites(
+        {
+            r: functools.partial(suite, ctx.tree, r, paths(ctx.tree))
+            for r in longest_first(roots, durations)
+        },
+        ctx.tree,
+        workers,
+    )
+    head = {root: head[root] for root in roots}
+    save_durations(durations, head)
+    base: dict[str, SuiteRun] = {}
+    plans = {root: plan for root, run in head.items() if (plan := base_plan(run))}
+    if plans:
+        with checkout(ctx.repo, merge_base, ctx.work / "ut-base") as tree:
+            notes.append(warm_openbb(ctx, python, tree, paths(tree)))
+            tasks: dict[str, Callable[[], SuiteRun]] = {
+                root: functools.partial(
+                    suite,
+                    tree,
+                    root,
+                    paths(tree),
+                    select=base_rerun_ids(head[root]) if plan == "select" else None,
+                    collect_only=plan == "collect",
+                )
+                for root, plan in plans.items()
+                if (tree / suite_dir(root)).is_dir()
+            }
+            base, base_touched = run_suites(tasks, tree, workers)
+            touched += [f"base {line}" for line in base_touched]
+    result = unit_test_result(sel.key, head, base)
+    if gaps:
+        result.status = FAIL
+        result.detail += (
+            "\nno unit-test suite mapped for changed sources: " + ", ".join(gaps[:10])
+        )
+    (ctx.cache / "last-unit-runs.json").write_text(
+        json.dumps(
+            {
+                "workers": workers,
+                "head": {root: run.__dict__ for root, run in head.items()},
+                "base": {root: run.__dict__ for root, run in base.items()},
+            },
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
+    notes = [note for note in notes if note]
+    if touched:
+        notes.append(
+            f"tests left {len(touched)} changed files in the shared checkout: "
+            + "; ".join(touched[:10])
+        )
+    if notes:
+        result.detail += "\n" + "\n".join(f"  note: {note}" for note in notes)
+    return result
+
+
 RUNNERS: dict[tuple[str, str], Callable[[Context, Selected], Result]] = {
     ("portfolio-mcp-coverage", "compare-portfolio-inventories"): _compare_inventories,
     ("portfolio-mcp-coverage", "verify-workspace-contract"): _workspace_contract,
     ("general-linting", "code-linting"): _code_linting,
     ("general-linting", "markdown-link-check"): _markdown_lint,
     ("general-linting", "json-yaml-validate"): _json_yaml,
+    ("portfolio-unit-tests", "changed-packages"): _portfolio_unit_tests,
     ("portfolio-intel-closes-syntax", "check-closes-syntax"): lambda ctx, sel: _rekey(
         run_closes_syntax(ctx.tree, ctx.head_branch, ctx.pr_body), sel
     ),
@@ -1716,8 +2717,43 @@ def run_job(ctx: Context, sel: Selected) -> Result:
         result = runner(ctx, sel)
     except LocalCiError as exc:
         result = Result(sel.key, FAIL, redact(str(exc)))
+    except Exception as exc:  # noqa: BLE001  pylint: disable=broad-except
+        # Never exit silently: an unexpected crash is this job's FAIL.
+        tail = _tail("".join(traceback.format_exception(exc)), 15)
+        result = Result(sel.key, FAIL, redact(f"local CI crashed: {exc!r}\n{tail}"))
+    except KeyboardInterrupt:
+        result = Result(
+            sel.key,
+            FAIL,
+            "interrupted (Ctrl+C/Ctrl+Break or a console control event); "
+            "gate NOT passed",
+        )
+        result.seconds = time.monotonic() - start
+        raise JobInterrupted(result) from None
     result.seconds = time.monotonic() - start
     return result
+
+
+@contextlib.contextmanager
+def break_raises_interrupt() -> Iterator[None]:
+    """Turn Ctrl+Break (Windows ``SIGBREAK``) into ``KeyboardInterrupt``.
+
+    Python's default ``SIGBREAK`` action ends the process at once, with no
+    report; raising lets the current job report FAIL and the table print.
+    """
+    sigbreak = getattr(signal, "SIGBREAK", None)
+    if sigbreak is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(sigbreak, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(sigbreak, previous)
 
 
 def _unallowed_not_reproducible(
@@ -1812,6 +2848,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-locals
     """Select, run and report the pull-request jobs."""
+    # A native crash of this process shows in Git Bash only as exit 127 (an
+    # NTSTATUS it cannot map); dump the Python stacks to stderr first.
+    faulthandler.enable()
     args = _parse_args(argv)
     repo = Path(git(args.repo, "rev-parse", "--show-toplevel"))
     base = git(repo, "rev-parse", "--verify", f"{args.base}^{{commit}}")
@@ -1859,10 +2898,15 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
                 repo, tree, work, cache, base, head, base_branch, head_branch, body
             )
             results = []
-            for sel in selected:
-                sys.stdout.write(f"-> {sel.key}\n")
-                sys.stdout.flush()
-                results.append(run_job(ctx, sel))
+            with break_raises_interrupt():
+                for sel in selected:
+                    sys.stdout.write(f"-> {sel.key}\n")
+                    sys.stdout.flush()
+                    try:
+                        results.append(run_job(ctx, sel))
+                    except JobInterrupted as exc:
+                        results.append(exc.result)
+                        break
             report = [r.__dict__ for r in results]
             (cache / "last-report.json").write_text(
                 json.dumps(report, indent=2), encoding="utf-8"
