@@ -23,9 +23,15 @@ scipy = "*"
 # pyarrow is the parquet engine the on-disk bundle store uses
 # (data/bundle.py: to_parquet / read_parquet) — required, not optional.
 pyarrow = ">=14"
-# Heavy runtime deps are intentionally declared but installed on demand during
+# pyyaml loads the reviewed Nautilus pin (adapters/nautilus/pin.py, a top-level
+# import); it was undeclared and only resolved transitively.
+pyyaml = ">=6"
+# exchange-calendars backs the session calendars (data/calendars.py: a
+# top-level import used by the bundle and every Nautilus export).
+exchange-calendars = ">=4.13"
+# Remaining heavy deps are intentionally declared but installed on demand during
 # component implementation (event-driven / vectorized engines):
-#   numba, exchange-calendars, empyrical-reloaded, pyfolio-reloaded,
+#   numba, empyrical-reloaded, pyfolio-reloaded,
 #   alphalens-reloaded, quantstats, zipline-reloaded, bt, ffn
 # See docs/designs/backtest-design/01-scaffolding.md.
 

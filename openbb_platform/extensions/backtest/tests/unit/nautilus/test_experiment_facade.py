@@ -369,7 +369,16 @@ SMALL_EXPERIMENT_ID = "aae80e0703724047ed48501704defcec28ca156e1e05d7b2655702f13
 SMALL_MATRIX_SHA = "aeb710591c644eea1cfccd4d431cd42de4d54cd9c5d4ff7f0fae050f36191c11"
 
 
-def test_experiment_run_cli_then_resume(tmp_path, capsys):
+def test_experiment_run_cli_then_resume(tmp_path, capsys, monkeypatch):
+    # The dataset manifest records the exchange_calendars version, which feeds the
+    # config id and matrix hash; freeze it to the version the golden values were
+    # recorded with so the test does not break on a calendar release.
+    real_version = ex.metadata.version
+    monkeypatch.setattr(
+        ex.metadata,
+        "version",
+        lambda name: "4.13.2" if name == "exchange_calendars" else real_version(name),
+    )
     from openbb_backtest.validation import experiment as cli
 
     argv = ["run", "--spec", str(SMALL), "--runtime", "fake", "--format", "json"]
