@@ -158,24 +158,25 @@ def _fetch_batch_quote(symbols: list[str], provider: str) -> list[dict[str, Any]
 
 
 def _fetch_recent_bars(symbols: list[str]) -> dict[str, list[Any]]:
-    """Fetch the last N 5-min bars per symbol (window sized by indicator lookback)."""
-    from openbb import obb
+    """Fetch the last N 5-min bars per symbol (window sized by indicator lookback).
 
-    return {
-        s: obb.fmp_trading.bars_intraday(
-            symbols=[s], interval="5min", provider="fmp_cached"
-        ).results
-        for s in symbols
-    }
+    Routes through ``obb.fmp_cached.equity_intraday_historical`` and maps rows to
+    ``IntradayBar`` in exchange session time (#1462).
+    """
+    from openbb_fmp_trading.core import live_data
+
+    return dict(live_data.fetch_recent_bars(symbols))
 
 
 def _fetch_session_status(exchange: str) -> Any:
-    """Fetch the live session status (is_market_open, next_close, etc.)."""
-    from openbb import obb
+    """Fetch the live session status (is_market_open, next_close, etc.).
 
-    return obb.fmp_trading.session_status(
-        exchange=exchange, provider="fmp_cached"
-    ).results
+    Uses the same ``exchange_calendars`` source as the agent ``session_status``
+    tool (#1462).
+    """
+    from openbb_fmp_trading.core import live_data
+
+    return live_data.session_status(exchange)
 
 
 def _run_techtrade_signals(plan: Any, tick: Any) -> list[Any]:
