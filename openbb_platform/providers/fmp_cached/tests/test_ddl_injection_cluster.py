@@ -30,7 +30,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-# Ensure the repo's Tools/ directory is importable for the Tools/*.py tests.
+# Ensure the repo's Tools/ directory is importable for the portfolio_utils tool tests.
 _REPO_ROOT = os.path.normpath(
     os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -39,7 +39,9 @@ _REPO_ROOT = os.path.normpath(
         "..",
     )
 )
-_TOOLS_DIR = os.path.join(_REPO_ROOT, "Tools")
+_TOOLS_DIR = os.path.join(
+    _REPO_ROOT, "openbb_platform", "tools", "portfolio_utils", "portfolio_utils"
+)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 

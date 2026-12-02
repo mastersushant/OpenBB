@@ -1840,7 +1840,7 @@ def test_fmp_cached_financial_reports_json_fetcher(credentials=test_credentials)
     cls = fmp_cached_provider.fetcher_dict["FinancialReportsJson"]
     fetcher = cls()
     assert (
-        fetcher.test({"symbol": "AAPL", "year": "2025", "period": "Q1"}, credentials)
+        fetcher.test({"symbol": "AAPL", "year": 2025, "period": "Q1"}, credentials)
         is None
     )
 
