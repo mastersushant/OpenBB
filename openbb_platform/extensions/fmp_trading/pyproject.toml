@@ -32,7 +32,9 @@ openbb-backtest = { version = "*", optional = true }
 [tool.poetry.extras]
 # agent      -> optional LLM backends for pre/post-close turns + stdio MCP server (P3)
 # xlsxwriter -> richer Excel engine, shared with techtrade[xlsxwriter] (P5)
-# validation -> backtest bridge (P6)
+# validation -> obb.fmp_trading.validate: openbb-backtest's PBO / Deflated Sharpe /
+#               verdict / WFO / CPCV primitives, imported lazily (P6)
+#   install: pip install 'openbb-fmp-trading[validation]'
 agent = ["anthropic", "mcp", "jinja2"]
 xlsxwriter = ["xlsxwriter"]
 validation = ["openbb-backtest"]
