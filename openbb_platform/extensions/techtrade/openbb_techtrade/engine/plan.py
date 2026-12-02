@@ -126,6 +126,8 @@ def _default_level_fetcher(
         raise ValueError(f"level_fetcher found no close for {symbol!r} as of {as_of}.")
     entry = Decimal(str(close))
     panel = build_indicator_panel(symbol, as_of, rows)
+    # pylint infers the pydantic dict fields as FieldInfo (false positive).
+    # pylint: disable=no-member
     atr = panel.volatility.get("atr")
     if atr is None:
         raise ValueError(
@@ -141,7 +143,12 @@ _ACCOUNT_SIZE = Decimal("100000")
 
 
 def _with_limit_entry(
-    rec: Recommendation, ema_fast: float | None, *, risk: float, preset: str
+    rec: Recommendation,
+    ema_fast: float | None,
+    *,
+    risk: float,
+    preset: str,
+    account_size: Decimal = _ACCOUNT_SIZE,
 ) -> Recommendation:
     """Return ``rec`` with the patient limit entry filled in, or unchanged if none applies.
 
@@ -158,7 +165,7 @@ def _with_limit_entry(
     if not stop < limit < entry:
         return rec
     stop_dist = limit - stop
-    shares = position_size(limit, stop, account_size=_ACCOUNT_SIZE, risk_per_trade=risk)
+    shares = position_size(limit, stop, account_size=account_size, risk_per_trade=risk)
     return rec.model_copy(
         update={
             "entry_limit_price": limit,
@@ -180,6 +187,7 @@ def build_plans(
     *,
     preset: str = "trend_follow",
     risk: float = 0.01,
+    account_size: Decimal = _ACCOUNT_SIZE,
     as_of: date | str | None = None,
     signal_fetcher: Callable[..., list[MoverSignal]] | None = None,
     level_fetcher: Callable[..., tuple] | None = None,
@@ -203,6 +211,9 @@ def build_plans(
         Named confluence preset passed to the signal chain. Defaults to ``"trend_follow"``.
     risk : float, optional
         Fraction of notional risked per trade, fed to the #76 sizing. Defaults to ``0.01``.
+    account_size : Decimal, optional
+        Abstract account notional the risk fraction is applied to (#1463). Defaults to the
+        PRD ``100000``; an intraday session passes its own equity.
     as_of : date | str | None, optional
         Requested date, snapped to a session by the signal chain. Defaults to today when ``None``.
     signal_fetcher : Callable[..., list[MoverSignal]] | None, optional
@@ -228,13 +239,23 @@ def build_plans(
         entry, atr, ema_fast = _unpack_levels(
             fetch_levels(signal.symbol, as_of=signal.as_of)
         )
-        plan = build_trade_plan(signal, entry=entry, atr=atr, risk_per_trade=risk)
+        plan = build_trade_plan(
+            signal,
+            entry=entry,
+            atr=atr,
+            risk_per_trade=risk,
+            account_size=account_size,
+        )
         # #80 delegation seam: the #77 inline ``Recommendation`` is a self-contained stub;
         # replace it with the templated builder's narrative so the plan that flows downstream
         # carries the full ``reasoning`` / ``top_factors`` / ``caveats`` story (design Q-F).
         # ``build_recommendation`` is pure / return-only, so we attach via ``model_copy``.
         recommendation = _with_limit_entry(
-            build_recommendation(plan), ema_fast, risk=risk, preset=preset
+            build_recommendation(plan),
+            ema_fast,
+            risk=risk,
+            preset=preset,
+            account_size=account_size,
         )
         plans.append(plan.model_copy(update={"recommendation": recommendation}))
         with plan_scope(plan_id_for(plan.segment, plan.symbol)):

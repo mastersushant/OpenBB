@@ -219,7 +219,11 @@ class RiskManager:
     # ------------------------------------------------------------------ G1
     def _g1(self, plan: TradePlan, tick: TickData) -> TradeDecision | None:
         """flat_by_close — no new opens after config.flat_by_close_time_et ET."""
-        cutoff_h, cutoff_m = map(int, self.config.flat_by_close_time_et.split(":"))
+        # pylint infers pydantic fields as FieldInfo (false positive).
+        cutoff_h, cutoff_m = map(
+            int,
+            self.config.flat_by_close_time_et.split(":"),  # pylint: disable=no-member
+        )
         cal = xcals.get_calendar(self.exchange)
         now_local = tick.ts.astimezone(cal.tz)
         if now_local.time() >= time(cutoff_h, cutoff_m):
@@ -276,7 +280,8 @@ class RiskManager:
     def _g4(self, plan: TradePlan, tick: TickData) -> TradeDecision | None:
         """per_symbol_cooldown — symbol in G4 cooldown after a prior stopout."""
         symbol = plan["symbol"]
-        until = self.state.cooldowns.get(symbol)
+        # pylint infers pydantic fields as FieldInfo (false positive).
+        until = self.state.cooldowns.get(symbol)  # pylint: disable=no-member
         if until is not None and tick.ts < until:
             # Ceiling-division to minutes so "14min 30s" reports as 15min, not 14.
             mins = int((until - tick.ts).total_seconds() // 60) + 1

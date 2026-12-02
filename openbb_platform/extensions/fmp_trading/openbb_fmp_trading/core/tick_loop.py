@@ -116,7 +116,10 @@ def run_tick(
             )
             events.append(signal_event)
             session.emit(signal_event)
-            plan = _build_techtrade_plan(sig, tick)
+            account_size, risk = _sizing_inputs(session)
+            plan = _build_techtrade_plan(
+                sig, tick, account_size=account_size, risk=risk
+            )
             if plan is None:  # flat signal / no orders / too little history
                 continue
             # _process_signal handles RiskManager + broker.submit + journal
@@ -223,8 +226,28 @@ def _run_techtrade_signals(plan: Any, tick: Any) -> list[Any]:
     )
 
 
-def _build_techtrade_plan(signal: Any, tick: Any) -> Any:
+def _sizing_inputs(session: Any) -> tuple[Decimal, float]:
+    """Return ``(account_size, risk_per_trade)`` for sizing this session's plans.
+
+    The account size is the risk manager's equity, the same base the G6 / G7
+    notional caps use, so sizing and caps agree. The risk fraction is the
+    session's ``RiskConfig.risk_per_trade``.
+    """
+    manager = session.risk_manager
+    return Decimal(str(manager.starting_equity)), float(manager.config.risk_per_trade)
+
+
+def _build_techtrade_plan(
+    signal: Any,
+    tick: Any,
+    *,
+    account_size: Decimal = Decimal("100000"),
+    risk: float = 0.01,
+) -> Any:
     """Build an opening plan for ``signal`` with TechTrade's plan assembly (#1463).
+
+    ``account_size`` and ``risk`` size the plan (session equity and risk
+    fraction); the defaults are TechTrade's own.
 
     Runs ``openbb_techtrade.engine.plan.build_plans`` for this one signal,
     with levels (last closed close, ATR, fast EMA) read off a TechTrade
@@ -260,6 +283,8 @@ def _build_techtrade_plan(signal: Any, tick: Any) -> Any:
     try:
         trade_plan = build_plans(
             symbols=[signal.symbol],
+            risk=risk,
+            account_size=account_size,
             signal_fetcher=lambda *_args, **_kwargs: [signal],
             level_fetcher=level_fetcher,
         )[0]

@@ -272,8 +272,10 @@ def test_run_tick_end_to_end_with_real_seams(monkeypatch):
     session = IntradaySession(
         plan=_daily_plan(["UP"]),
         journal=MagicMock(),
+        # Sized on this equity and risk fraction; small enough for the G6 cap.
         risk_manager=RiskManager(
-            config=RiskConfig(), starting_equity=Decimal("100000000")
+            config=RiskConfig(risk_per_trade=0.0005),
+            starting_equity=Decimal("1000000"),
         ),
         broker=PaperBroker(),
         bandwidth=MagicMock(),
@@ -288,3 +290,50 @@ def test_run_tick_end_to_end_with_real_seams(monkeypatch):
     assert orders and orders[0].payload["intent"] == "entry"
     fills = [e for e in events if isinstance(e, FillEvent)]
     assert fills, "the entry leg must fill against the fresh bar"
+
+
+class TestSessionSizing:
+    """Plans are sized on the session's equity and risk fraction (#1463)."""
+
+    @staticmethod
+    def _plan(tick, sig, **kwargs):
+        return tick_loop._build_techtrade_plan(sig, tick, **kwargs)
+
+    def test_shares_scale_with_session_equity(self):
+        tick = _tick({"UP": _bars("UP", 0.05)})
+        sig = TestPlanSeam._signal("UP", 0.05, tick)
+
+        default = self._plan(tick, sig)
+        small = self._plan(tick, sig, account_size=Decimal("50000"))
+        large = self._plan(tick, sig, account_size=Decimal("400000"))
+
+        qty = {
+            name: p.trade_plan.position_size
+            for name, p in (("default", default), ("small", small), ("large", large))
+        }
+        assert qty["default"] > 0
+        assert qty["large"] > qty["default"] > qty["small"] > 0
+        # Floor-division sizing: 4x equity gives ~4x shares.
+        assert abs(qty["large"] - 4 * qty["default"]) <= 4
+        assert large.orders[0].quantity == large.trade_plan.position_size
+
+    def test_shares_scale_with_risk_fraction(self):
+        tick = _tick({"UP": _bars("UP", 0.05)})
+        sig = TestPlanSeam._signal("UP", 0.05, tick)
+
+        base = self._plan(tick, sig, risk=0.01)
+        double = self._plan(tick, sig, risk=0.02)
+
+        assert double.trade_plan.position_size > base.trade_plan.position_size
+
+    def test_sizing_inputs_come_from_session_risk_manager(self):
+        from openbb_fmp_trading.core.risk_manager import RiskManager
+        from openbb_fmp_trading.models.config import RiskConfig
+
+        manager = RiskManager(
+            config=RiskConfig(risk_per_trade=0.005),
+            starting_equity=Decimal("250000"),
+        )
+        session = types.SimpleNamespace(risk_manager=manager)
+
+        assert tick_loop._sizing_inputs(session) == (Decimal("250000"), 0.005)
