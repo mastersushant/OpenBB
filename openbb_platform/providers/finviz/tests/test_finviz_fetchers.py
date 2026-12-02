@@ -1,6 +1,12 @@
 """Finviz Fetcher Tests."""
 
 import pytest
+
+pytest.importorskip(
+    "finvizfinance",
+    reason="finvizfinance is declared by openbb-finviz but not installed in this environment",
+)
+
 from openbb_core.app.service.user_service import UserService
 from openbb_finviz.models.compare_groups import FinvizCompareGroupsFetcher
 from openbb_finviz.models.equity_profile import FinvizEquityProfileFetcher
