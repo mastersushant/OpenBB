@@ -49,7 +49,7 @@ more filings failed (see Error isolation), 2 usage error.
 3. After each committed batch, `record_resume_cursor(quarter, member, last_accession)`. On restart the
    cursor accession and everything before it (file order) are skipped; a cursor that is never found is an
    error (exit 1, nothing written). A completed run appends a `bulk` row to `sec_nport_ingest_runs`, which
-   clears the cursor. `--max-runtime` and `--limit` stop early and keep the cursor.
+   clears the cursor. `--max-runtime` and `--limit` stop early and keep the cursor (it also advances past failed accessions, see below).
 4. **Headers unverified against a real SEC data set** (names written from memory; no local authoritative
    source). Each TSV is checked for its required columns (`REQUIRED_COLUMNS`); a missing one raises
    `RuntimeError` naming it, nothing is written.
@@ -60,12 +60,17 @@ more filings failed (see Error isolation), 2 usage error.
   batch write). The failure is logged, the filing skipped, and the run ends with a summary of every failed
   accession and exit 1.
 - Incremental retry: automatic. A failed accession is not in `sec_nport_filings`, so it is rediscovered next run.
-- Bulk retry: the resume cursor is frozen at the last batch committed before the first failure; later
-  batches are still upserted but do not advance it, and a failed run never clears it. The next run resumes
-  at the cursor, retries the failed accession and idempotently re-upserts the rest. A permanently bad
-  filing keeps the quarter unfinished (exit 1) while all good data is loaded; the log names it.
+- Bulk retry: the resume cursor ALWAYS advances past a failed accession, so bounded runs (`--limit`,
+  `--max-runtime`) cannot be pinned to the same window by a permanently bad filing. Each failure is first
+  recorded as a `mode='bulk-failed'` row in `sec_nport_ingest_runs` (accession in `last_accession_seen`;
+  existing table and column, no new DDL). Every run retries recorded accessions located behind the cursor
+  (retries do not count toward `--limit`), deletes the record when the retry succeeds, and gives up on an
+  accession after `MAX_FAILED_ATTEMPTS` (3) failed attempts (logged). A run with failures exits 1 and does
+  not write the completion row; once nothing fails any more the run completes normally.
 - `--max-runtime` also bounds the bulk ZIP download: the remaining time is the request timeout and is
-  re-checked between chunks. A download over budget is abandoned (temp file removed, nothing written) and
+  re-checked between chunks. A read timeout mid-stream (surfaced by `requests` as `ConnectionError`)
+  while a deadline timeout is in force counts as the deadline too; other connection errors stay errors.
+  A download over budget is abandoned (temp file removed, nothing written) and
   the run stops with exit 0 like any max-runtime stop; re-run to retry.
 5. Assumption: the holdings TSV is grouped by accession. Bulk tickers are not populated
    (see `enrich_nport_isin_tickers`, #66).

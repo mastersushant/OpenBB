@@ -69,6 +69,7 @@ class SqliteStore:
             " PRIMARY KEY(accession_number, holding_key));"
             "CREATE TABLE cur(quarter, member, accession);"
             "CREATE TABLE runs(quarter, mode);"
+            "CREATE TABLE bad(quarter, accn);"
         )
         self.etf = etf or {(CIK, SERIES)}
         self.fail_on: str | None = None
@@ -116,6 +117,22 @@ class SqliteStore:
 
     def save_cursor(self, quarter, member, accession):
         self.db.execute("INSERT INTO cur VALUES(?,?,?)", (quarter, member, accession))
+        self.db.commit()
+
+    def failed_attempts(self, quarter):
+        rows = self.db.execute(
+            "SELECT accn, COUNT(*) FROM bad WHERE quarter=? GROUP BY accn", (quarter,)
+        )
+        return dict(rows)
+
+    def record_failures(self, quarter, accessions):
+        for a in accessions:
+            self.db.execute("INSERT INTO bad VALUES(?,?)", (quarter, a))
+        self.db.commit()
+
+    def clear_failures(self, quarter, accessions):
+        for a in accessions:
+            self.db.execute("DELETE FROM bad WHERE quarter=? AND accn=?", (quarter, a))
         self.db.commit()
 
     def finish_run(self, quarter, mode, sha, fund_count, holding_count):
@@ -518,6 +535,7 @@ def test_bulk_ingests_all_and_is_idempotent():
     s = SqliteStore()
     rc, _ = _bulk_run(s)
     assert rc == 0 and s.count("f") == 5 and s.count("h") == 15
+    assert s.failed_attempts("2026Q1") == {}  # cleared once retried OK
     _bulk_run(s)
     assert s.count("f") == 5 and s.count("h") == 15
 
@@ -550,8 +568,9 @@ def test_bulk_crash_midrun_then_rerun_completes_without_duplicates():
     s.fail_on = "0001111111-26-000003"
     with patch.object(mod, "BULK_BATCH_ROWS", 1):
         rc, _ = _bulk_run(s)
-    assert rc == 1  # failed run: cursor frozen at last commit before the failure
-    assert s.get_cursor("2026Q1") == "0001111111-26-000002"
+    assert rc == 1  # failed run; cursor advances past the failure (recorded)
+    assert s.get_cursor("2026Q1") == "0001111111-26-000004"
+    assert s.failed_attempts("2026Q1") == {"0001111111-26-000003": 1}
     assert s.count("f") == 4  # accession 4 still written (idempotent), 3 isolated
     s.fail_on = None
     with patch.object(mod, "BULK_BATCH_ROWS", 1):
@@ -559,7 +578,7 @@ def test_bulk_crash_midrun_then_rerun_completes_without_duplicates():
     assert rc == 0 and s.count("f") == 5 and s.count("h") == 15
 
 
-def test_bulk_row_conversion_error_isolated_cursor_frozen_and_retried(caplog):
+def test_bulk_row_conversion_error_isolated_recorded_and_retried(caplog):
     s = SqliteStore()
     bad = "0001111111-26-000001"
     real = mod.bulk_row_to_holding
@@ -575,8 +594,9 @@ def test_bulk_row_conversion_error_isolated_cursor_frozen_and_retried(caplog):
         rc, _ = _bulk_run(s)
     assert rc == 1
     assert s.count("f") == 4 and bad in caplog.text
-    # Cursor frozen at 000000 (before the failure), not advanced to 000004.
-    assert s.get_cursor("2026Q1") == "0001111111-26-000000"
+    # Cursor advances past the failure; the failure is recorded for retry.
+    assert s.get_cursor("2026Q1") == "0001111111-26-000004"
+    assert s.failed_attempts("2026Q1") == {bad: 1}
     with patch.object(mod, "BULK_BATCH_ROWS", 1):
         rc, _ = _bulk_run(s)  # retry picks the failed accession up
     assert rc == 0 and s.count("f") == 5 and s.get_cursor("2026Q1") is None
@@ -636,6 +656,76 @@ def test_bulk_requests_timeout_becomes_deadline_stop():
             == 0
         )
     assert s.count("f") == 0
+
+
+def test_bulk_midstream_read_timeout_connection_error_is_deadline_stop():
+    import requests
+    from urllib3.exceptions import ReadTimeoutError
+
+    class Stall(FakeResp):
+        def iter_content(self, chunk_size=1 << 16):
+            yield b"a"
+            raise requests.ConnectionError(
+                ReadTimeoutError(None, None, "Read timed out")
+            )
+
+    s = SqliteStore()
+    with patch("openbb_sec.utils.sec_http.get", return_value=Stall()), patch.object(
+        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
+    ), patch.object(mod, "make_store", return_value=s):
+        rc = mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "5"])
+    assert rc == 0 and s.writes == 0
+
+
+def test_bulk_genuine_connection_error_stays_an_error():
+    import requests
+
+    class Reset(FakeResp):
+        def iter_content(self, chunk_size=1 << 16):
+            raise requests.ConnectionError("Connection reset by peer")
+            yield b""  # pragma: no cover
+
+    s = SqliteStore()
+    with patch("openbb_sec.utils.sec_http.get", return_value=Reset()), patch.object(
+        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
+    ), patch.object(mod, "make_store", return_value=s):
+        rc = mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "5"])
+    assert rc == 1
+
+
+def test_bulk_bounded_runs_progress_past_permanent_failure_and_keep_retrying():
+    s = SqliteStore()
+    bad = "0001111111-26-000000"  # first accession in the file, never converts
+    real = mod.bulk_row_to_holding
+    attempts = []
+
+    def flaky(row, isin=None):
+        if row["ACCESSION_NUMBER"] == bad:
+            attempts.append(1)
+            raise ValueError("bad row")
+        return real(row, isin)
+
+    def ids():
+        return {r[0] for r in s.db.execute("SELECT accession_number FROM f")}
+
+    with patch.object(mod, "bulk_row_to_holding", flaky):
+        rc1, _ = _bulk_run(s, ["--limit", "2"])
+        got1 = ids()
+        n1 = len(attempts)
+        rc2, _ = _bulk_run(s, ["--limit", "2"])
+        got2 = ids()
+        n2 = len(attempts)
+    assert rc1 == 1 and len(got1) == 1  # window = bad + one good
+    assert rc2 == 1 and got1 < got2 and len(got2) == 3  # moved past bad window
+    assert n2 > n1  # ...while the bad accession was retried
+    assert s.failed_attempts("2026Q1") == {bad: 2}
+    assert s.get_cursor("2026Q1") == "0001111111-26-000003"
+    with patch.object(mod, "bulk_row_to_holding", flaky):
+        rc3, _ = _bulk_run(s, ["--limit", "2"])  # 3rd (last) attempt, last good one
+        n3 = len(attempts)
+        rc4, _ = _bulk_run(s, ["--limit", "2"])  # cap reached: no more retries
+    assert rc3 == 1 and s.count("f") == 4 and s.failed_attempts("2026Q1") == {bad: 3}
+    assert rc4 == 0 and len(attempts) == n3
 
 
 def test_bulk_completed_run_clears_cursor_so_next_run_starts_fresh():

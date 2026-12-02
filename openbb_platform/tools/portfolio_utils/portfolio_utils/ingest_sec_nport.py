@@ -33,14 +33,15 @@ on. At the end a summary lists every failed accession and the process exits 1.
 * incremental: a failed filing is never written to ``sec_nport_filings``, so the
   next run's ``known_accessions`` check does not skip it -- it is rediscovered and
   retried automatically. A failed CIK (submissions error) is retried the same way.
-* bulk: the resume cursor ("everything up to here is done") is FROZEN at the last
-  batch committed before the first failure; later batches are still written
-  (idempotent upserts) but do not advance it. A failed run never clears the
-  cursor, so the next run resumes at the cursor, retries the failed accession and
-  harmlessly re-upserts the rest. A permanently bad filing therefore keeps the
-  quarter "unfinished" (exit 1 each run) while all good data is loaded; the
-  failed accessions are named in the log. Structural ZIP errors (missing member
-  or column) are not per-filing and still abort the run.
+* bulk: the resume cursor ALWAYS advances past a failed accession, so a
+  bounded run (``--limit`` / ``--max-runtime``) makes forward progress even past
+  a permanently bad filing. The failure is recorded first (a ``bulk-failed`` row
+  in ``sec_nport_ingest_runs``, accession in ``last_accession_seen``; no new
+  DDL). Each later run retries recorded accessions that sit behind the cursor
+  (retries do not use up ``--limit``), clears the record on success, and gives
+  up after ``MAX_FAILED_ATTEMPTS`` (3) failed attempts. A run with failures exits
+  1 and does not record completion (so the cursor stays); structural ZIP errors
+  (missing member or column) are not per-filing and still abort the run.
 * ``--max-runtime`` bounds the bulk ZIP download too: the remaining time is passed
   as the request timeout and checked between chunks. A download that exceeds it
   is abandoned (temp file removed, nothing written) and the run stops like any
@@ -75,6 +76,7 @@ import zipfile
 from datetime import date, datetime, timezone
 
 import requests
+from urllib3.exceptions import ReadTimeoutError as Urllib3ReadTimeout
 
 try:
     import db_target
@@ -90,6 +92,8 @@ from openbb_sec.utils.bulk_url_discovery import (
 logger = logging.getLogger("ingest_sec_nport")
 
 BULK_BATCH_ROWS = 2000
+MAX_FAILED_ATTEMPTS = 3  # bulk: attempts per accession before it is given up on
+FAILED_MODE = "bulk-failed"  # sec_nport_ingest_runs.mode; no new DDL
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{accn}.txt"
 NPORT_FORMS = ("NPORT-P", "NPORT-P/A")
@@ -268,6 +272,40 @@ class MysqlStore:
     def save_cursor(self, quarter: str, member: str, accession: str) -> None:
         """Persist the bulk resume cursor."""
         nport_index.record_resume_cursor(quarter, member, accession)
+
+    def failed_attempts(self, quarter: str) -> dict[str, int]:
+        """Failed-attempt count per accession for ``quarter`` (bulk retry state).
+
+        Stored as ``mode='bulk-failed'`` rows in ``sec_nport_ingest_runs``
+        (accession in ``last_accession_seen``), so no new DDL is needed.
+        """
+        rows = self._db().execute_query(
+            "SELECT last_accession_seen AS accn, COUNT(*) AS n "
+            "FROM sec_nport_ingest_runs WHERE quarter = %s AND mode = %s "
+            "GROUP BY last_accession_seen",
+            (quarter, FAILED_MODE),
+        )
+        return {r["accn"]: int(r["n"]) for r in rows or []}
+
+    def record_failures(self, quarter: str, accessions: list[str]) -> None:
+        """Append one failed-attempt row per accession; raises on DB error."""
+        now = _now().replace(tzinfo=None)
+        for accn in accessions:
+            self._db().execute_query(
+                "INSERT INTO sec_nport_ingest_runs "
+                "(quarter, mode, ingested_at, last_accession_seen) "
+                "VALUES (%s, %s, %s, %s)",
+                (quarter, FAILED_MODE, now, accn),
+            )
+
+    def clear_failures(self, quarter: str, accessions: list[str]) -> None:
+        """Forget failed attempts of accessions that have now been ingested."""
+        for accn in accessions:
+            self._db().execute_query(
+                "DELETE FROM sec_nport_ingest_runs "
+                "WHERE quarter = %s AND mode = %s AND last_accession_seen = %s",
+                (quarter, FAILED_MODE, accn),
+            )
 
     def finish_run(self, quarter, mode, sha, fund_count, holding_count) -> None:
         """Record a completed run (clears the bulk cursor)."""
@@ -512,6 +550,28 @@ def _remaining(deadline: float | None) -> float | None:
     return left
 
 
+def _wraps_read_timeout(exc: BaseException) -> bool:
+    """Return True when ``exc`` is or wraps (args/cause/context) a read timeout.
+
+    ``requests`` re-raises a urllib3 ``ReadTimeoutError`` hit inside
+    ``iter_content`` as ``requests.ConnectionError``, not ``requests.Timeout``.
+    """
+    seen: set[int] = set()
+    stack: list = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (Urllib3ReadTimeout, TimeoutError, requests.Timeout)):
+            return True
+        stack.extend(
+            a for a in getattr(cur, "args", ()) if isinstance(a, BaseException)
+        )
+        stack.extend(c for c in (cur.__cause__, cur.__context__) if c is not None)
+    return False
+
+
 def _download(url: str, path: str, deadline: float | None = None) -> str:
     """Download ``url`` to ``path``; abort with ``DownloadDeadlineExceeded``.
 
@@ -532,6 +592,13 @@ def _download(url: str, path: str, deadline: float | None = None) -> str:
                 fh.write(chunk)
     except requests.Timeout as exc:
         raise DownloadDeadlineExceeded(f"download timed out: {exc}") from exc
+    except requests.ConnectionError as exc:
+        # A mid-stream read timeout surfaces as ConnectionError. Only a
+        # deadline-derived timeout makes it a deadline stop; otherwise (and for
+        # any genuine connection failure) it stays an error.
+        if deadline is not None and _wraps_read_timeout(exc):
+            raise DownloadDeadlineExceeded(f"download read timed out: {exc}") from exc
+        raise
     return sha.hexdigest()
 
 
@@ -583,33 +650,55 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
     pend_h: list[tuple] = []
     totals = {"funds": 0, "holdings": 0}
     state = {"skipping": cursor is not None, "seen": False, "stopped": False}
-    failed: list[str] = []  # any entry freezes the resume cursor (see module doc)
+    attempts = store.failed_attempts(quarter)
+    # Accessions behind the cursor that failed earlier and still have attempts left.
+    retry = {a for a, n in attempts.items() if n < MAX_FAILED_ATTEMPTS}
+    for accn in sorted(set(attempts) - retry):
+        logger.error("giving up on %s after %d failed attempts", accn, attempts[accn])
+    behind: set[str] = set()  # retried accessions located behind the cursor
+    progress: dict[str, str | None] = {"last": None}  # newest non-retry accession
+    failed: list[str] = []  # failed this run (drives exit 1)
+    unsaved: list[str] = []  # failed, not yet recorded in the store
 
-    def flush(last_accn: str) -> bool:
-        """Commit the pending batch + cursor. Returns False to stop the run."""
+    def flush() -> bool:
+        """Commit the pending batch, failures and cursor. False stops the run."""
+        batch = [f[0] for f in pend_f]
         try:
-            store.write(pend_f, pend_h)
+            if pend_f:
+                store.write(pend_f, pend_h)
         except Exception as exc:  # noqa: BLE001 -- rolled back; isolate the batch
-            batch = [f[0] for f in pend_f]
             logger.error("batch write rolled back (%s): %s", ", ".join(batch), exc)
             failed.extend(batch)
+            unsaved.extend(batch)
         else:
-            # Frozen after the first failure so the resume re-tries the failed
-            # accession instead of skipping past it forever.
-            if not failed:
-                store.save_cursor(quarter, member, last_accn)
             totals["funds"] += len(pend_f)
             totals["holdings"] += len(pend_h)
+            if retry.intersection(batch):
+                store.clear_failures(quarter, sorted(retry.intersection(batch)))
         pend_f.clear()
         pend_h.clear()
+        try:
+            # Failures are recorded BEFORE the cursor passes them, so the cursor
+            # always advances and the failed accessions are retried from state.
+            store.record_failures(quarter, unsaved)
+            unsaved.clear()
+            if progress["last"] is not None:  # retries never move it backwards
+                store.save_cursor(quarter, member, progress["last"])
+        except Exception as exc:  # noqa: BLE001 -- cursor stays; re-run redoes it
+            logger.error("could not record progress at %s: %s", progress["last"], exc)
+            failed.append(str(progress["last"]))
         if deadline is not None and time.monotonic() > deadline:
-            logger.warning("max-runtime reached after %s; cursor saved", last_accn)
+            logger.warning(
+                "max-runtime reached after %s; cursor saved", progress["last"]
+            )
             state["stopped"] = True
             return False
         return True
 
     def finalize(accn: str, group: list[tuple[dict, str | None]]) -> bool:
         meta = filings[accn]
+        if accn not in behind:
+            progress["last"] = accn
         try:
             holdings = nport_parser.apply_lot_suffix(
                 [bulk_row_to_holding(r, isin) for r, isin in group]
@@ -628,10 +717,11 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
         except Exception as exc:  # noqa: BLE001 -- one bad filing never stops the run
             logger.error("conversion failed for %s: %s", accn, exc)
             failed.append(accn)
+            unsaved.append(accn)
             return True
         pend_f.append(f_row)
         pend_h.extend(h_rows)
-        return len(pend_h) < BULK_BATCH_ROWS or flush(accn)
+        return len(pend_h) < BULK_BATCH_ROWS or flush()
 
     done = 0
     cur_accn, group = None, []
@@ -643,14 +733,19 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
         if state["skipping"]:
             if accn == cursor:
                 state["seen"] = True
-                continue
-            if not state["seen"]:
-                continue
-            state["skipping"] = False
+                if accn not in retry:
+                    continue
+                behind.add(accn)
+            elif not state["seen"]:
+                if accn not in retry:
+                    continue
+                behind.add(accn)
+            else:
+                state["skipping"] = False
         if accn != cur_accn:
             if cur_accn is not None:
                 ok = finalize(cur_accn, group)
-                done += 1
+                done += cur_accn not in behind  # retries don't use up --limit
                 if not ok or (args.limit is not None and done >= args.limit):
                     cur_accn = None
                     break
@@ -665,14 +760,15 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
             "resume cursor %s not found in %s; nothing ingested", cursor, member
         )
         return 1
-    if pend_f and not state["stopped"]:
-        flush(pend_f[-1][0])
+    if (pend_f or unsaved) and not state["stopped"]:
+        flush()
     if failed:
         logger.error(
-            "bulk run finished with %d failed accession(s): %s; cursor frozen, "
-            "re-run to retry",
+            "bulk run finished with %d failed accession(s): %s; cursor advanced, "
+            "failures recorded and retried next run (max %d attempts)",
             len(failed),
             ", ".join(failed),
+            MAX_FAILED_ATTEMPTS,
         )
         print(f"  funds={totals['funds']} holdings={totals['holdings']}")  # noqa: T201
         return 1
