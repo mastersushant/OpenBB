@@ -51,23 +51,14 @@ CLOSE_INTENTS = frozenset({"CLOSE_LONG", "CLOSE_SHORT"})
 _CLOSE_SIDE = {"CLOSE_LONG": "sell", "CLOSE_SHORT": "buy_to_cover"}
 
 
-@dataclass(frozen=True, eq=False)
-class ClosePlan(Mapping[str, Any]):
-    """A position-reducing exit plan (force-close / flatten).
+class _PlanMapping(Mapping[str, Any]):
+    """Read-only Mapping view over a plan dataclass's ``_KEYS`` fields.
 
-    A Mapping (what :meth:`RiskManager.propose_trade` reads) that also
-    exposes ``symbol`` / ``intent`` / ``orders`` as attributes (what
-    ``IntradaySession._process_signal`` reads). ``position_qty`` is the
-    signed open position being closed (positive long, negative short);
-    the GX guard checks every order against it.
+    The Mapping is what :meth:`RiskManager.propose_trade` reads; the same
+    fields as attributes are what ``IntradaySession._process_signal`` reads.
     """
 
-    symbol: str
-    intent: str
-    position_qty: Decimal
-    orders: list[Any]
-
-    _KEYS = ("symbol", "intent", "position_qty", "orders")
+    _KEYS: tuple[str, ...] = ()
 
     def __getitem__(self, key: str) -> Any:
         """Return a plan field by key."""
@@ -82,6 +73,42 @@ class ClosePlan(Mapping[str, Any]):
     def __len__(self) -> int:
         """Return the number of plan fields."""
         return len(self._KEYS)
+
+
+@dataclass(frozen=True, eq=False)
+class ClosePlan(_PlanMapping):
+    """A position-reducing exit plan (force-close / flatten).
+
+    ``position_qty`` is the signed open position being closed (positive
+    long, negative short); the GX guard checks every order against it.
+    """
+
+    symbol: str
+    intent: str
+    position_qty: Decimal
+    orders: list[Any]
+
+    _KEYS = ("symbol", "intent", "position_qty", "orders")
+
+
+@dataclass(frozen=True, eq=False)
+class OpenPlan(_PlanMapping):
+    """A position-opening plan built from a TechTrade ``TradePlan`` (#1463).
+
+    ``notional`` is entry price times shares, for the G6 / G7 caps.
+    ``sector`` is ``None`` until the session resolves one (G5 then skips).
+    ``trade_plan`` keeps the full TechTrade plan for audit; it is an
+    attribute only, not a Mapping key.
+    """
+
+    symbol: str
+    intent: str
+    notional: Decimal
+    orders: list[Any]
+    sector: str | None = None
+    trade_plan: Any = None
+
+    _KEYS = ("symbol", "intent", "notional", "sector", "orders")
 
 
 def _plan_intent(plan: Any) -> Any:
