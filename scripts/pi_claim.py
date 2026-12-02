@@ -52,6 +52,7 @@ STATUS_OPTIONS = {
 
 HEARTBEAT_INTERVAL_MIN = 10
 STALE_HOURS = 2
+_COMMENTS_PER_PAGE = 100
 
 HB_MARKER_RE = re.compile(
     r"<!--\s*pi-claim:\s*owner=(?P<owner>\S+)\s+hb=(?P<hb>\S+)\s+action=(?P<action>\S+)\s*-->"
@@ -198,15 +199,25 @@ def latest_heartbeat(issue: str) -> tuple[dict | None, str | None]:
     are silently skipped, so a hostile impersonation attempt returns
     the same result as no marker at all.
     """
-    data = gh_json(
-        "api",
-        f"/repos/{REPO}/issues/{issue}/comments?per_page=100",
-    )
-    for c in reversed(data):
-        hb = _hb_marker_from_comment(c)
-        if hb is not None:
-            return hb, str(c["id"])
-    return None, None
+    # The comments API returns oldest-first and caps a page at 100, so the
+    # newest heartbeat can sit on any later page. Walk every page (stop on
+    # the first short page) and keep the last trusted marker seen. This is
+    # preferred over the Link-header "last page" shortcut because the last
+    # page may hold no trusted marker, forcing a backward walk anyway.
+    latest: tuple[dict | None, str | None] = (None, None)
+    page = 1
+    while True:
+        data = gh_json(
+            "api",
+            f"/repos/{REPO}/issues/{issue}/comments?per_page={_COMMENTS_PER_PAGE}&page={page}",
+        )
+        for c in data:
+            hb = _hb_marker_from_comment(c)
+            if hb is not None:
+                latest = (hb, str(c["id"]))
+        if len(data) < _COMMENTS_PER_PAGE:
+            return latest
+        page += 1
 
 
 def _sanitize_note(note: str | None) -> str:
