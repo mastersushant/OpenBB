@@ -1,19 +1,28 @@
 """Finviz Fetcher Tests."""
 
-import pytest
+import importlib.util
 
-pytest.importorskip(
-    "finvizfinance",
+import pytest
+from openbb_core.app.service.user_service import UserService
+
+# finvizfinance is declared by openbb-finviz but may be missing from a dev venv.
+# Skip each test (rather than the whole module) so the tests are still
+# collected; a module-level skip makes pytest exit 5 ("no tests collected").
+HAS_FINVIZFINANCE = importlib.util.find_spec("finvizfinance") is not None
+pytestmark = pytest.mark.skipif(
+    not HAS_FINVIZFINANCE,
     reason="finvizfinance is declared by openbb-finviz but not installed in this environment",
 )
 
-from openbb_core.app.service.user_service import UserService
-from openbb_finviz.models.compare_groups import FinvizCompareGroupsFetcher
-from openbb_finviz.models.equity_profile import FinvizEquityProfileFetcher
-from openbb_finviz.models.equity_screener import FinvizEquityScreenerFetcher
-from openbb_finviz.models.key_metrics import FinvizKeyMetricsFetcher
-from openbb_finviz.models.price_performance import FinvizPricePerformanceFetcher
-from openbb_finviz.models.price_target import FinvizPriceTargetFetcher
+if HAS_FINVIZFINANCE:
+    from openbb_finviz.models.compare_groups import FinvizCompareGroupsFetcher
+    from openbb_finviz.models.equity_profile import FinvizEquityProfileFetcher
+    from openbb_finviz.models.equity_screener import FinvizEquityScreenerFetcher
+    from openbb_finviz.models.key_metrics import FinvizKeyMetricsFetcher
+    from openbb_finviz.models.price_performance import (
+        FinvizPricePerformanceFetcher,
+    )
+    from openbb_finviz.models.price_target import FinvizPriceTargetFetcher
 
 test_credentials = UserService().default_user_settings.credentials.model_dump(
     mode="json"
