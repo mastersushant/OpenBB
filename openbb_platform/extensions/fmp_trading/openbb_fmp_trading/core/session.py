@@ -19,6 +19,7 @@ typos surface at import time; both patterns emit the same wire format.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -60,7 +61,7 @@ _SHORT_SIDES = frozenset({"sell", "sell_short"})
 
 
 @dataclass
-class IntradaySession:
+class IntradaySession:  # pylint: disable=too-many-instance-attributes
     """Market-hours state machine — see module docstring for chokepoint contract."""
 
     plan: DailyPlan
@@ -78,6 +79,12 @@ class IntradaySession:
     _positions: dict[str, Decimal] = field(default_factory=dict)
     #: Force-close attempts that raised; surfaced in the SessionEndEvent.
     force_close_failures: list[dict[str, str]] = field(default_factory=list)
+    #: Last known price per symbol (latest quote, else latest bar close), kept
+    #: so a tick with no bars (mid-bar) can still price a closing order (#1467).
+    _last_prices: dict[str, Decimal] = field(default_factory=dict)
+    #: GICS sector per symbol, learned from the plans that opened them, so a
+    #: close (which carries no sector) still decrements the right one (#1464).
+    _symbol_sectors: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Emit SessionStartEvent as soon as the session is constructed.
@@ -135,6 +142,49 @@ class IntradaySession:
             )
         )
 
+    def note_prices(self, tick: Any) -> None:
+        """Remember the latest known price per symbol from ``tick`` (#1467).
+
+        Bar closes are recorded first and quotes override them, so the stored
+        value is the freshest observation. Never raises on odd shapes.
+        """
+        for symbol, bars in (getattr(tick, "bars_recent", None) or {}).items():
+            price = _to_decimal(getattr(bars[-1], "close", None)) if bars else None
+            if price is not None:
+                self._last_prices[symbol] = price
+        for symbol, quote in (getattr(tick, "quotes", None) or {}).items():
+            raw = (
+                quote.get("price")
+                if isinstance(quote, dict)
+                else getattr(quote, "price", None)
+            )
+            price = _to_decimal(raw)
+            if price is not None:
+                self._last_prices[symbol] = price
+
+    def _fallback_bar(self, symbol: str, tick: Any) -> dict[str, Any]:
+        """Synthesize a flat one-price bar when the tick carries no bars (#1467).
+
+        Price: this tick's quote, else the last known price. With neither, raise
+        loudly: a closing order must never be silently dropped or guessed. The
+        force-close path records the error in ``force_close_failures`` and
+        retries next tick.
+        """
+        self.note_prices(tick)
+        price = self._last_prices.get(symbol)
+        if price is None:
+            raise RuntimeError(
+                f"no price available for {symbol} (no bars, quote or earlier "
+                "price seen this session); cannot price the order"
+            )
+        return {
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "timestamp": tick.ts,
+        }
+
     def open_positions(self) -> dict[str, Decimal]:
         """Return the non-flat signed positions (+long / -short) from booked fills."""
         return {sym: qty for sym, qty in self._positions.items() if qty != 0}
@@ -158,6 +208,43 @@ class IntradaySession:
             return
         signed = qty if side in _LONG_SIDES else -qty
         self._positions[symbol] = self._positions.get(symbol, Decimal(0)) + signed
+
+    def _note_sector(self, plan: Any) -> None:
+        """Remember the plan's sector for its symbol (else the session resolver's).
+
+        Only a resolver the session already holds is consulted (never created
+        here), so no profile fetch is triggered at fill time.
+        """
+        symbol = _plan_field(plan, "symbol")
+        if not isinstance(symbol, str) or symbol in self._symbol_sectors:
+            return
+        sector = _plan_field(plan, "sector")
+        if not isinstance(sector, str):
+            resolver = vars(self).get("_sector_resolver")
+            sector = resolver(symbol) if callable(resolver) else None
+        if isinstance(sector, str) and sector:
+            self._symbol_sectors[symbol] = sector
+
+    def _sync_sector_ledger(self) -> None:
+        """Rebuild ``RiskManager.open_positions_by_sector`` from the book (#1464).
+
+        Units are G5's own: the NUMBER of open positions (symbols with a
+        non-flat book entry) per sector, compared with
+        ``max_positions_per_sector``; not notional. Rebuilt from the book after
+        every fill, so entries add, closes (signal or force-close) subtract and
+        a sector with no open symbols is dropped. Symbols with no known sector
+        are not counted (G5 skips them).
+        """
+        ledger = getattr(self.risk_manager, "open_positions_by_sector", None)
+        if not isinstance(ledger, dict):
+            return
+        counts: dict[str, int] = {}
+        for symbol in self.open_positions():
+            sector = self._symbol_sectors.get(symbol)
+            if sector:
+                counts[sector] = counts.get(sector, 0) + 1
+        ledger.clear()
+        ledger.update(counts)
 
     def _process_signal(self, plan: Any, tick: Any) -> list[Any]:
         """Run one plan through risk and the broker (the ONLY ``broker.submit()`` caller).
@@ -220,8 +307,12 @@ class IntradaySession:
         # APPROVED path: submit every order in the plan through the broker.
         # No PlanEvent subclass — we emit one OrderEvent per order which
         # gives higher-fidelity attribution than a single plan-level event.
+        self._note_sector(plan)
         bars_for_symbol = tick.bars_recent.get(plan.symbol) or []
         latest_bar = bars_for_symbol[-1] if bars_for_symbol else None
+        if latest_bar is None and plan.orders:
+            # Non-bar-close tick (no bars): price from quote / last known (#1467).
+            latest_bar = self._fallback_bar(plan.symbol, tick)
 
         for order in plan.orders:
             fill = self.broker.submit(order, bar=latest_bar)
@@ -241,6 +332,7 @@ class IntradaySession:
             self.emit(order_event)
             if fill is not None:
                 self._book_fill(fill)
+                self._sync_sector_ledger()
                 fill_event = FillEvent(
                     ts=tick.ts,
                     session_id=self.session_id,
@@ -262,3 +354,24 @@ class IntradaySession:
                 events.append(fill_event)
                 self.emit(fill_event)
         return events
+
+
+def _plan_field(plan: Any, name: str) -> Any:
+    """Read ``name`` from a plan that may be a Mapping or an attribute object."""
+    try:
+        if isinstance(plan, Mapping):
+            return plan.get(name)
+        return getattr(plan, name, None)
+    except (KeyError, AttributeError):
+        return None
+
+
+def _to_decimal(value: Any) -> Decimal | None:
+    """Coerce a price to a positive Decimal, or None when unusable."""
+    if value is None:
+        return None
+    try:
+        out = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+    return out if out.is_finite() and out > 0 else None
