@@ -36,7 +36,9 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import faulthandler
 import fnmatch
+import functools
 import hashlib
 import itertools
 import json
@@ -44,14 +46,18 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -82,6 +88,14 @@ EXE = ".exe" if os.name == "nt" else ""
 
 class LocalCiError(RuntimeError):
     """A local CI precondition failed (bad ref, merge conflict, git error)."""
+
+
+class JobInterrupted(Exception):
+    """A job was interrupted; carries its FAIL result for the report."""
+
+    def __init__(self, result: Result) -> None:
+        super().__init__(result.detail)
+        self.result = result
 
 
 @dataclass
@@ -537,8 +551,21 @@ def run_cmd(
     cwd: Path,
     env: dict[str, str] | None = None,
     timeout: float = 3600,
+    own_console: bool = False,
 ) -> tuple[int, str]:
-    """Run ``argv``; return ``(returncode, redacted combined output)``."""
+    """Run ``argv``; return ``(returncode, redacted combined output)``.
+
+    ``own_console`` gives the child its own hidden console and process group
+    on Windows (its own session elsewhere), so a console control event a test
+    sends cannot reach local CI or the shell that started it.
+    """
+    extra: dict[str, Any] = {}
+    if own_console and os.name == "nt":
+        extra["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0) | (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    elif own_console:
+        extra["start_new_session"] = True
     try:
         completed = subprocess.run(  # noqa: S603
             argv,
@@ -550,8 +577,11 @@ def run_cmd(
             errors="replace",
             timeout=timeout,
             check=False,
+            **extra,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        return 124, redact(f"{argv[0]}: timed out after {exc.timeout:.0f}s")
+    except OSError as exc:
         return 127, redact(f"{argv[0]}: {exc}")
     return completed.returncode, redact(completed.stdout + completed.stderr)
 
@@ -2062,32 +2092,241 @@ def _recorder_plugins(ctx: Context, python: Path) -> Path:
     return target
 
 
-def run_unit_suite(
-    ctx: Context, python: Path, tree: Path, root: str, paths: list[str]
+UNIT_WORKERS_ENV = "LOCAL_CI_UNIT_WORKERS"
+_LOG_LOCK = threading.Lock()
+_OPENBB_PACKAGE = "openbb_platform/core/openbb"
+
+
+def unit_workers(env: dict[str, str] | None = None) -> int:
+    """Return the suite pool size: ``LOCAL_CI_UNIT_WORKERS`` or CPUs / 2."""
+    raw = (os.environ if env is None else env).get(UNIT_WORKERS_ENV, "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError as exc:
+            raise LocalCiError(f"{UNIT_WORKERS_ENV}={raw!r} is not an integer") from exc
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def run_pool(
+    tasks: dict[str, Callable[[], SuiteRun]], workers: int
+) -> dict[str, SuiteRun]:
+    """Run ``tasks`` on at most ``workers`` threads, keeping the key order.
+
+    A task that raises becomes an aborted suite (never excused by the base),
+    so a crash in one suite cannot drop it from the verdict.
+    """
+
+    def guarded(key: str) -> SuiteRun:
+        try:
+            return tasks[key]()
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-except
+            detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+            return SuiteRun(failed=[f"<pytest exit 127: local CI error: {detail}>"])
+
+    if workers <= 1 or len(tasks) <= 1:
+        return {key: guarded(key) for key in tasks}
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="suite")
+    try:
+        futures = {key: pool.submit(guarded, key) for key in tasks}
+        return {key: future.result() for key, future in futures.items()}
+    finally:
+        # On an interrupt, drop queued suites instead of waiting for them.
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def private_openbb(tree: Path, home: Path) -> Path | None:
+    """Copy ``tree``'s ``openbb`` package under ``home``; return its parent.
+
+    ``import openbb`` auto-builds into its own directory, rewriting
+    ``assets/reference.json`` and ``package/*.py``. Each suite imports its
+    own copy (first on ``PYTHONPATH``), so concurrent suites never read
+    another suite's half-written build or race on the checkout's files.
+    """
+    src = tree / _OPENBB_PACKAGE
+    if not (src / "__init__.py").is_file():
+        return None
+    parent = home / "pkgs"
+    shutil.copytree(
+        src,
+        parent / "openbb",
+        ignore=shutil.ignore_patterns("__pycache__", ".build.lock"),
+    )
+    return parent
+
+
+def _append_log(ctx: Context, text: str) -> None:
+    log = ctx.work / "logs" / "portfolio-unit-tests.log"
+    with _LOG_LOCK:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
+def _progress(text: str) -> None:
+    with _LOG_LOCK:
+        sys.stdout.write(f"   {text}\n")
+        sys.stdout.flush()
+
+
+def warm_openbb(ctx: Context, python: Path, tree: Path, paths: list[str]) -> str:
+    """Build ``tree``'s ``openbb`` package once, before suites copy it."""
+    if not (tree / _OPENBB_PACKAGE / "__init__.py").is_file():
+        return ""
+    home = Path(tempfile.mkdtemp(prefix="ut-warm-", dir=ctx.work))
+    env = isolated_test_env(ctx.env(), home, paths, home / "unused.json")
+    start = time.monotonic()
+    code, out = run_cmd(
+        [str(python), "-c", "import openbb"],
+        cwd=tree,
+        env=env,
+        timeout=900,
+        own_console=True,
+    )
+    _append_log(ctx, f"## {tree.name} warm openbb build (exit {code})\n{out}\n")
+    seconds = time.monotonic() - start
+    _progress(f"{tree.name} openbb warm build: exit {code} ({seconds:.0f}s)")
+    if code != 0:
+        return f"{tree.name}: openbb warm build exit {code}; each suite builds its own"
+    return f"{tree.name}: openbb warm build {seconds:.0f}s"
+
+
+def base_rerun_ids(run: SuiteRun) -> list[str]:
+    """Return head's real failing node ids (not ``<pytest exit ...>`` markers)."""
+    return [nodeid for nodeid in run.failed if not nodeid.startswith("<")]
+
+
+def base_rerun_targets(tree: Path, ids: list[str]) -> list[str]:
+    """Return the files (or dirs) of ``ids`` that exist in ``tree``, in order."""
+    targets: list[str] = []
+    for nodeid in ids:
+        path = nodeid.split("::", 1)[0]
+        if path not in targets and (tree / path).exists():
+            targets.append(path)
+    return targets
+
+
+def base_plan(run: SuiteRun) -> str | None:
+    """Return what the merge base must run for a head suite.
+
+    ``"select"``: re-run only head's failing node ids, never the whole suite.
+    ``"collect"``: head collected nothing (exit 5); the base only needs
+    ``--collect-only`` to say whether it had tests. ``None``: no base run.
+    """
+    if base_rerun_ids(run):
+        return "select"
+    if run.exitstatus == NO_TESTS_COLLECTED:
+        return "collect"
+    return None
+
+
+def run_unit_suite(  # pylint: disable=too-many-arguments,too-many-locals
+    ctx: Context,
+    python: Path,
+    tree: Path,
+    root: str,
+    paths: list[str],
+    *,
+    select: list[str] | None = None,
+    collect_only: bool = False,
 ) -> SuiteRun:
-    """Run one package's unit tests in ``tree`` with the isolated environment."""
+    """Run one package's unit tests in ``tree`` with the isolated environment.
+
+    Each run gets its own temp HOME, report file and ``openbb`` copy.
+    ``select`` runs only those node ids (relative to ``tree``; ids whose file
+    is missing in ``tree`` are skipped); ``collect_only`` only counts tests.
+    """
     home = Path(tempfile.mkdtemp(prefix="ut-", dir=ctx.work))
     pythonpath = [*paths]
     if root.startswith("openbb_platform/"):
         pythonpath.append(str(tree / root))
+    private = private_openbb(tree, home)
+    if private:
+        pythonpath.insert(0, str(private))
     report = home / "pytest-report.json"
     env = isolated_test_env(ctx.env(), home, pythonpath, report)
-    argv = [str(python), "-m", "pytest", suite_dir(root), "-q", "-m"]
+    targets = [suite_dir(root)]
+    if select is not None:
+        targets = base_rerun_targets(tree, select)
+        if not targets:
+            return SuiteRun()
+        selection = home / "select.json"
+        selection.write_text(json.dumps(select), encoding="utf-8")
+        env["LOCAL_CI_PYTEST_SELECT"] = str(selection)
+    argv = [str(python), "-m", "pytest", *targets, "-q", "-m"]
     argv += [UNIT_TEST_MARKS, "-p", "local_ci_pytest_plugin", "-p", "no:cacheprovider"]
     argv += ["--continue-on-collection-errors"]
+    if collect_only:
+        argv.append("--collect-only")
     start = time.monotonic()
-    code, out = run_cmd(argv, cwd=tree, env=env, timeout=UNIT_SUITE_TIMEOUT)
-    log = ctx.work / "logs" / "portfolio-unit-tests.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("a", encoding="utf-8") as handle:
-        handle.write(f"## {tree.name} {root} (exit {code})\n{out}\n")
+    code, out = run_cmd(
+        argv, cwd=tree, env=env, timeout=UNIT_SUITE_TIMEOUT, own_console=True
+    )
+    mode = "collect" if collect_only else "all" if select is None else "failed ids"
+    _append_log(ctx, f"## {tree.name} {root} [{mode}] (exit {code})\n{out}\n")
     run = load_suite_report(report, code)
     run.seconds = time.monotonic() - start
+    _progress(
+        f"{tree.name} {root} [{mode}]: exit {code}, {run.passed} passed, "
+        f"{len(run.failed)} failed, {run.seconds:.0f}s"
+    )
     return run
 
 
-def _portfolio_unit_tests(ctx: Context, sel: Selected) -> Result:
-    """Run changed packages' suites on head; re-run failing ones on the base."""
+def tree_status(tree: Path) -> set[str]:
+    """Return the ``git status --porcelain`` lines of ``tree``."""
+    completed = subprocess.run(  # noqa: S603
+        ["git", "status", "--porcelain", "--untracked-files=all"],  # noqa: S607
+        cwd=tree,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    return set(completed.stdout.splitlines())
+
+
+def run_suites(
+    tasks: dict[str, Callable[[], SuiteRun]], tree: Path, workers: int
+) -> tuple[dict[str, SuiteRun], list[str]]:
+    """Run suites in the pool; return the runs and files they left changed."""
+    before = tree_status(tree)
+    runs = run_pool(tasks, workers)
+    return runs, sorted(tree_status(tree) - before)
+
+
+def longest_first(roots: list[str], path: Path) -> list[str]:
+    """Order ``roots`` by their last recorded duration, longest first.
+
+    Starting the slowest suites first keeps the pool's makespan close to the
+    longest suite. Unknown suites count as slow (they start early).
+    """
+    try:
+        seconds = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seconds = {}
+    if not isinstance(seconds, dict):
+        seconds = {}
+    return sorted(roots, key=lambda root: -float(seconds.get(root, 1e9)))
+
+
+def save_durations(path: Path, runs: dict[str, SuiteRun]) -> None:
+    """Merge the head runs' durations into the cache ``longest_first`` reads."""
+    try:
+        seconds = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seconds = {}
+    if not isinstance(seconds, dict):
+        seconds = {}
+    seconds.update({root: round(run.seconds, 1) for root, run in runs.items()})
+    path.write_text(json.dumps(seconds, indent=1, sort_keys=True), encoding="utf-8")
+
+
+def _portfolio_unit_tests(  # pylint: disable=too-many-locals
+    ctx: Context, sel: Selected
+) -> Result:
+    """Run affected suites on head in a pool; re-run head's failures on the base."""
     changed = changed_paths(ctx.repo, ctx.base, ctx.head)
     roots = [
         root
@@ -2099,6 +2338,7 @@ def _portfolio_unit_tests(ctx: Context, sel: Selected) -> Result:
     python = portfolio_python(ctx.repo)
     if isinstance(python, str):
         return Result(sel.key, NOT_REPRODUCIBLE, python)
+    workers = unit_workers()
     plugin_dir = ctx.work / "ut-plugin"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(_PYTEST_PLUGIN, plugin_dir / _PYTEST_PLUGIN.name)
@@ -2109,16 +2349,61 @@ def _portfolio_unit_tests(ctx: Context, sel: Selected) -> Result:
         # Shadow the venv's editable installs (main checkout) with ``tree``.
         return plugins + [str(tree / rel) for rel in editable if (tree / rel).is_dir()]
 
-    head = {r: run_unit_suite(ctx, python, ctx.tree, r, paths(ctx.tree)) for r in roots}
+    _progress(f"{len(roots)} suites on {workers} workers: {', '.join(roots)}")
+    notes = [warm_openbb(ctx, python, ctx.tree, paths(ctx.tree))]
+    suite = functools.partial(run_unit_suite, ctx, python)
+    durations = ctx.cache / "unit-suite-seconds.json"
+    head, touched = run_suites(
+        {
+            r: functools.partial(suite, ctx.tree, r, paths(ctx.tree))
+            for r in longest_first(roots, durations)
+        },
+        ctx.tree,
+        workers,
+    )
+    head = {root: head[root] for root in roots}
+    save_durations(durations, head)
     base: dict[str, SuiteRun] = {}
-    failing = [root for root, run in head.items() if needs_base_run(run)]
-    if failing:
+    plans = {root: plan for root, run in head.items() if (plan := base_plan(run))}
+    if plans:
         merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
         with checkout(ctx.repo, merge_base, ctx.work / "ut-base") as tree:
-            for root in failing:
-                if (tree / suite_dir(root)).is_dir():
-                    base[root] = run_unit_suite(ctx, python, tree, root, paths(tree))
-    return unit_test_result(sel.key, head, base)
+            notes.append(warm_openbb(ctx, python, tree, paths(tree)))
+            tasks: dict[str, Callable[[], SuiteRun]] = {
+                root: functools.partial(
+                    suite,
+                    tree,
+                    root,
+                    paths(tree),
+                    select=base_rerun_ids(head[root]) if plan == "select" else None,
+                    collect_only=plan == "collect",
+                )
+                for root, plan in plans.items()
+                if (tree / suite_dir(root)).is_dir()
+            }
+            base, base_touched = run_suites(tasks, tree, workers)
+            touched += [f"base {line}" for line in base_touched]
+    result = unit_test_result(sel.key, head, base)
+    (ctx.cache / "last-unit-runs.json").write_text(
+        json.dumps(
+            {
+                "workers": workers,
+                "head": {root: run.__dict__ for root, run in head.items()},
+                "base": {root: run.__dict__ for root, run in base.items()},
+            },
+            indent=1,
+        ),
+        encoding="utf-8",
+    )
+    notes = [note for note in notes if note]
+    if touched:
+        notes.append(
+            f"tests left {len(touched)} changed files in the shared checkout: "
+            + "; ".join(touched[:10])
+        )
+    if notes:
+        result.detail += "\n" + "\n".join(f"  note: {note}" for note in notes)
+    return result
 
 
 RUNNERS: dict[tuple[str, str], Callable[[Context, Selected], Result]] = {
@@ -2175,8 +2460,43 @@ def run_job(ctx: Context, sel: Selected) -> Result:
         result = runner(ctx, sel)
     except LocalCiError as exc:
         result = Result(sel.key, FAIL, redact(str(exc)))
+    except Exception as exc:  # noqa: BLE001  pylint: disable=broad-except
+        # Never exit silently: an unexpected crash is this job's FAIL.
+        tail = _tail("".join(traceback.format_exception(exc)), 15)
+        result = Result(sel.key, FAIL, redact(f"local CI crashed: {exc!r}\n{tail}"))
+    except KeyboardInterrupt:
+        result = Result(
+            sel.key,
+            FAIL,
+            "interrupted (Ctrl+C/Ctrl+Break or a console control event); "
+            "gate NOT passed",
+        )
+        result.seconds = time.monotonic() - start
+        raise JobInterrupted(result) from None
     result.seconds = time.monotonic() - start
     return result
+
+
+@contextlib.contextmanager
+def break_raises_interrupt() -> Iterator[None]:
+    """Turn Ctrl+Break (Windows ``SIGBREAK``) into ``KeyboardInterrupt``.
+
+    Python's default ``SIGBREAK`` action ends the process at once, with no
+    report; raising lets the current job report FAIL and the table print.
+    """
+    sigbreak = getattr(signal, "SIGBREAK", None)
+    if sigbreak is None or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(sigbreak, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(sigbreak, previous)
 
 
 def _unallowed_not_reproducible(
@@ -2271,6 +2591,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-locals
     """Select, run and report the pull-request jobs."""
+    # A native crash of this process shows in Git Bash only as exit 127 (an
+    # NTSTATUS it cannot map); dump the Python stacks to stderr first.
+    faulthandler.enable()
     args = _parse_args(argv)
     repo = Path(git(args.repo, "rev-parse", "--show-toplevel"))
     base = git(repo, "rev-parse", "--verify", f"{args.base}^{{commit}}")
@@ -2318,10 +2641,15 @@ def main(argv: list[str] | None = None) -> int:  # pylint: disable=too-many-loca
                 repo, tree, work, cache, base, head, base_branch, head_branch, body
             )
             results = []
-            for sel in selected:
-                sys.stdout.write(f"-> {sel.key}\n")
-                sys.stdout.flush()
-                results.append(run_job(ctx, sel))
+            with break_raises_interrupt():
+                for sel in selected:
+                    sys.stdout.write(f"-> {sel.key}\n")
+                    sys.stdout.flush()
+                    try:
+                        results.append(run_job(ctx, sel))
+                    except JobInterrupted as exc:
+                        results.append(exc.result)
+                        break
             report = [r.__dict__ for r in results]
             (cache / "last-report.json").write_text(
                 json.dumps(report, indent=2), encoding="utf-8"

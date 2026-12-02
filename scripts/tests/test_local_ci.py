@@ -6,11 +6,14 @@ real workflows, installs packages, or touches the network.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1428,3 +1431,326 @@ def test_pytest_plugin_blocks_curl_cffi_sessions(tmp_path: Path) -> None:
     )
     assert data["passed"] == 3
     assert data["blocked"] == ["example.invalid", "192.0.2.1"]
+
+
+# ---------------------------------------------------------------------------
+# #1460 speed-up: base re-runs only head's failing ids; suites run in a pool
+# ---------------------------------------------------------------------------
+
+
+def test_base_plan_selects_failing_ids_or_collects_on_exit_5() -> None:
+    """Failures re-run by id on the base; exit 5 only collects there."""
+    failing = local_ci.SuiteRun(failed=["a/tests/test_x.py::test_y", "<pytest exit 2>"])
+    assert local_ci.base_plan(failing) == "select"
+    assert local_ci.base_rerun_ids(failing) == ["a/tests/test_x.py::test_y"]
+    empty = local_ci.SuiteRun(exitstatus=local_ci.NO_TESTS_COLLECTED)
+    assert local_ci.base_plan(empty) == "collect"
+    assert local_ci.base_plan(local_ci.SuiteRun(passed=3)) is None
+    # An aborted head with no real ids needs no base run: it fails regardless.
+    assert local_ci.base_plan(local_ci.SuiteRun(failed=["<pytest exit 4>"])) is None
+
+
+def test_base_rerun_targets_keep_existing_files_once(tmp_path: Path) -> None:
+    """Base targets are the failing ids' files that exist on the base."""
+    (tmp_path / "pkg" / "tests").mkdir(parents=True)
+    (tmp_path / "pkg" / "tests" / "test_a.py").write_text("", encoding="utf-8")
+    ids = [
+        "pkg/tests/test_a.py::test_one[x-1]",
+        "pkg/tests/test_a.py::TestK::test_two",
+        "pkg/tests/test_new_on_head.py::test_three",
+        "pkg/tests",
+    ]
+    assert local_ci.base_rerun_targets(tmp_path, ids) == [
+        "pkg/tests/test_a.py",
+        "pkg/tests",
+    ]
+
+
+def _suite_ctx(tmp_path: Path) -> local_ci.Context:
+    work = tmp_path / "work"
+    work.mkdir()
+    return local_ci.Context(
+        tmp_path, tmp_path / "tree", work, tmp_path / "cache", "b", "h", "p", "f", None
+    )
+
+
+def _suite_tree(tmp_path: Path) -> Path:
+    tests = tmp_path / "tree" / "Analysis" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "test_a.py").write_text(
+        textwrap.dedent("""
+            import pytest
+
+
+            def test_ok():
+                pass
+
+
+            def test_bad():
+                assert False
+
+
+            @pytest.mark.parametrize("n", [1, 2])
+            def test_param(n):
+                assert n == 1
+            """),
+        encoding="utf-8",
+    )
+    return tmp_path / "tree"
+
+
+def test_run_unit_suite_base_rerun_runs_only_the_selected_ids(tmp_path: Path) -> None:
+    """The base re-run executes exactly head's failing ids, not the suite."""
+    ctx = _suite_ctx(tmp_path)
+    tree = _suite_tree(tmp_path)
+    python = Path(sys.executable)
+    paths = [str(ROOT / "scripts")]
+    full = local_ci.run_unit_suite(ctx, python, tree, "Analysis", paths)
+    assert full.passed == 2
+    assert sorted(full.failed) == [
+        "Analysis/tests/test_a.py::test_bad",
+        "Analysis/tests/test_a.py::test_param[2]",
+    ]
+    ids = ["Analysis/tests/test_a.py::test_param[2]"]
+    subset = local_ci.run_unit_suite(ctx, python, tree, "Analysis", paths, select=ids)
+    assert subset.collected == 1
+    assert subset.passed == 0
+    assert subset.failed == ids
+    missing = local_ci.run_unit_suite(
+        ctx, python, tree, "Analysis", paths, select=["Analysis/tests/gone.py::t"]
+    )
+    assert missing == local_ci.SuiteRun()
+
+
+def test_run_unit_suite_collect_only_counts_without_running(tmp_path: Path) -> None:
+    """The exit-5 base check collects (``--collect-only``) without running."""
+    ctx = _suite_ctx(tmp_path)
+    tree = _suite_tree(tmp_path)
+    run = local_ci.run_unit_suite(
+        ctx,
+        Path(sys.executable),
+        tree,
+        "Analysis",
+        [str(ROOT / "scripts")],
+        collect_only=True,
+    )
+    assert run.collected == 4
+    assert run.passed == 0
+    assert not run.failed
+
+
+def test_selected_base_run_still_flags_head_only_failures() -> None:
+    """A failing id that passes in the base subset run is new; others are not."""
+    head = {
+        "pkg": local_ci.SuiteRun(
+            failed=["pkg/tests/test_a.py::old", "pkg/tests/test_a.py::new"]
+        )
+    }
+    base = {"pkg": local_ci.SuiteRun(failed=["pkg/tests/test_a.py::old"], collected=2)}
+    assert local_ci.new_failures(base, head) == {"pkg": ["pkg/tests/test_a.py::new"]}
+
+
+def test_pytest_plugin_reports_ids_relative_to_the_checkout(tmp_path: Path) -> None:
+    """Ids stay checkout-relative when a package ini moves pytest's rootdir."""
+    pkg = tmp_path / "pkg"
+    (pkg / "tests").mkdir(parents=True)
+    (pkg / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (pkg / "tests" / "test_b.py").write_text(
+        "def test_fail():\n    assert False\n\n\ndef test_ok():\n    pass\n",
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+    selection = tmp_path / "select.json"
+    selection.write_text(json.dumps(["pkg/tests/test_b.py::test_fail"]), "utf-8")
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "scripts"),
+        "LOCAL_CI_PYTEST_REPORT": str(report),
+    }
+    argv = [sys.executable, "-m", "pytest", "-q", "-p", "local_ci_pytest_plugin"]
+    argv += ["-p", "no:cacheprovider", "pkg/tests"]
+    for extra, passed in (({}, 1), ({"LOCAL_CI_PYTEST_SELECT": str(selection)}, 0)):
+        completed = subprocess.run(  # noqa: S603
+            argv,
+            cwd=tmp_path,
+            env={**env, **extra},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert completed.returncode == 1, completed.stdout + completed.stderr
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert data["failed"] == ["pkg/tests/test_b.py::test_fail"]
+        assert data["passed"] == passed
+
+
+def test_cwd_nodeid_maps_rootdir_ids_to_the_checkout(tmp_path: Path) -> None:
+    """Rootdir-relative ids become checkout-relative."""
+    import local_ci_pytest_plugin as plugin  # pylint: disable=import-outside-toplevel
+
+    root = str(tmp_path / "pkg")
+    assert (
+        plugin.cwd_nodeid("tests/test_a.py::T::t[x::y]", root, str(tmp_path))
+        == "pkg/tests/test_a.py::T::t[x::y]"
+    )
+    assert plugin.cwd_nodeid("<collection>", "", str(tmp_path)) == "<collection>"
+    # Outside the checkout: keep pytest's id.
+    assert plugin.cwd_nodeid("t.py::t", str(tmp_path), root) == "t.py::t"
+
+
+def test_unit_workers_default_half_the_cpus_and_env_override(monkeypatch) -> None:
+    """The pool defaults to CPUs / 2; the env var overrides it."""
+    monkeypatch.setattr(local_ci.os, "cpu_count", lambda: 24)
+    assert local_ci.unit_workers({}) == 12
+    monkeypatch.setattr(local_ci.os, "cpu_count", lambda: 1)
+    assert local_ci.unit_workers({}) == 1
+    assert local_ci.unit_workers({local_ci.UNIT_WORKERS_ENV: "3"}) == 3
+    assert local_ci.unit_workers({local_ci.UNIT_WORKERS_ENV: "0"}) == 1
+    with pytest.raises(local_ci.LocalCiError):
+        local_ci.unit_workers({local_ci.UNIT_WORKERS_ENV: "many"})
+
+
+def test_run_pool_bounds_concurrency_and_keeps_order() -> None:
+    """At most ``workers`` suites run at once; results keep the input order."""
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+
+    def task(n: int) -> local_ci.SuiteRun:
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(0.05)
+        with lock:
+            state["active"] -= 1
+        return local_ci.SuiteRun(passed=n)
+
+    tasks = {f"s{n}": functools.partial(task, n) for n in range(8)}
+    runs = local_ci.run_pool(tasks, 3)
+    assert list(runs) == [f"s{n}" for n in range(8)]
+    assert [run.passed for run in runs.values()] == list(range(8))
+    assert state["peak"] == 3
+
+
+def test_run_pool_turns_a_crashing_suite_into_an_aborted_run() -> None:
+    """A suite whose runner raises is an aborted (always failing) run."""
+
+    def boom() -> local_ci.SuiteRun:
+        raise OSError("disk full")
+
+    for workers in (1, 2):
+        runs = local_ci.run_pool({"ok": local_ci.SuiteRun, "bad": boom}, workers)
+        assert runs["ok"] == local_ci.SuiteRun()
+        assert runs["bad"].failed[0].startswith("<pytest exit 127: local CI error")
+        # Aborted markers are never excused by the base.
+        base = {"bad": local_ci.SuiteRun(failed=list(runs["bad"].failed))}
+        assert local_ci.new_failures(base, {"bad": runs["bad"]})
+
+
+def test_private_openbb_copies_keep_suite_builds_out_of_the_checkout(
+    tmp_path: Path,
+) -> None:
+    """Each suite's ``openbb`` auto-build writes only to its own copy."""
+    src = tmp_path / "tree" / "openbb_platform" / "core" / "openbb"
+    (src / "assets").mkdir(parents=True)
+    (src / "__pycache__").mkdir()
+    (src / "__init__.py").write_text("", encoding="utf-8")
+    (src / "assets" / "reference.json").write_text("{}", encoding="utf-8")
+    copies = []
+    for name in ("a", "b"):
+        parent = local_ci.private_openbb(tmp_path / "tree", tmp_path / name)
+        assert parent == tmp_path / name / "pkgs"
+        copy = parent / "openbb"
+        assert not (copy / "__pycache__").exists()
+        (copy / "assets" / "reference.json").write_text(name, encoding="utf-8")
+        copies.append(copy)
+    assert (src / "assets" / "reference.json").read_text(encoding="utf-8") == "{}"
+    assert [
+        (c / "assets" / "reference.json").read_text(encoding="utf-8") for c in copies
+    ] == ["a", "b"]
+    assert local_ci.private_openbb(tmp_path / "none", tmp_path / "c") is None
+
+
+def test_run_unit_suite_puts_its_private_openbb_first(tmp_path: Path) -> None:
+    """A suite imports its own ``openbb`` copy, never the shared checkout's."""
+    ctx = _suite_ctx(tmp_path)
+    tree = tmp_path / "tree"
+    src = tree / "openbb_platform" / "core" / "openbb"
+    src.mkdir(parents=True)
+    (src / "__init__.py").write_text("", encoding="utf-8")
+    tests = tree / "Analysis" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "test_where.py").write_text(
+        textwrap.dedent("""
+            from pathlib import Path
+
+            import openbb
+
+
+            def test_private_copy(tmp_path):
+                here = Path(openbb.__file__).resolve()
+                assert "openbb_platform" not in here.parts
+                (here.parent / "built.txt").write_text("x")
+            """),
+        encoding="utf-8",
+    )
+    paths = [str(ROOT / "scripts"), str(tree / "openbb_platform" / "core")]
+    run = local_ci.run_unit_suite(ctx, Path(sys.executable), tree, "Analysis", paths)
+    assert (run.passed, run.failed) == (1, [])
+    assert not (src / "built.txt").exists()
+
+
+def test_longest_first_orders_by_cached_durations(tmp_path: Path) -> None:
+    """Suites start longest first; unknown suites first of all."""
+    cache = tmp_path / "seconds.json"
+    roots = ["a", "b", "c", "new"]
+    assert local_ci.longest_first(roots, cache) == roots
+    local_ci.save_durations(
+        cache,
+        {
+            "a": local_ci.SuiteRun(seconds=5),
+            "b": local_ci.SuiteRun(seconds=700),
+            "c": local_ci.SuiteRun(seconds=60),
+        },
+    )
+    assert local_ci.longest_first(roots, cache) == ["new", "b", "c", "a"]
+
+
+def test_run_job_reports_crashes_and_interrupts_as_fail(monkeypatch) -> None:
+    """A crash or interrupt is a reported FAIL, never a silent exit."""
+    workflow = local_ci.Workflow.__new__(local_ci.Workflow)
+    workflow.stem = "crash-test"
+    sel = local_ci.Selected.__new__(local_ci.Selected)
+    sel.workflow, sel.job_id, sel.matrix, sel.triggered = workflow, "job", {}, True
+
+    def crash(_ctx, _sel):
+        raise ValueError("boom")
+
+    def interrupt(_ctx, _sel):
+        raise KeyboardInterrupt
+
+    key = ("crash-test", "job")
+    monkeypatch.setitem(local_ci.RUNNERS, key, crash)
+    result = local_ci.run_job(None, sel)  # type: ignore[arg-type]
+    assert result.status == local_ci.FAIL
+    assert "local CI crashed: ValueError('boom')" in result.detail
+    monkeypatch.setitem(local_ci.RUNNERS, key, interrupt)
+    with pytest.raises(local_ci.JobInterrupted) as caught:
+        local_ci.run_job(None, sel)  # type: ignore[arg-type]
+    assert caught.value.result.status == local_ci.FAIL
+    assert "gate NOT passed" in caught.value.result.detail
+
+
+def test_run_cmd_own_console_runs_and_reports_timeouts(tmp_path: Path) -> None:
+    """Suites run on their own console; a timeout is exit 124, not 127."""
+    code, out = local_ci.run_cmd(
+        [sys.executable, "-c", "print('hi')"], cwd=tmp_path, own_console=True
+    )
+    assert (code, out.strip()) == (0, "hi")
+    code, out = local_ci.run_cmd(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        cwd=tmp_path,
+        timeout=0.5,
+        own_console=True,
+    )
+    assert code == 124
+    assert "timed out" in out

@@ -14,7 +14,11 @@ things:
 * writes the outcome (pass/skip/collected counts, the node ids of failed tests
   and collection errors with the first line of each failure, and the hosts it
   refused) as JSON to the path in ``LOCAL_CI_PYTEST_REPORT``, so local CI can
-  diff head against the base.
+  diff head against the base. Node ids are relative to the working directory
+  (the checkout root), not to pytest's rootdir, so head and base runs compare
+  even when a package's ini file moves the rootdir;
+* when ``LOCAL_CI_PYTEST_SELECT`` names a JSON list of such node ids, keeps
+  only those tests (local CI re-runs just head's failures on the merge base).
 """
 
 from __future__ import annotations
@@ -171,7 +175,29 @@ def _message(report: Any) -> str:
     return normalize_message(text, roots)
 
 
+_ROOTPATH: list[str] = []
+
+
+def cwd_nodeid(nodeid: str, rootpath: str, cwd: str) -> str:
+    """Return ``nodeid`` (relative to ``rootpath``) relative to ``cwd``."""
+    path, sep, rest = nodeid.partition("::")
+    if not rootpath or not path:
+        return nodeid
+    try:
+        rel = os.path.relpath(os.path.join(rootpath, path), cwd)
+    except ValueError:  # another drive
+        return nodeid
+    if rel.startswith(".."):
+        return nodeid
+    return rel.replace(os.sep, "/") + sep + rest
+
+
+def _id(nodeid: str) -> str:
+    return cwd_nodeid(nodeid, _ROOTPATH[0] if _ROOTPATH else "", os.getcwd())
+
+
 def _fail(nodeid: str, report: Any = None) -> None:
+    nodeid = _id(nodeid)
     if nodeid not in _STATE["failed"]:
         _STATE["failed"].append(nodeid)
         if report is not None:
@@ -188,6 +214,28 @@ def pytest_configure(config: Any) -> None:
     """Register the markers local CI's ``-m`` expression names."""
     for name in EXCLUDED_MARKERS:
         config.addinivalue_line("markers", f"{name}: deselected by local CI")
+    _ROOTPATH[:] = [str(config.rootpath)]
+
+
+def selected_ids() -> set[str] | None:
+    """Return the node ids ``LOCAL_CI_PYTEST_SELECT`` keeps, or None (all)."""
+    path = os.environ.get("LOCAL_CI_PYTEST_SELECT")
+    if not path:
+        return None
+    with open(path, encoding="utf-8") as handle:
+        return set(json.load(handle))
+
+
+def pytest_collection_modifyitems(config: Any, items: list[Any]) -> None:
+    """Keep only the selected node ids (base re-runs of head's failures)."""
+    wanted = selected_ids()
+    if wanted is None:
+        return
+    keep = [item for item in items if _id(item.nodeid) in wanted]
+    dropped = [item for item in items if _id(item.nodeid) not in wanted]
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+    items[:] = keep
 
 
 def pytest_collectreport(report: Any) -> None:
@@ -211,7 +259,9 @@ def pytest_runtest_logreport(report: Any) -> None:
         _STATE["skipped"] += 1
 
 
-def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:  # noqa: ARG001
+def pytest_sessionfinish(  # pylint: disable=unused-argument
+    session: Any, exitstatus: Any  # noqa: ARG001
+) -> None:
     """Write the JSON report."""
     path = os.environ.get("LOCAL_CI_PYTEST_REPORT")
     if not path:
