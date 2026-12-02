@@ -26,6 +26,9 @@ pyarrow = ">=14"
 # pyyaml loads the reviewed Nautilus pin (adapters/nautilus/pin.py, a top-level
 # import); it was undeclared and only resolved transitively.
 pyyaml = ">=6"
+# exchange-calendars backs the session calendars (data/calendars.py: a
+# top-level import used by the bundle and every Nautilus export).
+exchange-calendars = "*"
 # Heavy runtime deps are intentionally declared but installed on demand during
 # component implementation (event-driven / vectorized engines):
 #   numba, exchange-calendars, empyrical-reloaded, pyfolio-reloaded,
