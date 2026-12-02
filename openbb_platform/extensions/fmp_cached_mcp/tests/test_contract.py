@@ -108,3 +108,11 @@ def test_public_api_used_by_the_fmp_cached_provider():
     ):
         assert name in params
     assert callable(Store.put_feed_items)
+
+
+def test_is_error_body_treats_deeply_nested_json_as_error_body() -> None:
+    """A RecursionError from json.loads is an unparseable body, not a crash (#1424)."""
+    from openbb_fmp_cached_mcp import service
+
+    body = b"[" * 100000 + b"]" * 100000
+    assert service.is_error_body("x", body) is True

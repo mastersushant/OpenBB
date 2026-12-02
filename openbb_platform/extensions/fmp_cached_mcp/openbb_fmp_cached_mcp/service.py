@@ -115,6 +115,8 @@ def is_error_body(path: str, body: bytes) -> bool:
     FMP and its CDN can answer 200 with an error object or an HTML page. Such
     a body is rendered as sent but never stored, so it cannot be served as
     ``cached`` forever. The 10-K xlsx endpoint is binary by design.
+    A body that cannot be parsed, including one nested deeply enough to raise
+    ``RecursionError``, counts as an error body.
     """
     if path.endswith("-xlsx"):
         return False
@@ -123,7 +125,7 @@ def is_error_body(path: str, body: bytes) -> bool:
         text = text[1:]
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError, TypeError):
         return True
     return isinstance(parsed, dict) and any(
         isinstance(parsed.get(k), str) for k in _ERROR_KEYS
