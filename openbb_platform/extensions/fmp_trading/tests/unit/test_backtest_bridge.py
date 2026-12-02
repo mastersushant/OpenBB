@@ -218,6 +218,55 @@ def test_real_techtrade_scorer_end_to_end():
     assert rep.verdict in {"robust", "fragile", "overfit"}
 
 
+@requires_bt
+def test_equivalent_threshold_spellings_hash_identically():
+    t = bb.THRESHOLD_GRID[1]
+    a = run(bridge(), entry_threshold=Decimal(str(t)))
+    b = run(bridge(), entry_threshold=Decimal(str(t)) * Decimal("1.00"))
+    c = run(bridge(), entry_threshold=Decimal(f"{t:.4f}"))
+    assert str(Decimal(f"{t:.4f}")) != str(t) or str(b.entry_threshold if False else t)
+    assert a.config_hash == b.config_hash == c.config_hash
+
+
+@requires_bt
+def test_tuned_file_does_not_change_inputs_or_hash(tmp_path, monkeypatch):
+    pytest.importorskip("openbb_techtrade")
+    import json
+    from dataclasses import asdict, replace
+
+    from openbb_techtrade.engine.indicators import DEFAULT_CONFIG
+    from openbb_techtrade.tuning import tuned_defaults as td
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    tuned = tmp_path / ".openbb_platform" / "techtrade_tuned.json"
+    monkeypatch.setattr(td, "TUNED_PATH", tuned)
+
+    bars = make_bars(n_sessions=9, seed=3)
+    base = run(bridge(bars, score_fn=None), method="wfo")
+
+    seg = td.segment_for_symbol("SYN") or td.segment_for_symbol("AAPL")
+    assert seg, "need a segment for the fallback resolver"
+    monkeypatch.setattr(td, "segment_for_symbol", lambda _s: seg)
+    odd = replace(DEFAULT_CONFIG, rsi_length=DEFAULT_CONFIG.rsi_length + 5)
+    tuned.parent.mkdir(parents=True, exist_ok=True)
+    tuned.write_text(
+        json.dumps(
+            {
+                "schema_version": td.SCHEMA_VERSION,
+                "segments": {
+                    seg: {"config": asdict(odd), "meta": {"verdict": "robust"}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert td.lookup_tuned_for_symbol("SYN") == odd  # the trap is armed
+    with_file = run(bridge(bars, score_fn=None), method="wfo")
+    assert with_file == base
+    assert with_file.config_hash == base.config_hash
+
+
 class _FakeRow:
     """Attribute record shaped like FMPCachedEquityIntradayHistoricalData."""
 

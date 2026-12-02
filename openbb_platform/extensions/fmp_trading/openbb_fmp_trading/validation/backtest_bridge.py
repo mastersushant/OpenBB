@@ -33,6 +33,7 @@ import json
 import math
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -116,6 +117,21 @@ def _require_validation() -> Any:
     return bt
 
 
+def resolve_indicator_config(
+    preset: str,  # pylint: disable=unused-argument
+) -> Any:
+    """Deterministic indicator config for ``preset`` (never the user-local tuned file).
+
+    Presets only reweight the confluence votes; their indicator periods are
+    techtrade's shipped ``DEFAULT_CONFIG``. Passing it explicitly stops
+    ``build_indicator_panel`` consulting ``~/.openbb_platform/techtrade_tuned.json``,
+    which would make results machine-dependent and in-sample.
+    """
+    from openbb_techtrade.engine.indicators import DEFAULT_CONFIG
+
+    return DEFAULT_CONFIG
+
+
 def techtrade_score(
     preset: str, symbol: str, rows: list[dict[str, float]], as_of: date
 ) -> float:
@@ -124,7 +140,9 @@ def techtrade_score(
     from openbb_techtrade.engine.indicators import build_indicator_panel
     from openbb_techtrade.strategies.presets import resolve_preset
 
-    panel = build_indicator_panel(symbol, as_of, rows)
+    panel = build_indicator_panel(
+        symbol, as_of, rows, config=resolve_indicator_config(preset)
+    )
     score, _votes = composite_score(panel, weights=resolve_preset(preset))
     return float(score)
 
@@ -319,6 +337,14 @@ class BacktestBridge:
         return sessions, matrix
 
     @staticmethod
+    def _indicator_config_payload(preset: str) -> Any:
+        """Return the resolved indicator config for the hash (``None`` if techtrade is absent)."""
+        try:
+            return asdict(resolve_indicator_config(preset))
+        except ImportError:
+            return None
+
+    @staticmethod
     def _config_hash(payload: Mapping[str, Any]) -> str:
         blob = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode()).hexdigest()[:16]
@@ -457,7 +483,8 @@ class BacktestBridge:
                     "interval": INTERVAL,
                     "provider": self.provider,
                     "grid": [str(t) for t in THRESHOLD_GRID],
-                    "entry_threshold": str(entry_threshold),
+                    "entry_threshold": str(THRESHOLD_GRID[cand]),
+                    "indicator_config": self._indicator_config_payload(preset),
                     "lookback": SIGNAL_LOOKBACK_BARS,
                 }
             ),
