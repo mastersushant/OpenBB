@@ -481,3 +481,121 @@ def test_techtrade_plan_carries_its_exit_legs():
     assert {"exit_stop", "exit_target"} <= set(intents)
     assert all(o.side == "sell" for o in plan.exit_orders)
     assert plan.time_stop_bars == plan.trade_plan.recommendation.time_stop_bars
+
+
+# ------------------------------------------- re-entry on a held symbol (G8)
+
+
+def _assert_bracket_intact(session):
+    bracket = session.brackets()["MSFT"]
+    assert sorted(bracket.legs) == ["exit_stop", "exit_target"]
+    assert all(leg.quantity == QTY for leg in bracket.legs.values())
+    return bracket
+
+
+def _later_tick():
+    return _tick(T0 + 2 * BAR, [ENTRY_BAR, _bar(1, "100", "101", "99", "100")])
+
+
+def test_second_long_on_held_symbol_is_vetoed_and_bracket_intact():
+    session = _session()
+    _enter(session)
+    assert session.risk_manager.open_positions_by_symbol == {"MSFT": QTY}
+    before = _assert_bracket_intact(session)
+
+    events = session._process_signal(_open_plan(), _later_tick())
+
+    assert [e.event_type for e in events] == ["veto"]
+    assert events[0].payload["reason_code"] == "G8"
+    assert session.open_positions() == {"MSFT": QTY}
+    assert _assert_bracket_intact(session) is before
+    # The original stop still protects the whole position.
+    fills = _fills(_step(session, _bar(1, "98", "99", "94", "95")))
+    assert [(f["side"], f["fill_qty"]) for f in fills] == [("sell", "10")]
+    assert session.open_positions() == {}
+    assert session.risk_manager.open_positions_by_symbol == {}
+
+
+def test_short_signal_on_held_long_is_vetoed_and_bracket_intact():
+    session = _session()
+    _enter(session)
+
+    events = session._process_signal(_open_plan("short"), _later_tick())
+
+    assert [e.event_type for e in events] == ["veto"]
+    assert events[0].payload["reason_code"] == "G8"
+    assert session.open_positions() == {"MSFT": QTY}
+    _assert_bracket_intact(session)
+
+
+def test_entry_fill_on_held_symbol_does_not_rearm_bracket():
+    """Defence in depth: even if G8 let it through, the bracket is kept."""
+    session = _session()
+    _enter(session)
+    before = _assert_bracket_intact(session)
+    session.risk_manager.open_positions_by_symbol.clear()  # simulate a G8 miss
+
+    session._process_signal(_open_plan(), _later_tick())
+
+    assert session.open_positions() == {"MSFT": 2 * QTY}
+    assert session.brackets()["MSFT"] is before
+
+
+def test_symbol_ledger_cleared_when_position_closes():
+    session = _session()
+    _enter(session)
+    _partial_close(session, "4")
+    assert session.risk_manager.open_positions_by_symbol == {"MSFT": Decimal("6")}
+    _partial_close(session, "6")
+    assert session.risk_manager.open_positions_by_symbol == {}
+
+
+# ------------------------------------------------ stop-out cooldown (#1480)
+
+
+def _stop_out(session):
+    _enter(session)
+    bar1 = _bar(1, "98", "99", "94", "95")
+    tick = _tick(bar1.ts + BAR, [ENTRY_BAR, bar1])
+    events = tick_loop._evaluate_brackets(session, tick)
+    assert [o["intent"] for o in _orders(events)] == ["exit_stop"]
+    assert session.open_positions() == {}
+    return tick
+
+
+def _reenter(session, ts):
+    bars = [_bar(9, "100", "101", "99", "100")]
+    return session._process_signal(_open_plan(), _tick(ts, bars))
+
+
+def test_stop_out_starts_cooldown_in_tick_time():
+    session = _session()
+    tick = _stop_out(session)
+    minutes = session.risk_manager.config.cooldown_after_stopout_min
+    assert session.risk_manager.state.cooldowns == {
+        "MSFT": tick.ts + timedelta(minutes=minutes)
+    }
+
+
+def test_reentry_inside_cooldown_vetoed_and_after_window_allowed():
+    session = _session()
+    tick = _stop_out(session)
+    minutes = session.risk_manager.config.cooldown_after_stopout_min
+
+    inside = _reenter(session, tick.ts + timedelta(minutes=minutes - 1))
+    assert [e.event_type for e in inside] == ["veto"]
+    assert inside[0].payload["reason_code"] == "G4"
+    assert session.open_positions() == {}
+
+    after = _reenter(session, tick.ts + timedelta(minutes=minutes))
+    assert [e.event_type for e in after][-1] == "fill"
+    assert session.open_positions() == {"MSFT": QTY}
+
+
+def test_target_exit_does_not_start_cooldown():
+    session = _session()
+    _enter(session)
+    bar1 = _bar(1, "105", "112", "104", "111")
+    tick_loop._evaluate_brackets(session, _tick(bar1.ts + BAR, [ENTRY_BAR, bar1]))
+    assert session.open_positions() == {}
+    assert session.risk_manager.state.cooldowns == {}

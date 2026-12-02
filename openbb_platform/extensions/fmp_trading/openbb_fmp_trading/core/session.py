@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -213,6 +213,20 @@ class IntradaySession:  # pylint: disable=too-many-instance-attributes
         signed = qty if side in _LONG_SIDES else -qty
         self._positions[symbol] = self._positions.get(symbol, Decimal(0)) + signed
 
+    def _sync_symbol_ledger(self) -> None:
+        """Rebuild ``RiskManager.open_positions_by_symbol`` from the book (#1465).
+
+        G8 (duplicate_position) vetoes any new entry on a symbol in this
+        ledger, so a held symbol can never be re-entered (which would re-arm
+        and shrink its protective bracket). Holds the signed net position of
+        every non-flat symbol; a flat symbol is dropped.
+        """
+        ledger = getattr(self.risk_manager, "open_positions_by_symbol", None)
+        if not isinstance(ledger, dict):
+            return
+        ledger.clear()
+        ledger.update(self.open_positions())
+
     def _note_sector(self, plan: Any) -> None:
         """Remember the plan's sector for its symbol (else the session resolver's).
 
@@ -276,18 +290,23 @@ class IntradaySession:  # pylint: disable=too-many-instance-attributes
         if ref and hasattr(self.broker, "cancel"):
             self.broker.cancel(ref)
 
-    def _arm_bracket(self, plan: Any, fill: Any, candle: Any) -> None:
+    def _arm_bracket(self, plan: Any, candle: Any, *, was_flat: bool) -> None:
         """Arm ``plan``'s exit legs once its entry filled (#1465).
 
-        Legs are re-sized to the filled quantity. The entry bar counts as bar
-        1 of the holding window but is never evaluated for exits. A plan with
-        no exit legs arms nothing; a new entry replaces an older bracket.
+        Armed only when the entry opened the position from flat (``was_flat``);
+        an entry that adds to or reverses a held position leaves the existing
+        bracket untouched. Legs are sized to the net position. The entry bar
+        counts as bar 1 of the holding window but is never evaluated for
+        exits. A plan with no exit legs arms nothing.
         """
         exits = list(_plan_attr(plan, "exit_orders") or [])
         symbol = _plan_attr(plan, "symbol")
-        if not exits or not isinstance(symbol, str):
+        if not exits or not isinstance(symbol, str) or not was_flat:
             return
-        qty = _to_decimal(getattr(fill, "quantity", None))
+        net = self._positions.get(symbol, Decimal(0))
+        if net == 0:
+            return
+        qty = abs(net)
         legs = {}
         for leg in exits:
             intent = getattr(leg, "intent", None)
@@ -349,12 +368,31 @@ class IntradaySession:  # pylint: disable=too-many-instance-attributes
             result = self._process_signal(close, tick, candle=candle, resting=True)
             events.extend(result)
             if any(getattr(e, "event_type", None) == "fill" for e in result):
+                if getattr(leg, "intent", None) == "exit_stop":
+                    self._start_stopout_cooldown(symbol, tick)
                 self._brackets.pop(symbol, None)
                 for sibling in bracket.legs.values():
                     if sibling is not leg:
                         self._cancel_leg(sibling)
                 return True
         return False
+
+    def _start_stopout_cooldown(self, symbol: str, tick: Any) -> None:
+        """Start G4's per-symbol cooldown after a stop leg filled (#1480).
+
+        G4 compares ``state.cooldowns[symbol]`` (an expiry datetime) with the
+        tick's ``ts``, so the expiry is the session's tick time plus
+        ``config.cooldown_after_stopout_min`` minutes, never the wall clock.
+        """
+        cooldowns = getattr(
+            getattr(self.risk_manager, "state", None), "cooldowns", None
+        )
+        minutes = getattr(
+            getattr(self.risk_manager, "config", None), "cooldown_after_stopout_min", 0
+        )
+        ts = getattr(tick, "ts", None)
+        if isinstance(cooldowns, dict) and isinstance(ts, datetime) and minutes:
+            cooldowns[symbol] = ts + timedelta(minutes=minutes)
 
     def _process_signal(
         self, plan: Any, tick: Any, *, candle: Any = None, resting: bool = False
@@ -452,8 +490,11 @@ class IntradaySession:  # pylint: disable=too-many-instance-attributes
             events.append(order_event)
             self.emit(order_event)
             if fill is not None:
+                fill_symbol = getattr(fill, "symbol", None)
+                was_flat = not self._positions.get(str(fill_symbol), Decimal(0))
                 self._book_fill(fill)
                 self._sync_sector_ledger()
+                self._sync_symbol_ledger()
                 fill_event = FillEvent(
                     ts=tick.ts,
                     session_id=self.session_id,
@@ -475,7 +516,7 @@ class IntradaySession:  # pylint: disable=too-many-instance-attributes
                 events.append(fill_event)
                 self.emit(fill_event)
                 if getattr(order, "intent", None) in ENTRY_INTENTS:
-                    self._arm_bracket(plan, fill, latest_bar)
+                    self._arm_bracket(plan, latest_bar, was_flat=was_flat)
                 elif not resting and self._positions.get(plan.symbol, 0) == 0:
                     # Closed by another path: its bracket has nothing to protect.
                     self.cancel_brackets(plan.symbol)
