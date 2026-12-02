@@ -6,52 +6,63 @@
 
 name: openbb
 
-x-openbb-service: &openbb-service
-  image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
-  pull_policy: never
-  restart: unless-stopped
-  init: true
-  # Non-secret settings come from runtime.env; the secret values are mounted
-  # as files (see `secrets:` below) so `docker inspect` never shows them.
-  # init_secrets.py derives both from secrets.env on every deploy/`up`.
-  env_file:
-    - ${OPENBB_ENV_DIR:?set by compose.sh}/runtime.env
-    - ${OPENBB_ENV_DIR:?set by compose.sh}/generated.env
-  secrets:
-    - db_password
-    - fmp_api_key
-    - fmp_cached_api_key
-    - litellm_api_key
-    - copilot_proxy_api_key
-  environment: &openbb-env
-    DB_PASSWORD_FILE: /run/secrets/db_password
-    FMP_API_KEY_FILE: /run/secrets/fmp_api_key
-    FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
-    LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
-    COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
-    HOME: /data
-    OPENBB_AUTO_BUILD: "false"
-    OPENBB_INSTALLED_SERVICE: "true"
-  volumes:
-    - openbb-data:/data
-  networks:
-    - openbb-net
-  logging: &logging
-    driver: json-file
-    options:
-      max-size: "20m"
-      max-file: "5"
+# Shared blocks. The repo's YAML validator rejects merge keys (`<<:`), so each
+# service lists its keys and reuses these blocks only as complete values
+# (`*alias`, never merged).
+x-openbb-env: &openbb-env
+  DB_PASSWORD_FILE: /run/secrets/db_password
+  FMP_API_KEY_FILE: /run/secrets/fmp_api_key
+  FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
+  LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+  COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+  HOME: /data
+  OPENBB_AUTO_BUILD: "false"
+  OPENBB_INSTALLED_SERVICE: "true"
+
+# Non-secret settings come from runtime.env; the secret values are mounted
+# as files (see `secrets:` below) so `docker inspect` never shows them.
+# init_secrets.py derives both from secrets.env on every deploy/`up`.
+x-openbb-env-file: &openbb-env-file
+  - ${OPENBB_ENV_DIR:?set by compose.sh}/runtime.env
+  - ${OPENBB_ENV_DIR:?set by compose.sh}/generated.env
+
+x-openbb-secrets: &openbb-secrets
+  - db_password
+  - fmp_api_key
+  - fmp_cached_api_key
+  - litellm_api_key
+  - copilot_proxy_api_key
+
+x-openbb-volumes: &openbb-volumes
+  - openbb-data:/data
+
+x-openbb-networks: &openbb-networks
+  - openbb-net
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
 
 services:
   openbb-api:
-    <<: *openbb-service
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets: *openbb-secrets
+    environment: *openbb-env
+    volumes: *openbb-volumes
+    networks: *openbb-networks
+    logging: *logging
     container_name: openbb-api
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
       args:
         OPENBB_REVISION: ${OPENBB_RELEASE}
-    pull_policy: build
     command: ["openbb-api", "--host", "0.0.0.0", "--port", "6900"]
     ports:
       - "0.0.0.0:6900:6900"
@@ -63,7 +74,16 @@ services:
       start_period: 180s
 
   portfolio-api:
-    <<: *openbb-service
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets: *openbb-secrets
+    environment: *openbb-env
+    volumes: *openbb-volumes
+    networks: *openbb-networks
+    logging: *logging
     container_name: openbb-portfolio-api
     command:
       - python
@@ -91,7 +111,25 @@ services:
       start_period: 180s
 
   portfolio-intel-ux:
-    <<: *openbb-service
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets: *openbb-secrets
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      FMP_API_KEY_FILE: /run/secrets/fmp_api_key
+      FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
+      LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+      COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+      HOME: /data
+      OPENBB_AUTO_BUILD: "false"
+      OPENBB_INSTALLED_SERVICE: "true"
+      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+    volumes: *openbb-volumes
+    networks: *openbb-networks
+    logging: *logging
     container_name: openbb-portfolio-intel-ux
     command:
       - python
@@ -102,9 +140,6 @@ services:
       - 0.0.0.0
       - --port
       - "6120"
-    environment:
-      <<: *openbb-env
-      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
     ports:
       - "0.0.0.0:6120:6120"
     healthcheck:
@@ -121,13 +156,28 @@ services:
       start_period: 180s
 
   jobs-worker:
-    <<: *openbb-service
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets: *openbb-secrets
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      FMP_API_KEY_FILE: /run/secrets/fmp_api_key
+      FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
+      LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+      COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+      HOME: /data
+      OPENBB_AUTO_BUILD: "false"
+      OPENBB_INSTALLED_SERVICE: "true"
+      OPENBB_JOBS_ENABLED: "true"
+    volumes: *openbb-volumes
+    networks: *openbb-networks
+    logging: *logging
     container_name: openbb-jobs-worker
     command:
       ["python", "-m", "openbb_core.app.jobs.worker", "worker", "--poll-seconds", "5"]
-    environment:
-      <<: *openbb-env
-      OPENBB_JOBS_ENABLED: "true"
     stop_grace_period: 10m
     healthcheck:
       test:
@@ -143,7 +193,16 @@ services:
       start_period: 60s
 
   mcp-server:
-    <<: *openbb-service
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets: *openbb-secrets
+    environment: *openbb-env
+    volumes: *openbb-volumes
+    networks: *openbb-networks
+    logging: *logging
     container_name: openbb-mcp-server
     command:
       ["openbb-mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8001"]
