@@ -42,10 +42,18 @@ on. At the end a summary lists every failed accession and the process exits 1.
   up after ``MAX_FAILED_ATTEMPTS`` (3) failed attempts. A run with failures exits
   1 and does not record completion (so the cursor stays); structural ZIP errors
   (missing member or column) are not per-filing and still abort the run.
+  Giving up is never silent: on the run where an accession is first abandoned it
+  is recorded as a ``mode='bulk-abandoned'`` row, named in the final summary, and
+  that run exits 1. Later runs list abandoned accessions in a WARNING summary but
+  exit 0 (they are skipped, and the quarter may complete); ``get_cursor`` and
+  every other reader ignore the ``bulk-failed`` / ``bulk-abandoned`` modes.
 * ``--max-runtime`` bounds the bulk ZIP download too: the remaining time is passed
   as the request timeout and checked between chunks. A download that exceeds it
   is abandoned (temp file removed, nothing written) and the run stops like any
-  other max-runtime stop (exit 0, nothing ingested; re-run to retry).
+  other max-runtime stop (exit 0, nothing ingested; re-run to retry). A timeout
+  counts as that stop ONLY when ``--max-runtime`` is set and the clock is at the
+  deadline (within ``DEADLINE_SLACK``); a timeout without a deadline, or a connect
+  timeout well before it, is a genuine error (exit 1).
 
 Rules
 =====
@@ -94,6 +102,8 @@ logger = logging.getLogger("ingest_sec_nport")
 BULK_BATCH_ROWS = 2000
 MAX_FAILED_ATTEMPTS = 3  # bulk: attempts per accession before it is given up on
 FAILED_MODE = "bulk-failed"  # sec_nport_ingest_runs.mode; no new DDL
+ABANDONED_MODE = "bulk-abandoned"  # one row per accession given up on; no new DDL
+DEADLINE_SLACK = 1.0  # seconds: a timeout this close to the deadline is the deadline
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{accn}.txt"
 NPORT_FORMS = ("NPORT-P", "NPORT-P/A")
@@ -296,6 +306,26 @@ class MysqlStore:
                 "(quarter, mode, ingested_at, last_accession_seen) "
                 "VALUES (%s, %s, %s, %s)",
                 (quarter, FAILED_MODE, now, accn),
+            )
+
+    def abandoned(self, quarter: str) -> set[str]:
+        """Return accessions already given up on (``mode='bulk-abandoned'`` rows)."""
+        rows = self._db().execute_query(
+            "SELECT DISTINCT last_accession_seen AS accn "
+            "FROM sec_nport_ingest_runs WHERE quarter = %s AND mode = %s",
+            (quarter, ABANDONED_MODE),
+        )
+        return {r["accn"] for r in rows or []}
+
+    def record_abandoned(self, quarter: str, accessions: list[str]) -> None:
+        """Record accessions given up on; raises on DB error."""
+        now = _now().replace(tzinfo=None)
+        for accn in accessions:
+            self._db().execute_query(
+                "INSERT INTO sec_nport_ingest_runs "
+                "(quarter, mode, ingested_at, last_accession_seen) "
+                "VALUES (%s, %s, %s, %s)",
+                (quarter, ABANDONED_MODE, now, accn),
             )
 
     def clear_failures(self, quarter: str, accessions: list[str]) -> None:
@@ -550,6 +580,16 @@ def _remaining(deadline: float | None) -> float | None:
     return left
 
 
+def _deadline_reached(deadline: float | None) -> bool:
+    """Return True when the ``--max-runtime`` deadline has (all but) passed.
+
+    A timeout only counts as a deadline stop when the deadline-derived request
+    timeout can have caused it. Without a deadline, or with plenty of time left
+    (e.g. an OS connect timeout), it is a genuine error.
+    """
+    return deadline is not None and time.monotonic() >= deadline - DEADLINE_SLACK
+
+
 def _wraps_read_timeout(exc: BaseException) -> bool:
     """Return True when ``exc`` is or wraps (args/cause/context) a read timeout.
 
@@ -591,12 +631,14 @@ def _download(url: str, path: str, deadline: float | None = None) -> str:
                 sha.update(chunk)
                 fh.write(chunk)
     except requests.Timeout as exc:
-        raise DownloadDeadlineExceeded(f"download timed out: {exc}") from exc
+        if _deadline_reached(deadline):
+            raise DownloadDeadlineExceeded(f"download timed out: {exc}") from exc
+        raise
     except requests.ConnectionError as exc:
         # A mid-stream read timeout surfaces as ConnectionError. Only a
         # deadline-derived timeout makes it a deadline stop; otherwise (and for
         # any genuine connection failure) it stays an error.
-        if deadline is not None and _wraps_read_timeout(exc):
+        if _deadline_reached(deadline) and _wraps_read_timeout(exc):
             raise DownloadDeadlineExceeded(f"download read timed out: {exc}") from exc
         raise
     return sha.hexdigest()
@@ -653,8 +695,16 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
     attempts = store.failed_attempts(quarter)
     # Accessions behind the cursor that failed earlier and still have attempts left.
     retry = {a for a, n in attempts.items() if n < MAX_FAILED_ATTEMPTS}
-    for accn in sorted(set(attempts) - retry):
-        logger.error("giving up on %s after %d failed attempts", accn, attempts[accn])
+    abandoned = store.abandoned(quarter) | (set(attempts) - retry)
+    if abandoned:
+        logger.warning(
+            "%d accession(s) abandoned after %d failed attempts and skipped "
+            "(manual review): %s",
+            len(abandoned),
+            MAX_FAILED_ATTEMPTS,
+            ", ".join(sorted(abandoned)),
+        )
+    gave_up: list[str] = []  # abandoned on THIS run (drives the final summary)
     behind: set[str] = set()  # retried accessions located behind the cursor
     progress: dict[str, str | None] = {"last": None}  # newest non-retry accession
     failed: list[str] = []  # failed this run (drives exit 1)
@@ -681,6 +731,12 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
             # Failures are recorded BEFORE the cursor passes them, so the cursor
             # always advances and the failed accessions are retried from state.
             store.record_failures(quarter, unsaved)
+            for accn in unsaved:
+                attempts[accn] = attempts.get(accn, 0) + 1
+                if attempts[accn] >= MAX_FAILED_ATTEMPTS and accn not in abandoned:
+                    store.record_abandoned(quarter, [accn])
+                    abandoned.add(accn)
+                    gave_up.append(accn)
             unsaved.clear()
             if progress["last"] is not None:  # retries never move it backwards
                 store.save_cursor(quarter, member, progress["last"])
@@ -770,6 +826,15 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
             ", ".join(failed),
             MAX_FAILED_ATTEMPTS,
         )
+        if gave_up:
+            logger.error(
+                "gave up on %d accession(s) after %d failed attempts, recorded as "
+                "mode='%s' (later runs only warn): %s",
+                len(gave_up),
+                MAX_FAILED_ATTEMPTS,
+                ABANDONED_MODE,
+                ", ".join(gave_up),
+            )
         print(f"  funds={totals['funds']} holdings={totals['holdings']}")  # noqa: T201
         return 1
     if not filings and not state["stopped"] and not limited:

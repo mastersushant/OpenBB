@@ -70,6 +70,7 @@ class SqliteStore:
             "CREATE TABLE cur(quarter, member, accession);"
             "CREATE TABLE runs(quarter, mode);"
             "CREATE TABLE bad(quarter, accn);"
+            "CREATE TABLE gone(quarter, accn);"
         )
         self.etf = etf or {(CIK, SERIES)}
         self.fail_on: str | None = None
@@ -128,6 +129,15 @@ class SqliteStore:
     def record_failures(self, quarter, accessions):
         for a in accessions:
             self.db.execute("INSERT INTO bad VALUES(?,?)", (quarter, a))
+        self.db.commit()
+
+    def abandoned(self, quarter):
+        rows = self.db.execute("SELECT accn FROM gone WHERE quarter=?", (quarter,))
+        return {r[0] for r in rows}
+
+    def record_abandoned(self, quarter, accessions):
+        for a in accessions:
+            self.db.execute("INSERT INTO gone VALUES(?,?)", (quarter, a))
         self.db.commit()
 
     def clear_failures(self, quarter, accessions):
@@ -640,41 +650,84 @@ def test_bulk_max_runtime_aborts_slow_download_midstream():
     assert rc == 0 and s.count("f") == 0 and s.writes == 0
 
 
+def _timeout_run(exc_factory, max_runtime, now_at_timeout, chunked=False):
+    """Run bulk with a fake clock; the request raises a timeout at ``now_at_timeout``."""
+    s = SqliteStore()
+    clock = {"t": 0.0}
+
+    def fake(url, **kw):
+        if not chunked:
+            clock["t"] = now_at_timeout
+            raise exc_factory()
+
+        class Stall(FakeResp):
+            def iter_content(self, chunk_size=1 << 16):
+                yield b"a"
+                clock["t"] = now_at_timeout
+                raise exc_factory()
+
+        return Stall()
+
+    argv = ["--mode", "bulk", "--quarter", "2026Q1"]
+    if max_runtime is not None:
+        argv += ["--max-runtime", str(max_runtime)]
+    with patch("openbb_sec.utils.sec_http.get", side_effect=fake), patch.object(
+        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
+    ), patch.object(mod, "make_store", return_value=s), patch.object(
+        mod.time, "monotonic", lambda: clock["t"]
+    ):
+        rc = mod.main(argv)
+    return rc, s
+
+
 def test_bulk_requests_timeout_becomes_deadline_stop():
     import requests
 
-    s = SqliteStore()
-    with patch(
-        "openbb_sec.utils.sec_http.get", side_effect=requests.Timeout("slow")
-    ), patch.object(
-        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
-    ), patch.object(
-        mod, "make_store", return_value=s
-    ):
-        assert (
-            mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "5"])
-            == 0
-        )
-    assert s.count("f") == 0
+    rc, s = _timeout_run(lambda: requests.Timeout("slow"), 5, now_at_timeout=5.0)
+    assert rc == 0 and s.count("f") == 0  # real deadline expiry
+
+
+def test_bulk_timeout_without_deadline_is_an_error():
+    import requests
+
+    # sec_http always applies a default timeout; no --max-runtime => genuine error.
+    rc, s = _timeout_run(lambda: requests.Timeout("slow"), None, now_at_timeout=99.0)
+    assert rc == 1 and s.count("f") == 0
+
+
+def test_bulk_timeout_well_before_deadline_is_an_error():
+    import requests
+
+    rc, _ = _timeout_run(lambda: requests.Timeout("slow"), 100, now_at_timeout=3.0)
+    assert rc == 1
+
+
+def test_bulk_connect_timeout_before_deadline_is_an_error():
+    import requests
+
+    # OS connect timeout (WinError 10060 / ETIMEDOUT) wrapped as ConnectionError.
+    def exc():
+        return requests.ConnectionError(TimeoutError(10060, "ETIMEDOUT"))
+
+    rc, s = _timeout_run(exc, 100, now_at_timeout=3.0, chunked=True)
+    assert rc == 1 and s.writes == 0
+    rc, _ = _timeout_run(exc, 100, now_at_timeout=3.0)  # at connect time too
+    assert rc == 1
+    rc, _ = _timeout_run(exc, 100, now_at_timeout=100.0, chunked=True)  # at deadline
+    assert rc == 0
 
 
 def test_bulk_midstream_read_timeout_connection_error_is_deadline_stop():
     import requests
     from urllib3.exceptions import ReadTimeoutError
 
-    class Stall(FakeResp):
-        def iter_content(self, chunk_size=1 << 16):
-            yield b"a"
-            raise requests.ConnectionError(
-                ReadTimeoutError(None, None, "Read timed out")
-            )
+    def exc():
+        return requests.ConnectionError(ReadTimeoutError(None, None, "Read timed out"))
 
-    s = SqliteStore()
-    with patch("openbb_sec.utils.sec_http.get", return_value=Stall()), patch.object(
-        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
-    ), patch.object(mod, "make_store", return_value=s):
-        rc = mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "5"])
+    rc, s = _timeout_run(exc, 5, now_at_timeout=5.0, chunked=True)
     assert rc == 0 and s.writes == 0
+    rc, _ = _timeout_run(exc, None, now_at_timeout=5.0, chunked=True)
+    assert rc == 1  # same read timeout without a deadline stays an error
 
 
 def test_bulk_genuine_connection_error_stays_an_error():
@@ -726,6 +779,42 @@ def test_bulk_bounded_runs_progress_past_permanent_failure_and_keep_retrying():
         rc4, _ = _bulk_run(s, ["--limit", "2"])  # cap reached: no more retries
     assert rc3 == 1 and s.count("f") == 4 and s.failed_attempts("2026Q1") == {bad: 3}
     assert rc4 == 0 and len(attempts) == n3
+
+
+def test_bulk_abandon_transition_exits_1_records_row_then_next_run_warns_exit_0(
+    caplog,
+):
+    s = SqliteStore()
+    bad = "0001111111-26-000001"
+    real = mod.bulk_row_to_holding
+
+    def flaky(row, isin=None):
+        if row["ACCESSION_NUMBER"] == bad:
+            raise ValueError("bad row")
+        return real(row, isin)
+
+    def gone():
+        return s.db.execute("SELECT quarter, accn FROM gone").fetchall()
+
+    with patch.object(mod, "bulk_row_to_holding", flaky):
+        for n in (1, 2):  # attempts 1 and 2: failing, not yet abandoned
+            assert _bulk_run(s)[0] == 1
+            assert gone() == [] and s.failed_attempts("2026Q1") == {bad: n}
+        caplog.clear()
+        rc3, _ = _bulk_run(s)  # attempt 3: given up on THIS run
+        assert rc3 == 1
+        assert gone() == [("2026Q1", bad)]
+        assert "gave up on 1 accession" in caplog.text and bad in caplog.text
+        assert s.get_cursor("2026Q1") is not None  # not marked complete
+        caplog.clear()
+        rc4, _ = _bulk_run(s)  # later run: warning only, no longer fails
+    assert rc4 == 0
+    warns = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert any("abandoned" in r.getMessage() and bad in r.getMessage() for r in warns)
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    assert gone() == [("2026Q1", bad)]  # recorded once, not duplicated
+    assert s.get_cursor("2026Q1") is None  # quarter completes
+    assert _bulk_run(s)[0] == 0  # and keeps exiting 0
 
 
 def test_bulk_completed_run_clears_cursor_so_next_run_starts_fresh():

@@ -65,11 +65,18 @@ more filings failed (see Error isolation), 2 usage error.
   recorded as a `mode='bulk-failed'` row in `sec_nport_ingest_runs` (accession in `last_accession_seen`;
   existing table and column, no new DDL). Every run retries recorded accessions located behind the cursor
   (retries do not count toward `--limit`), deletes the record when the retry succeeds, and gives up on an
-  accession after `MAX_FAILED_ATTEMPTS` (3) failed attempts (logged). A run with failures exits 1 and does
+  accession after `MAX_FAILED_ATTEMPTS` (3) failed attempts. A run with failures exits 1 and does
   not write the completion row; once nothing fails any more the run completes normally.
+- Abandonment is never silent. On the run where an accession is first given up, it is recorded as a
+  distinct `mode='bulk-abandoned'` row (same table, no new DDL), listed in the final summary, and that run
+  exits 1. Later runs list abandoned accessions in a WARNING summary, skip them, and exit 0 (they do not
+  fail forever; the quarter may complete). `get_cursor` filters on `mode IN ('bulk','bulk-cursor')` and is
+  the only reader of the table, so `bulk-failed` / `bulk-abandoned` rows never affect resume.
 - `--max-runtime` also bounds the bulk ZIP download: the remaining time is the request timeout and is
-  re-checked between chunks. A read timeout mid-stream (surfaced by `requests` as `ConnectionError`)
-  while a deadline timeout is in force counts as the deadline too; other connection errors stay errors.
+  re-checked between chunks. A timeout (`requests.Timeout`, or a mid-stream read timeout surfaced by
+  `requests` as `ConnectionError`) is a deadline stop ONLY when `--max-runtime` is set and the clock is at
+  the deadline (within 1 s). Without a deadline, or for a connect timeout (OS `ETIMEDOUT`/WinError 10060)
+  well before it, the timeout is an error (exit 1); other connection errors stay errors.
   A download over budget is abandoned (temp file removed, nothing written) and
   the run stops with exit 0 like any max-runtime stop; re-run to retry.
 5. Assumption: the holdings TSV is grouped by accession. Bulk tickers are not populated
