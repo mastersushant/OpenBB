@@ -377,3 +377,35 @@ def mysqlish_seam():
     seam = MySqlishSeam()
     yield seam
     seam.conn.close()
+
+
+@pytest.fixture(autouse=True)
+def _record_http_fail_fast(request):
+    """A ``record_http`` test replays its cassette or fails; it never goes live (#1469).
+
+    Fails before the test body when pytest-recorder is not installed (the
+    ``record_http`` fixture would be missing and the test would hit live FMP
+    with the fake key) or the cassette file is absent, and blocks non-loopback
+    sockets so a request that escapes vcr raises instead of reaching the
+    network. ``--record http|all`` is the deliberate re-record path and is exempt.
+    """
+    from . import _record_guard as guard
+
+    if request.node.get_closest_marker("record_http") is None:
+        yield
+        return
+    if guard.is_recording(request.config.getoption("--record", default=None)):
+        yield
+        return
+    if "record_http" not in request.fixturenames:
+        pytest.fail(
+            "pytest-recorder is not installed: this record_http test would hit "
+            "live FMP. Install pytest-recorder, vcrpy and time-machine.",
+            pytrace=False,
+        )
+    try:
+        guard.require_cassette(Path(str(request.node.fspath)), request.node.name)
+    except guard.MissingCassetteError as exc:
+        pytest.fail(str(exc), pytrace=False)
+    with guard.network_blocked():
+        yield
