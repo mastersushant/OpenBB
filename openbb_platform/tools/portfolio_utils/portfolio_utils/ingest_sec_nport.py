@@ -23,6 +23,29 @@ Modes
     a missing required column raises ``RuntimeError``. Assumes the holdings TSV is grouped by accession (the SEC
     layout); upserts are idempotent either way.
 
+Error isolation and retry (#1432)
+=================================
+A single bad filing never aborts the run. Per-filing / per-CIK failures
+(``discover_new_filings``, archive fetch, parser, DB write; in bulk mode a row
+conversion or a batch write) are logged, the filing is skipped, and the run goes
+on. At the end a summary lists every failed accession and the process exits 1.
+
+* incremental: a failed filing is never written to ``sec_nport_filings``, so the
+  next run's ``known_accessions`` check does not skip it -- it is rediscovered and
+  retried automatically. A failed CIK (submissions error) is retried the same way.
+* bulk: the resume cursor ("everything up to here is done") is FROZEN at the last
+  batch committed before the first failure; later batches are still written
+  (idempotent upserts) but do not advance it. A failed run never clears the
+  cursor, so the next run resumes at the cursor, retries the failed accession and
+  harmlessly re-upserts the rest. A permanently bad filing therefore keeps the
+  quarter "unfinished" (exit 1 each run) while all good data is loaded; the
+  failed accessions are named in the log. Structural ZIP errors (missing member
+  or column) are not per-filing and still abort the run.
+* ``--max-runtime`` bounds the bulk ZIP download too: the remaining time is passed
+  as the request timeout and checked between chunks. A download that exceeds it
+  is abandoned (temp file removed, nothing written) and the run stops like any
+  other max-runtime stop (exit 0, nothing ingested; re-run to retry).
+
 Rules
 =====
 * Every SEC request goes through ``sec_http.get`` (User-Agent from
@@ -50,6 +73,8 @@ import tempfile
 import time
 import zipfile
 from datetime import date, datetime, timezone
+
+import requests
 
 try:
     import db_target
@@ -282,14 +307,32 @@ def discover_new_filings(cik: str, known: set[str]) -> list[dict]:
 
 def run_incremental(args, store, deadline: float | None) -> dict:
     """Incremental mode. Returns a stats dict."""
-    stats = {"discovered": 0, "ingested": 0, "holdings": 0, "skipped": 0, "errors": 0}
+    stats = {
+        "discovered": 0,
+        "ingested": 0,
+        "holdings": 0,
+        "skipped": 0,
+        "errors": 0,
+        "failures": [],  # accessions / "cik:<cik>"; retried automatically next run
+    }
     etf = store.etf_series() if args.etf_only else set()
     ciks = [str(c).strip().zfill(10) for c in args.cik or [] if str(c).strip()]
     if not ciks:
         ciks = sorted({c for c, _ in etf})
     budget = args.limit
     for cik in ciks:
-        new = discover_new_filings(cik, store.known_accessions(cik))
+        if deadline is not None and time.monotonic() > deadline:
+            logger.warning("max-runtime reached; stopping")
+            return stats
+        try:
+            new = discover_new_filings(cik, store.known_accessions(cik))
+        except sec_http.SecHttpConfigError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- one bad CIK never stops the run
+            logger.error("discovery failed for CIK %s: %s", cik, exc)
+            stats["errors"] += 1
+            stats["failures"].append(f"cik:{cik}")
+            continue
         stats["discovered"] += len(new)
         if args.dry_run:
             continue
@@ -318,10 +361,17 @@ def _ingest_one(cik, item, args, store, etf, stats) -> None:
     except Exception as exc:  # noqa: BLE001 -- one bad filing never stops the run
         logger.error("fetch failed for %s: %s", accn, exc)
         stats["errors"] += 1
+        stats["failures"].append(accn)
         return
-    filing, holdings = nport_parser.parse_submission_envelope(
-        raw, accession_number=accn, source=nport_index.SOURCE_NPORT_ARCHIVE
-    )
+    try:
+        filing, holdings = nport_parser.parse_submission_envelope(
+            raw, accession_number=accn, source=nport_index.SOURCE_NPORT_ARCHIVE
+        )
+    except Exception as exc:  # noqa: BLE001 -- one bad filing never stops the run
+        logger.error("parse failed for %s: %s", accn, exc)
+        stats["errors"] += 1
+        stats["failures"].append(accn)
+        return
     series = filing.get("series_id")
     report = filing.get("report_date") or parse_bulk_date(item.get("report_date"))
     if not holdings or not series or report is None:
@@ -351,6 +401,7 @@ def _ingest_one(cik, item, args, store, etf, stats) -> None:
     except Exception as exc:  # noqa: BLE001 -- rolled back; keep going
         logger.error("write rolled back for %s: %s", accn, exc)
         stats["errors"] += 1
+        stats["failures"].append(accn)
         return
     stats["ingested"] += 1
     stats["holdings"] += len(holdings)
@@ -447,14 +498,40 @@ def _bulk_filings(zf, etf_only_set: set | None) -> dict[str, dict]:
     return out
 
 
-def _download(url: str, path: str) -> str:
+class DownloadDeadlineExceeded(RuntimeError):
+    """The ``--max-runtime`` deadline passed while downloading the bulk ZIP."""
+
+
+def _remaining(deadline: float | None) -> float | None:
+    """Seconds left until ``deadline``, or ``None`` when unbounded."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise DownloadDeadlineExceeded("max-runtime reached before download")
+    return left
+
+
+def _download(url: str, path: str, deadline: float | None = None) -> str:
+    """Download ``url`` to ``path``; abort with ``DownloadDeadlineExceeded``.
+
+    The remaining time is the request timeout (connect/read) and the deadline is
+    re-checked between chunks, so a slow trickle cannot outlive ``--max-runtime``.
+    """
     sha = hashlib.sha256()
-    resp = sec_http.get(url, stream=True)
-    resp.raise_for_status()
-    with open(path, "wb") as fh:
-        for chunk in resp.iter_content(chunk_size=1 << 20):
-            sha.update(chunk)
-            fh.write(chunk)
+    left = _remaining(deadline)
+    kw = {} if left is None else {"timeout": left}
+    try:
+        resp = sec_http.get(url, stream=True, **kw)
+        resp.raise_for_status()
+        with open(path, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=1 << 20):
+                if deadline is not None and time.monotonic() > deadline:
+                    raise DownloadDeadlineExceeded("max-runtime reached mid-download")
+                sha.update(chunk)
+                fh.write(chunk)
+    except requests.Timeout as exc:
+        raise DownloadDeadlineExceeded(f"download timed out: {exc}") from exc
     return sha.hexdigest()
 
 
@@ -476,7 +553,11 @@ def run_bulk(args, store, deadline: float | None) -> int:
     fd, path = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
     try:
-        sha = _download(url, path)
+        try:
+            sha = _download(url, path, deadline)
+        except DownloadDeadlineExceeded as exc:
+            logger.warning("max-runtime reached; download abandoned (%s)", exc)
+            return 0
         with zipfile.ZipFile(path) as zf:
             return _bulk_load(zf, args, store, etf, cursor, sha, deadline)
     finally:
@@ -502,13 +583,23 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
     pend_h: list[tuple] = []
     totals = {"funds": 0, "holdings": 0}
     state = {"skipping": cursor is not None, "seen": False, "stopped": False}
+    failed: list[str] = []  # any entry freezes the resume cursor (see module doc)
 
     def flush(last_accn: str) -> bool:
         """Commit the pending batch + cursor. Returns False to stop the run."""
-        store.write(pend_f, pend_h)
-        store.save_cursor(quarter, member, last_accn)
-        totals["funds"] += len(pend_f)
-        totals["holdings"] += len(pend_h)
+        try:
+            store.write(pend_f, pend_h)
+        except Exception as exc:  # noqa: BLE001 -- rolled back; isolate the batch
+            batch = [f[0] for f in pend_f]
+            logger.error("batch write rolled back (%s): %s", ", ".join(batch), exc)
+            failed.extend(batch)
+        else:
+            # Frozen after the first failure so the resume re-tries the failed
+            # accession instead of skipping past it forever.
+            if not failed:
+                store.save_cursor(quarter, member, last_accn)
+            totals["funds"] += len(pend_f)
+            totals["holdings"] += len(pend_h)
         pend_f.clear()
         pend_h.clear()
         if deadline is not None and time.monotonic() > deadline:
@@ -517,11 +608,13 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
             return False
         return True
 
-    def finalize(accn: str, group: list[dict]) -> bool:
+    def finalize(accn: str, group: list[tuple[dict, str | None]]) -> bool:
         meta = filings[accn]
-        group = nport_parser.apply_lot_suffix(group)
-        pend_f.append(
-            filing_tuple(
+        try:
+            holdings = nport_parser.apply_lot_suffix(
+                [bulk_row_to_holding(r, isin) for r, isin in group]
+            )
+            f_row = filing_tuple(
                 accession=accn,
                 cik=meta["cik"],
                 series_id=meta["series"],
@@ -531,8 +624,13 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
                 is_amendment=meta["is_amendment"],
                 source=nport_index.SOURCE_NPORT_BULK,
             )
-        )
-        pend_h.extend(holding_tuple(h) for h in group)
+            h_rows = [holding_tuple(h) for h in holdings]
+        except Exception as exc:  # noqa: BLE001 -- one bad filing never stops the run
+            logger.error("conversion failed for %s: %s", accn, exc)
+            failed.append(accn)
+            return True
+        pend_f.append(f_row)
+        pend_h.extend(h_rows)
         return len(pend_h) < BULK_BATCH_ROWS or flush(accn)
 
     done = 0
@@ -557,7 +655,7 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
                     cur_accn = None
                     break
             cur_accn, group = accn, []
-        group.append(bulk_row_to_holding(row, isins.get(row.get("HOLDING_ID"))))
+        group.append((row, isins.get(row.get("HOLDING_ID"))))
     else:
         if cur_accn is not None:
             ok = finalize(cur_accn, group)
@@ -569,6 +667,15 @@ def _bulk_load(zf, args, store, etf, cursor, sha, deadline) -> int:
         return 1
     if pend_f and not state["stopped"]:
         flush(pend_f[-1][0])
+    if failed:
+        logger.error(
+            "bulk run finished with %d failed accession(s): %s; cursor frozen, "
+            "re-run to retry",
+            len(failed),
+            ", ".join(failed),
+        )
+        print(f"  funds={totals['funds']} holdings={totals['holdings']}")  # noqa: T201
+        return 1
     if not filings and not state["stopped"] and not limited:
         logger.error(
             "bulk run produced zero filings from %s; cursor not advanced", member
@@ -636,8 +743,16 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         logger.error("ingest aborted: %s", exc)
         return 1
+    failures = stats.pop("failures", [])
     for name, value in stats.items():
         print(f"  {name:<10}: {value}")  # noqa: T201
+    if failures:
+        logger.error(
+            "%d failure(s), will be retried on the next run: %s",
+            len(failures),
+            ", ".join(failures),
+        )
+        return 1
     return 0
 
 

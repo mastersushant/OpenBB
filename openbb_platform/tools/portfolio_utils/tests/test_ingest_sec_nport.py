@@ -418,8 +418,52 @@ def test_incremental_dry_run_writes_nothing_and_skips_archive():
 def test_incremental_failed_write_does_not_stop_run_and_nothing_partial():
     s = SqliteStore()
     s.fail_on = ACCN
-    assert _incr_run(s) == 0
+    assert _incr_run(s) == 1  # failure reported via exit code, run completed
     assert s.count("f") == 0 and s.count("h") == 0
+
+
+A2 = "0001234567-26-000002"
+A3 = "0001234567-26-000003"
+
+
+def test_incremental_parser_error_isolated_and_retried_next_run(caplog):
+    s = SqliteStore()
+    real = mod.nport_parser.parse_submission_envelope
+
+    def flaky(raw, *, accession_number, source):
+        if accession_number == A2:
+            raise ValueError("bad xml")
+        return real(raw, accession_number=accession_number, source=source)
+
+    with patch.object(mod.nport_parser, "parse_submission_envelope", flaky):
+        rc = _incr_run(s, subs=_submissions([ACCN, A2, A3]))
+    assert rc == 1
+    assert s.known_accessions(CIK) == {ACCN, A3}  # A2 not marked done
+    assert A2 in caplog.text and "retried" in caplog.text
+    # Next run (parser fixed) rediscovers and ingests only the failed filing.
+    calls: list[str] = []
+    assert _incr_run(s, subs=_submissions([ACCN, A2, A3]), calls=calls) == 0
+    assert s.known_accessions(CIK) == {ACCN, A2, A3}
+    assert [c for c in calls if "Archives" in c] == [mod.archive_url(CIK, A2)]
+
+
+def test_incremental_discovery_error_isolated_per_cik(caplog):
+    s = SqliteStore()
+    other = "0000000002"
+    good = _sec_get(_submissions())
+
+    def fake(url, **kw):
+        if "CIK" + other in url:
+            raise RuntimeError("index page down")
+        return good(url, **kw)
+
+    with patch("openbb_sec.utils.sec_http.get", side_effect=fake), patch.object(
+        mod, "make_store", return_value=s
+    ):
+        rc = mod.main(["--mode", "incremental", "--cik", other, "--cik", CIK])
+    assert rc == 1
+    assert s.count("f") == 1  # the second CIK still ran
+    assert f"cik:{other}" in caplog.text
 
 
 def test_incremental_etf_only_skips_non_etf_series():
@@ -506,12 +550,92 @@ def test_bulk_crash_midrun_then_rerun_completes_without_duplicates():
     s.fail_on = "0001111111-26-000003"
     with patch.object(mod, "BULK_BATCH_ROWS", 1):
         rc, _ = _bulk_run(s)
-    assert rc == 1  # aborted: cursor must stay at last committed accession
+    assert rc == 1  # failed run: cursor frozen at last commit before the failure
     assert s.get_cursor("2026Q1") == "0001111111-26-000002"
+    assert s.count("f") == 4  # accession 4 still written (idempotent), 3 isolated
     s.fail_on = None
     with patch.object(mod, "BULK_BATCH_ROWS", 1):
         rc, _ = _bulk_run(s)
     assert rc == 0 and s.count("f") == 5 and s.count("h") == 15
+
+
+def test_bulk_row_conversion_error_isolated_cursor_frozen_and_retried(caplog):
+    s = SqliteStore()
+    bad = "0001111111-26-000001"
+    real = mod.bulk_row_to_holding
+
+    def flaky(row, isin=None):
+        if row["ACCESSION_NUMBER"] == bad:
+            raise ValueError("bad row")
+        return real(row, isin)
+
+    with patch.object(mod, "BULK_BATCH_ROWS", 1), patch.object(
+        mod, "bulk_row_to_holding", flaky
+    ):
+        rc, _ = _bulk_run(s)
+    assert rc == 1
+    assert s.count("f") == 4 and bad in caplog.text
+    # Cursor frozen at 000000 (before the failure), not advanced to 000004.
+    assert s.get_cursor("2026Q1") == "0001111111-26-000000"
+    with patch.object(mod, "BULK_BATCH_ROWS", 1):
+        rc, _ = _bulk_run(s)  # retry picks the failed accession up
+    assert rc == 0 and s.count("f") == 5 and s.get_cursor("2026Q1") is None
+
+
+def test_bulk_download_receives_deadline_timeout():
+    s = SqliteStore()
+    kws: list[dict] = []
+
+    def fake(url, **kw):
+        kws.append(kw)
+        return FakeResp(content=_zip_bytes())
+
+    with patch("openbb_sec.utils.sec_http.get", side_effect=fake), patch.object(
+        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
+    ), patch.object(mod, "make_store", return_value=s):
+        assert (
+            mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "50"])
+            == 0
+        )
+    assert 0 < kws[0]["timeout"] <= 50
+    assert s.count("f") == 5
+
+
+def test_bulk_max_runtime_aborts_slow_download_midstream():
+    s = SqliteStore()
+    clock = {"t": 0.0}
+
+    class Slow(FakeResp):
+        def iter_content(self, chunk_size=1 << 16):
+            for c in (b"a", b"b", b"c"):
+                clock["t"] += 10  # each chunk takes 10s
+                yield c
+
+    with patch("openbb_sec.utils.sec_http.get", return_value=Slow()), patch.object(
+        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
+    ), patch.object(mod, "make_store", return_value=s), patch.object(
+        mod.time, "monotonic", lambda: clock["t"]
+    ):
+        rc = mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "15"])
+    assert rc == 0 and s.count("f") == 0 and s.writes == 0
+
+
+def test_bulk_requests_timeout_becomes_deadline_stop():
+    import requests
+
+    s = SqliteStore()
+    with patch(
+        "openbb_sec.utils.sec_http.get", side_effect=requests.Timeout("slow")
+    ), patch.object(
+        mod, "discover_quarter_zips", return_value={"2026Q1": "https://x/q.zip"}
+    ), patch.object(
+        mod, "make_store", return_value=s
+    ):
+        assert (
+            mod.main(["--mode", "bulk", "--quarter", "2026Q1", "--max-runtime", "5"])
+            == 0
+        )
+    assert s.count("f") == 0
 
 
 def test_bulk_completed_run_clears_cursor_so_next_run_starts_fresh():
@@ -554,8 +678,9 @@ def test_bulk_discovery_empty_is_loud_error():
 
 def test_bulk_max_runtime_stops_gracefully_and_keeps_cursor():
     s = SqliteStore()
+    ticks = iter([0, 0, 0] + [99] * 50)
     with patch.object(mod, "BULK_BATCH_ROWS", 1), patch.object(
-        mod.time, "monotonic", side_effect=[0, 0, 0, 99, 99, 99, 99, 99, 99, 99]
+        mod.time, "monotonic", lambda: next(ticks)
     ):
         rc, _ = _bulk_run(s, ["--max-runtime", "5"])
     assert rc == 0 and 0 < s.count("f") < 5 and s.get_cursor("2026Q1")

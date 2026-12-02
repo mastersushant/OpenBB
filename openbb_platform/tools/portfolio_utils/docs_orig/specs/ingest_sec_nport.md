@@ -14,7 +14,8 @@
 [--etf-only] [--limit N] [--sleep S] [--dry-run] [--database DB] [--with-raw] [--max-runtime S] [-v]`
 
 Exit codes: 0 ok (including a `--max-runtime` stop), 1 aborted (SEC User-Agent not configured, bulk
-discovery empty, quarter not published, DB/write error in bulk), 2 usage error.
+discovery empty, quarter not published, structural ZIP error), 1 also when the run completed but one or
+more filings failed (see Error isolation), 2 usage error.
 
 ## Behaviour
 
@@ -33,7 +34,9 @@ discovery empty, quarter not published, DB/write error in bulk), 2 usage error.
 2. Submissions API -> NPORT-P / NPORT-P/A accessions not yet in `sec_nport_filings`.
 3. `--dry-run` stops here (counts only). Otherwise each new accession is fetched from the archive
    (`--sleep` between requests), parsed by `nport_parser`, upserted with source `sec_nport_archive`.
-4. A failed fetch/write is logged and skipped (stats `errors`); filings with no holdings / series /
+4. A failed discovery (per CIK), fetch, parse or write is logged and skipped (stats `errors`, listed in
+   the final summary, exit 1). Failed filings are never written, so the next run's known-accession check
+   rediscovers and retries them automatically; filings with no holdings / series /
    period are skipped with a warning so they are retried next run. `--limit` caps accessions per run.
 
 ### bulk
@@ -49,7 +52,21 @@ discovery empty, quarter not published, DB/write error in bulk), 2 usage error.
    clears the cursor. `--max-runtime` and `--limit` stop early and keep the cursor.
 4. **Headers unverified against a real SEC data set** (names written from memory; no local authoritative
    source). Each TSV is checked for its required columns (`REQUIRED_COLUMNS`); a missing one raises
-   `RuntimeError` naming it, nothing is written. Error isolation for bulk mode (one bad filing should not abort the quarter) is tracked in #1432.
+   `RuntimeError` naming it, nothing is written.
+
+## Error isolation and retry (#1432)
+
+- One bad filing never aborts the run (incremental: discovery/fetch/parse/write; bulk: row conversion or
+  batch write). The failure is logged, the filing skipped, and the run ends with a summary of every failed
+  accession and exit 1.
+- Incremental retry: automatic. A failed accession is not in `sec_nport_filings`, so it is rediscovered next run.
+- Bulk retry: the resume cursor is frozen at the last batch committed before the first failure; later
+  batches are still upserted but do not advance it, and a failed run never clears it. The next run resumes
+  at the cursor, retries the failed accession and idempotently re-upserts the rest. A permanently bad
+  filing keeps the quarter unfinished (exit 1) while all good data is loaded; the log names it.
+- `--max-runtime` also bounds the bulk ZIP download: the remaining time is the request timeout and is
+  re-checked between chunks. A download over budget is abandoned (temp file removed, nothing written) and
+  the run stops with exit 0 like any max-runtime stop; re-run to retry.
 5. Assumption: the holdings TSV is grouped by accession. Bulk tickers are not populated
    (see `enrich_nport_isin_tickers`, #66).
 
