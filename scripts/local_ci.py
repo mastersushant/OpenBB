@@ -1640,23 +1640,198 @@ _PACKAGE_PARENTS = (
     "openbb_platform/tools/",
 )
 _PYTEST_PLUGIN = Path(__file__).with_name("local_ci_pytest_plugin.py")
+# Cross-package suites: they import many packages, so any platform change runs them.
+SHARED_SUITES = (
+    "openbb_platform/tests",
+    "openbb_platform/extensions/tests",
+    "openbb_platform/providers/tests",
+)
+# Proxy-aware HTTP clients go here; nothing listens on port 9 (discard).
+DEAD_PROXY = "http://127.0.0.1:9"
+_IMPORT_RE = re.compile(r"^[ \t]*(?:from|import)[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
+_NOT_MODULES = {"tests", "integration", "docs", "build", "dist", "scripts", "examples"}
+
+
+def package_root(path: str) -> str | None:
+    """Return the ``openbb_platform`` package root owning ``path``, if any."""
+    parts = path.split("/")
+    if path.startswith(_PACKAGE_PARENTS) and len(parts) >= 4:
+        return "/".join(parts[:3])
+    if path.startswith("openbb_platform/core/"):
+        return "openbb_platform/core"
+    return None
+
+
+def suite_root(path: str) -> str | None:
+    """Return the suite root (as ``suite_dir`` takes it) that owns ``path``."""
+    for suite in SHARED_SUITES:
+        if path.startswith(f"{suite}/"):
+            return suite
+    root = package_root(path)
+    if root:
+        return root
+    top = path.split("/", 1)[0]
+    if top == "scripts" and "/" in path:
+        return "scripts/tests"
+    if top == "Analysis" and "/" in path:
+        return "Analysis/tests"
+    return None
 
 
 def changed_test_packages(paths: list[str]) -> list[str]:
-    """Map changed files to the package roots whose test suites cover them."""
+    """Map changed files to the package roots whose test suites cover them.
+
+    Any change under ``openbb_platform`` also runs the shared suites.
+    """
     roots = set()
     for path in paths:
-        parts = path.split("/")
         if path.endswith(".md"):
             continue
-        if path.startswith(_PACKAGE_PARENTS) and len(parts) >= 4:
-            roots.add("/".join(parts[:3]))
-        elif path.startswith("openbb_platform/core/"):
-            roots.add("openbb_platform/core")
-        elif parts[0] == "scripts" and len(parts) > 1:
-            roots.add("scripts/tests")
-        elif parts[0] == "Analysis" and len(parts) > 1:
-            roots.add("Analysis/tests")
+        root = suite_root(path)
+        if root:
+            roots.add(root)
+        if root and root.startswith("openbb_platform/"):
+            roots.update(SHARED_SUITES)
+    return sorted(roots)
+
+
+def _module_of(path: str) -> str | None:
+    """Return the top-level import name a package file belongs to."""
+    root = package_root(path)
+    if not root:
+        return None
+    rest = path[len(root) + 1 :].split("/")
+    if len(rest) < 2 or rest[0] in _NOT_MODULES or not rest[0].isidentifier():
+        return None
+    return rest[0]
+
+
+def _python_files(directory: Path) -> Iterator[Path]:
+    for path in directory.rglob("*.py"):
+        if "node_modules" not in path.parts and ".venv" not in path.parts:
+            yield path
+
+
+def _imports(path: Path) -> set[str]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set()
+    return set(_IMPORT_RE.findall(text))
+
+
+@dataclass
+class PackageGraph:
+    """Static import graph between ``openbb_platform`` packages.
+
+    ``owner`` maps each top-level import name a package provides to its
+    package root; ``src`` maps that module to the top-level names its own
+    files import; ``uses`` maps each package root to every name any of its
+    files (library, tests, conftest) imports.
+    """
+
+    owner: dict[str, str]
+    src: dict[str, set[str]]
+    uses: dict[str, set[str]]
+
+
+def package_graph(tree: Path) -> PackageGraph:
+    """Scan every package under ``tree/openbb_platform`` for its imports."""
+    graph = PackageGraph({}, {}, {})
+    dirs = [tree / "openbb_platform" / "core"]
+    for parent in _PACKAGE_PARENTS:
+        base = tree / parent
+        if base.is_dir():
+            dirs += sorted(d for d in base.iterdir() if d.is_dir())
+    for directory in dirs:
+        if not (directory / "pyproject.toml").is_file():
+            continue
+        root = directory.relative_to(tree).as_posix()
+        uses: set[str] = set()
+        for path in _python_files(directory):
+            names = _imports(path)
+            uses |= names
+            module = path.relative_to(directory).parts[0]
+            if (
+                module not in _NOT_MODULES
+                and (directory / module / "__init__.py").is_file()
+            ):
+                graph.owner.setdefault(module, root)
+                graph.src.setdefault(module, set()).update(names)
+        graph.uses[root] = uses
+    return graph
+
+
+def dependent_packages(graph: PackageGraph, modules: set[str]) -> set[str]:
+    """Return the package roots that import ``modules``, transitively.
+
+    A package any of whose files imports a changed module runs its suite. A
+    module whose own code imports a changed module counts as changed too, so
+    packages built on it run as well; sibling modules of the same package
+    (``openbb_core`` beside ``openbb_core_journal``) do not.
+    """
+    changed = set(modules)
+    grew = True
+    while grew:
+        added = {
+            module
+            for module, names in graph.src.items()
+            if module not in changed and names & changed
+        }
+        changed |= added
+        grew = bool(added)
+    return {root for root, names in graph.uses.items() if names & changed}
+
+
+def script_test_roots(tree: Path, paths: list[str]) -> set[str]:
+    """Return suite roots whose tests import or load a changed ``scripts/`` file."""
+    stems = {
+        Path(path).stem
+        for path in paths
+        if path.startswith("scripts/")
+        and not path.startswith("scripts/tests/")
+        and path.endswith(".py")
+    }
+    if not stems:
+        return set()
+    names = "|".join(re.escape(stem) for stem in sorted(stems))
+    pattern = re.compile(
+        rf"\b(?:from|import)[ \t]+(?:scripts\.)?(?:{names})\b|\b(?:{names})\.py\b"
+    )
+    roots: set[str] = set()
+    for top in ("openbb_platform", "Analysis", "scripts"):
+        if not (tree / top).is_dir():
+            continue
+        for path in _python_files(tree / top):
+            name = path.name
+            if "tests" not in path.parts or not (
+                name.startswith("test_") or name == "conftest.py"
+            ):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            root = suite_root(path.relative_to(tree).as_posix())
+            if root and pattern.search(text):
+                roots.add(root)
+    return roots
+
+
+def affected_test_packages(tree: Path, paths: list[str]) -> list[str]:
+    """Return changed packages plus their importers and the scripts' tests.
+
+    A change inside ``openbb_core`` reaches every package, so it runs every
+    suite; ``openbb_core_journal`` or a provider reaches only its importers.
+    """
+    paths = [path for path in paths if not path.endswith(".md")]
+    roots = set(changed_test_packages(paths))
+    modules = {module for path in paths if (module := _module_of(path))}
+    if modules:
+        roots |= dependent_packages(package_graph(tree), modules)
+    roots |= script_test_roots(tree, paths)
+    if any(root.startswith("openbb_platform/") for root in roots):
+        roots.update(SHARED_SUITES)
     return sorted(roots)
 
 
@@ -1724,6 +1899,11 @@ def isolated_test_env(
     for prefix in ("DB", "MYSQL"):
         env.update({f"{prefix}_{name}": value for name, value in dummy.items()})
     env["DB_NAME"] = env["MYSQL_DATABASE"] = "nonexistent"
+    # Backstop for clients the plugin cannot patch (libcurl, Proactor
+    # ConnectEx): every proxy-aware HTTP stack goes to a dead loopback port.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        env[name] = env[name.lower()] = DEAD_PROXY
+    env["NO_PROXY"] = env["no_proxy"] = "localhost,127.0.0.1,::1"
     env["HOME"] = env["USERPROFILE"] = str(home)
     env["APPDATA"] = str(home / "AppData" / "Roaming")
     env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
@@ -1741,6 +1921,9 @@ class SuiteRun:
     failed: list[str] = field(default_factory=list)
     blocked: list[str] = field(default_factory=list)
     seconds: float = 0.0
+    collected: int = 0
+    exitstatus: int = 0
+    messages: dict[str, str] = field(default_factory=dict)
 
 
 def load_suite_report(path: Path, returncode: int) -> SuiteRun:
@@ -1754,11 +1937,21 @@ def load_suite_report(path: Path, returncode: int) -> SuiteRun:
         skipped=int(data.get("skipped", 0)),
         failed=list(data.get("failed", [])),
         blocked=list(data.get("blocked", [])),
+        collected=int(data.get("collected", 0)),
+        exitstatus=int(data.get("exitstatus", returncode)),
+        messages=dict(data.get("messages", {})),
     )
-    status = int(data.get("exitstatus", returncode))
-    if status in (2, 3, 4):  # interrupted, internal error, usage error
-        run.failed.append(f"<pytest exit {status}>")
+    if run.exitstatus in (2, 3, 4):  # interrupted, internal error, usage error
+        run.failed.append(f"<pytest exit {run.exitstatus}>")
     return run
+
+
+NO_TESTS_COLLECTED = 5
+
+
+def needs_base_run(run: SuiteRun) -> bool:
+    """Return True when head's outcome needs the merge base to judge it."""
+    return bool(run.failed) or run.exitstatus == NO_TESTS_COLLECTED
 
 
 def new_failures(
@@ -1767,7 +1960,8 @@ def new_failures(
     """Return, per package, head failures that did not fail on the base.
 
     An aborted head session (``<pytest exit N...>``) is never excused by the
-    base: the suite did not run, so the gate cannot pass on it.
+    base: the suite did not run, so the gate cannot pass on it. Exit 5 (no
+    tests collected) fails when the base collected tests in the same suite.
     """
     out = {}
     for root, run in head.items():
@@ -1777,8 +1971,39 @@ def new_failures(
             for nodeid in run.failed
             if nodeid not in before or nodeid.startswith("<pytest exit")
         ]
+        if (
+            run.exitstatus == NO_TESTS_COLLECTED
+            and root in base
+            and base[root].collected > 0
+        ):
+            new.append(
+                f"<pytest exit 5: no tests collected; base collected "
+                f"{base[root].collected}>"
+            )
         if new:
             out[root] = new
+    return out
+
+
+def changed_failures(
+    base: dict[str, SuiteRun], head: dict[str, SuiteRun]
+) -> dict[str, list[str]]:
+    """Return tests failing on both sides whose first failure line differs."""
+    out = {}
+    for root, run in head.items():
+        if root not in base:
+            continue
+        before = base[root].messages
+        changed = [
+            nodeid
+            for nodeid in run.failed
+            if nodeid in base[root].failed
+            and nodeid in before
+            and nodeid in run.messages
+            and before[nodeid] != run.messages[nodeid]
+        ]
+        if changed:
+            out[root] = changed
     return out
 
 
@@ -1808,6 +2033,14 @@ def unit_test_result(
     if new:
         lines.append("New failures (not failing on the merge base):")
         lines += [f"  {nodeid}" for ids in new.values() for nodeid in ids]
+    changed = changed_failures(base, head)
+    if changed:
+        lines.append("Changed failures (failing on both, new message; not gating):")
+        for root, ids in changed.items():
+            for nodeid in ids:
+                lines.append(f"  {nodeid}")
+                lines.append(f"    base: {base[root].messages[nodeid]}")
+                lines.append(f"    head: {head[root].messages[nodeid]}")
     return Result(key, FAIL if new else PASS, "\n".join(lines))
 
 
@@ -1855,9 +2088,10 @@ def run_unit_suite(
 
 def _portfolio_unit_tests(ctx: Context, sel: Selected) -> Result:
     """Run changed packages' suites on head; re-run failing ones on the base."""
+    changed = changed_paths(ctx.repo, ctx.base, ctx.head)
     roots = [
         root
-        for root in changed_test_packages(changed_paths(ctx.repo, ctx.base, ctx.head))
+        for root in affected_test_packages(ctx.tree, changed)
         if (ctx.tree / suite_dir(root)).is_dir()
     ]
     if not roots:
@@ -1877,7 +2111,7 @@ def _portfolio_unit_tests(ctx: Context, sel: Selected) -> Result:
 
     head = {r: run_unit_suite(ctx, python, ctx.tree, r, paths(ctx.tree)) for r in roots}
     base: dict[str, SuiteRun] = {}
-    failing = [root for root, run in head.items() if run.failed]
+    failing = [root for root, run in head.items() if needs_base_run(run)]
     if failing:
         merge_base = git(ctx.repo, "merge-base", ctx.base, ctx.head)
         with checkout(ctx.repo, merge_base, ctx.work / "ut-base") as tree:

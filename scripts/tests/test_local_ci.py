@@ -807,7 +807,193 @@ def test_changed_test_packages_maps_paths_to_package_roots(
     paths: list[str], expected: list[str]
 ) -> None:
     """Each changed file maps to the package root whose suite covers it."""
-    assert local_ci.changed_test_packages(paths) == expected
+    roots = local_ci.changed_test_packages(paths)
+    assert [root for root in roots if root not in local_ci.SHARED_SUITES] == expected
+
+
+@pytest.mark.parametrize(
+    ("paths", "shared"),
+    [
+        (["openbb_platform/extensions/backtest/openbb_backtest/a.py"], True),
+        (["openbb_platform/core/tests/test_a.py"], True),
+        (["openbb_platform/providers/tests/test_x.py"], True),
+        (["openbb_platform/tools/portfolio_utils/x/y.py"], True),
+        (["scripts/local_ci.py", "Analysis/stock_analysis.py"], False),
+        (["openbb_platform/extensions/backtest/README.md"], False),
+    ],
+)
+def test_changed_test_packages_adds_shared_suites_for_platform_changes(
+    paths: list[str], shared: bool
+) -> None:
+    """Any ``openbb_platform`` change also runs the three cross-package suites."""
+    roots = local_ci.changed_test_packages(paths)
+    present = [root for root in local_ci.SHARED_SUITES if root in roots]
+    assert present == (list(local_ci.SHARED_SUITES) if shared else [])
+    assert local_ci.SHARED_SUITES == (
+        "openbb_platform/tests",
+        "openbb_platform/extensions/tests",
+        "openbb_platform/providers/tests",
+    )
+
+
+def _put(path: Path, text: str = "") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+
+
+def _fake_platform(tree: Path) -> None:
+    """Core (two modules) plus packages with known import edges."""
+    plat = tree / "openbb_platform"
+    _put(plat / "core/pyproject.toml")
+    _put(plat / "core/openbb_core/__init__.py")
+    _put(plat / "core/openbb_core/app.py", "import json\n")
+    _put(plat / "core/openbb_core_journal/__init__.py")
+    _put(plat / "core/openbb_core_journal/reader.py", "from openbb_core import x\n")
+    _put(plat / "core/tests/test_core.py", "import openbb_core\n")
+    # journal_user's library imports the journal; built_on imports journal_user.
+    _put(plat / "extensions/journal_user/pyproject.toml")
+    _put(plat / "extensions/journal_user/openbb_ju/__init__.py")
+    _put(
+        plat / "extensions/journal_user/openbb_ju/a.py",
+        "import openbb_core\nfrom openbb_core_journal.reader import r\n",
+    )
+    _put(plat / "extensions/built_on/pyproject.toml")
+    _put(plat / "extensions/built_on/openbb_bo/__init__.py")
+    _put(plat / "extensions/built_on/openbb_bo/b.py", "  from openbb_ju import a\n")
+    # top sits three levels above the journal: journal <- ju <- bo <- top.
+    _put(plat / "extensions/top/pyproject.toml")
+    _put(plat / "extensions/top/openbb_top/__init__.py")
+    _put(plat / "extensions/top/openbb_top/t.py", "import openbb_bo\n")
+    # core_only uses only openbb_core; its "scripts" dir is not an import name.
+    _put(plat / "extensions/core_only/pyproject.toml")
+    _put(plat / "extensions/core_only/openbb_co/__init__.py")
+    _put(plat / "extensions/core_only/openbb_co/c.py", "import openbb_core\n")
+    _put(plat / "extensions/core_only/scripts/__init__.py")
+    _put(plat / "extensions/core_only/scripts/s.py", "x = 1\n")
+    # test_user's tests import journal_user; its library does not.
+    _put(plat / "providers/test_user/pyproject.toml")
+    _put(plat / "providers/test_user/openbb_tu/__init__.py")
+    _put(plat / "providers/test_user/openbb_tu/d.py", "import openbb_core\n")
+    _put(plat / "providers/test_user/openbb_tu/e.py", "x = 'import openbb_ju'\n")
+    _put(
+        plat / "providers/test_user/tests/test_d.py",
+        "import scripts\nfrom openbb_ju import a\n",
+    )
+    # tu_user's library imports test_user, which only *tests* against ju.
+    _put(plat / "extensions/tu_user/pyproject.toml")
+    _put(plat / "extensions/tu_user/openbb_tuu/__init__.py")
+    _put(plat / "extensions/tu_user/openbb_tuu/u.py", "import openbb_tu\n")
+
+
+def _platform_roots(roots: list[str]) -> list[str]:
+    return [root for root in roots if root not in local_ci.SHARED_SUITES]
+
+
+def test_affected_packages_follow_imports_of_the_changed_module(
+    tmp_path: Path,
+) -> None:
+    """A journal change runs its importers (transitively), not all of core's."""
+    _fake_platform(tmp_path)
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/core/openbb_core_journal/reader.py"]
+    )
+    assert _platform_roots(roots) == [
+        "openbb_platform/core",
+        "openbb_platform/extensions/built_on",
+        "openbb_platform/extensions/journal_user",
+        "openbb_platform/extensions/top",
+        "openbb_platform/providers/test_user",
+    ]
+    assert set(local_ci.SHARED_SUITES) <= set(roots)
+
+
+def test_affected_packages_for_openbb_core_are_every_package(tmp_path: Path) -> None:
+    """``openbb_core`` is imported everywhere, so every package runs."""
+    _fake_platform(tmp_path)
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/core/openbb_core/app.py"]
+    )
+    assert _platform_roots(roots) == [
+        "openbb_platform/core",
+        "openbb_platform/extensions/built_on",
+        "openbb_platform/extensions/core_only",
+        "openbb_platform/extensions/journal_user",
+        "openbb_platform/extensions/top",
+        "openbb_platform/extensions/tu_user",
+        "openbb_platform/providers/test_user",
+    ]
+
+
+def test_affected_packages_ignore_test_only_and_non_module_files(
+    tmp_path: Path,
+) -> None:
+    """Tests, ``scripts`` dirs and pyproject changes reach no other package."""
+    _fake_platform(tmp_path)
+    for path in (
+        "openbb_platform/core/tests/test_core.py",
+        "openbb_platform/extensions/core_only/scripts/s.py",
+        "openbb_platform/extensions/journal_user/pyproject.toml",
+    ):
+        roots = _platform_roots(local_ci.affected_test_packages(tmp_path, [path]))
+        assert roots == [local_ci.package_root(path)], path
+
+
+def test_affected_packages_test_imports_do_not_propagate(tmp_path: Path) -> None:
+    """A package whose *tests* import a changed module runs, but not its users."""
+    _fake_platform(tmp_path)
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/extensions/built_on/openbb_bo/b.py"]
+    )
+    assert _platform_roots(roots) == [
+        "openbb_platform/extensions/built_on",
+        "openbb_platform/extensions/top",
+    ]
+    roots = local_ci.affected_test_packages(
+        tmp_path, ["openbb_platform/extensions/journal_user/openbb_ju/a.py"]
+    )
+    assert _platform_roots(roots) == [
+        "openbb_platform/extensions/built_on",
+        "openbb_platform/extensions/journal_user",
+        "openbb_platform/extensions/top",
+        "openbb_platform/providers/test_user",
+    ]
+
+
+def test_script_changes_run_the_tests_that_import_them(tmp_path: Path) -> None:
+    """Tests importing or loading a changed script run; name prefixes do not."""
+    _fake_platform(tmp_path)
+    _put(tmp_path / "scripts/foo.py")
+    _put(tmp_path / "scripts/tests/test_other.py")
+    _put(
+        tmp_path / "openbb_platform/extensions/core_only/tests/test_c.py",
+        "from scripts import foo\n",
+    )
+    _put(
+        tmp_path / "Analysis/tests/conftest.py",
+        "SPEC = ROOT / 'scripts' / 'foo.py'\n",
+    )
+    _put(
+        tmp_path / "openbb_platform/providers/test_user/tests/test_e.py",
+        "import foobar\nfrom scripts import foo_helper\n",
+    )
+    _put(
+        tmp_path / "openbb_platform/extensions/built_on/openbb_bo/uses.py",
+        "import foo\n",
+    )
+    assert local_ci.script_test_roots(tmp_path, ["scripts/foo.py"]) == {
+        "openbb_platform/extensions/core_only",
+        "Analysis/tests",
+    }
+    assert local_ci.script_test_roots(tmp_path, ["scripts/tests/test_x.py"]) == set()
+    roots = local_ci.affected_test_packages(tmp_path, ["scripts/foo.py"])
+    assert roots == sorted(
+        {
+            "Analysis/tests",
+            "openbb_platform/extensions/core_only",
+            "scripts/tests",
+            *local_ci.SHARED_SUITES,
+        }
+    )
 
 
 def test_suite_dir_is_package_tests_or_the_tests_root_itself() -> None:
@@ -856,6 +1042,17 @@ def test_isolated_test_env_uses_dummy_databases_and_temp_homes(
         assert Path(env[name]).is_relative_to(tmp_path)
     assert env["PYTHONPATH"] == f"a{os.pathsep}b"
     assert env["LOCAL_CI_PYTEST_REPORT"] == str(tmp_path / "report.json")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        assert env[name] == env[name.lower()] == "http://127.0.0.1:9"
+    assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1,::1"
+
+
+def test_isolated_test_env_overrides_an_inherited_proxy(tmp_path: Path) -> None:
+    """A real proxy in the job env never reaches the tests."""
+    base = {"HTTPS_PROXY": "http://corp:8080", "no_proxy": "*"}
+    env = local_ci.isolated_test_env(base, tmp_path, [], tmp_path / "r.json")
+    assert env["HTTPS_PROXY"] == env["https_proxy"] == local_ci.DEAD_PROXY
+    assert env["no_proxy"] == "localhost,127.0.0.1,::1"
     settings = tmp_path / ".openbb_platform" / "user_settings.json"
     creds = json.loads(settings.read_text(encoding="utf-8"))["credentials"]
     assert set(creds.values()) == {"MOCK_API_KEY"}
@@ -921,6 +1118,63 @@ def test_new_failures_never_excuse_an_aborted_head_session() -> None:
     head = {"pkg/a": _run(0, ("<pytest exit 4>",))}
     base = {"pkg/a": _run(0, ("<pytest exit 4>",))}
     assert local_ci.new_failures(base, head) == {"pkg/a": ["<pytest exit 4>"]}
+
+
+def test_load_suite_report_keeps_exit_5_collected_and_messages(
+    tmp_path: Path,
+) -> None:
+    """Exit 5 is not itself a failure, but it is kept for the base comparison."""
+    report = tmp_path / "r.json"
+    report.write_text(
+        json.dumps(
+            {"exitstatus": 5, "collected": 0, "messages": {"t::a": "AssertionError"}}
+        ),
+        encoding="utf-8",
+    )
+    run = local_ci.load_suite_report(report, 5)
+    assert (run.exitstatus, run.collected, run.failed) == (5, 0, [])
+    assert run.messages == {"t::a": "AssertionError"}
+    assert local_ci.needs_base_run(run)
+    assert not local_ci.needs_base_run(local_ci.SuiteRun(passed=3))
+
+
+def _collected(n: int, status: int = 0) -> local_ci.SuiteRun:
+    return local_ci.SuiteRun(collected=n, exitstatus=status)
+
+
+def test_exit_5_fails_when_the_base_collected_tests() -> None:
+    """Head collecting nothing where the base collected tests is a failure."""
+    head = {"pkg/a": _collected(0, 5)}
+    new = local_ci.new_failures({"pkg/a": _collected(12)}, head)
+    assert new == {"pkg/a": ["<pytest exit 5: no tests collected; base collected 12>"]}
+    result = local_ci.unit_test_result("k", head, {"pkg/a": _collected(12)})
+    assert result.status == local_ci.FAIL
+
+
+def test_exit_5_passes_when_the_base_collected_nothing_too() -> None:
+    """A suite whose tests are all deselected on both sides stays a pass."""
+    head = {"pkg/a": _collected(0, 5), "pkg/new": _collected(0, 5)}
+    assert local_ci.new_failures({"pkg/a": _collected(0, 5)}, head) == {}
+    result = local_ci.unit_test_result("k", head, {"pkg/a": _collected(0, 5)})
+    assert result.status == local_ci.PASS
+
+
+def _failing(messages: dict[str, str]) -> local_ci.SuiteRun:
+    return local_ci.SuiteRun(failed=list(messages), messages=dict(messages))
+
+
+def test_changed_failure_messages_are_reported_but_not_gating() -> None:
+    """A pre-existing failure whose first line changed is flagged, still PASS."""
+    base = {"pkg/a": _failing({"t::x": "assert 1 == 2", "t::y": "KeyError: 'a'"})}
+    head = {"pkg/a": _failing({"t::x": "assert 1 == 3", "t::y": "KeyError: 'a'"})}
+    assert local_ci.changed_failures(base, head) == {"pkg/a": ["t::x"]}
+    result = local_ci.unit_test_result("k", head, base)
+    assert result.status == local_ci.PASS
+    changed = result.detail.split("Changed failures", 1)[1]
+    assert "t::x" in changed
+    assert "base: assert 1 == 2" in changed
+    assert "head: assert 1 == 3" in changed
+    assert "t::y" not in changed
 
 
 def test_unit_test_result_passes_on_pre_existing_failures_only() -> None:
@@ -1049,3 +1303,128 @@ def test_pytest_plugin_blocks_network_and_records_outcomes(tmp_path: Path) -> No
     assert data["failed"] == ["test_sample.py::test_fails"]
     assert data["blocked"] == ["example.invalid", "192.0.2.1"]
     assert data["exitstatus"] == 1
+    assert data["collected"] == 5
+    assert data["messages"]["test_sample.py::test_fails"].startswith("assert False")
+
+
+def _run_with_plugin(tmp_path: Path, source: str) -> dict:
+    """Run ``source`` as a test module under the plugin; return its report."""
+    (tmp_path / "test_net.py").write_text(textwrap.dedent(source), encoding="utf-8")
+    report = tmp_path / "report.json"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "scripts"),
+        "LOCAL_CI_PYTEST_REPORT": str(report),
+    }
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "pytest", "-q", "-p", "local_ci_pytest_plugin"]
+        + ["-p", "no:cacheprovider", "test_net.py"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    return json.loads(report.read_text(encoding="utf-8"))
+
+
+def test_pytest_plugin_refuses_loopback_mysql_port_only(tmp_path: Path) -> None:
+    """Loopback 3306 (the live MySQL) is refused; other loopback ports are not.
+
+    The real ``connect`` is replaced by a recorder, so even a mutant plugin
+    never opens a socket to the operator's MySQL.
+    """
+    data = _run_with_plugin(
+        tmp_path,
+        """
+        import socket
+
+        import pytest
+
+        import local_ci_pytest_plugin as plugin
+
+        CALLS = []
+
+
+        @pytest.fixture(autouse=True)
+        def no_real_connect(monkeypatch):
+            monkeypatch.setattr(
+                plugin, "_REAL_CONNECT", lambda sock, addr: CALLS.append(addr)
+            )
+            monkeypatch.setattr(
+                plugin, "_REAL_CONNECT_EX", lambda sock, addr: CALLS.append(addr)
+            )
+
+
+        def test_mysql_port_refused():
+            for connect in ("connect", "connect_ex"):
+                with socket.socket() as sock:
+                    with pytest.raises(plugin.NetworkBlockedError):
+                        getattr(sock, connect)(("127.0.0.1", 3306))
+            with socket.socket(socket.AF_INET6) as sock:
+                with pytest.raises(plugin.NetworkBlockedError):
+                    sock.connect(("::1", 3306, 0, 0))
+            assert CALLS == []
+
+
+        def test_other_loopback_ports_allowed():
+            with socket.socket() as sock:
+                sock.connect(("127.0.0.1", 3307))
+                sock.connect_ex(("localhost", 8000))
+            assert CALLS == [("127.0.0.1", 3307), ("localhost", 8000)]
+        """,
+    )
+    assert data["blocked"] == ["127.0.0.1:3306", "::1:3306"]
+    assert data["passed"] == 2
+
+
+def test_pytest_plugin_blocks_curl_cffi_sessions(tmp_path: Path) -> None:
+    """Libcurl resolves and connects in C, so curl_cffi sessions are guarded."""
+    pytest.importorskip("curl_cffi")
+    data = _run_with_plugin(
+        tmp_path,
+        """
+        import asyncio
+        import http.server
+        import threading
+
+        import pytest
+        from curl_cffi import requests
+
+        from local_ci_pytest_plugin import NetworkBlockedError
+
+
+        def test_sync_remote_refused():
+            with requests.Session() as session:
+                with pytest.raises(NetworkBlockedError):
+                    session.get("https://example.invalid/quote", timeout=2)
+            with pytest.raises(NetworkBlockedError):
+                requests.get("http://192.0.2.1/", timeout=2)
+
+
+        def test_async_remote_refused():
+            async def fetch():
+                async with requests.AsyncSession() as session:
+                    await session.get("https://example.invalid/quote", timeout=2)
+
+            with pytest.raises(NetworkBlockedError):
+                asyncio.run(fetch())
+
+
+        def test_sync_loopback_allowed():
+            server = http.server.HTTPServer(
+                ("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler
+            )
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                port = server.server_address[1]
+                response = requests.get(f"http://127.0.0.1:{port}/", timeout=5)
+                assert response.status_code == 200
+            finally:
+                server.shutdown()
+        """,
+    )
+    assert data["passed"] == 3
+    assert data["blocked"] == ["example.invalid", "192.0.2.1"]

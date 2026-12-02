@@ -4,26 +4,43 @@
 ``PYTHONPATH`` and runs ``pytest -p local_ci_pytest_plugin``. It does two
 things:
 
-* refuses every non-loopback ``socket.connect``, so a test that lost its
-  recorded cassette fails instead of calling a live API (loopback stays open
-  for local servers and the dummy ``DB_HOST=127.0.0.1``);
-* writes the outcome (pass/skip counts, the node ids of failed tests and
-  collection errors, and the hosts it refused) as JSON to the path in
-  ``LOCAL_CI_PYTEST_REPORT``, so local CI can diff head against the base.
+* refuses every non-loopback ``socket.connect``/``connect_ex``/DNS lookup
+  and every non-loopback ``curl_cffi`` request (libcurl resolves and connects
+  in C, below the socket patch), so a test that lost its recorded cassette
+  fails instead of calling a live API. Loopback stays open for local servers
+  and the dummy ``DB_HOST=127.0.0.1``, except port 3306 (the live MySQL).
+  Local CI also points every ``*_PROXY`` variable at a dead loopback port as a
+  backstop for clients this plugin cannot patch;
+* writes the outcome (pass/skip/collected counts, the node ids of failed tests
+  and collection errors with the first line of each failure, and the hosts it
+  refused) as JSON to the path in ``LOCAL_CI_PYTEST_REPORT``, so local CI can
+  diff head against the base.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import json
 import os
+import re
 import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 _REAL_CONNECT = socket.socket.connect
 _REAL_CONNECT_EX = socket.socket.connect_ex
 _REAL_GETADDRINFO = socket.getaddrinfo
-_STATE: dict[str, Any] = {"passed": 0, "skipped": 0, "failed": [], "blocked": []}
+_STATE: dict[str, Any] = {
+    "passed": 0,
+    "skipped": 0,
+    "collected": 0,
+    "failed": [],
+    "messages": {},
+    "blocked": [],
+}
+# Loopback ports refused anyway: the operator's live MySQL listens on 3306.
+BLOCKED_LOOPBACK_PORTS = frozenset({3306})
 
 
 class NetworkBlockedError(ConnectionRefusedError):
@@ -46,12 +63,26 @@ def is_loopback(address: Any) -> bool:
         return False
 
 
+def _port(address: Any) -> int | None:
+    if isinstance(address, tuple) and len(address) > 1:
+        try:
+            return int(address[1])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def _guard(address: Any) -> None:
-    if not is_loopback(address):
+    if is_loopback(address):
+        port = _port(address)
+        if port not in BLOCKED_LOOPBACK_PORTS:
+            return
+        host = f"{address[0]}:{port}"
+    else:
         host = str(address[0])
-        if host not in _STATE["blocked"]:
-            _STATE["blocked"].append(host)
-        raise NetworkBlockedError(f"local CI blocks network access to {host}")
+    if host not in _STATE["blocked"]:
+        _STATE["blocked"].append(host)
+    raise NetworkBlockedError(f"local CI blocks network access to {host}")
 
 
 def _connect(self: socket.socket, address: Any) -> None:
@@ -80,15 +111,71 @@ def _getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
     return _REAL_GETADDRINFO(host, *args, **kwargs)
 
 
+def _guard_url(url: Any) -> None:
+    parts = urlsplit(str(url))
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    _guard((parts.hostname or "", port or 0))
+
+
+def patch_curl_cffi() -> bool:
+    """Guard ``curl_cffi`` sessions, whose libcurl bypasses ``socket``."""
+    if importlib.util.find_spec("curl_cffi") is None:
+        return False
+    from curl_cffi import requests as curl_requests  # pylint: disable=C0415
+
+    real_sync = curl_requests.Session.request
+    real_async = curl_requests.AsyncSession.request
+
+    def request(self: Any, method: Any, url: Any, *args: Any, **kwargs: Any) -> Any:
+        _guard_url(url)
+        return real_sync(self, method, url, *args, **kwargs)
+
+    async def async_request(
+        self: Any, method: Any, url: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        _guard_url(url)
+        return await real_async(self, method, url, *args, **kwargs)
+
+    curl_requests.Session.request = request  # type: ignore[method-assign]
+    curl_requests.AsyncSession.request = async_request  # type: ignore[method-assign]
+    return True
+
+
 # Installed at import time: ``-p`` plugins import before any conftest runs.
 socket.socket.connect = _connect  # type: ignore[method-assign]
 socket.socket.connect_ex = _connect_ex  # type: ignore[method-assign]
 socket.getaddrinfo = _getaddrinfo
+patch_curl_cffi()
 
 
-def _fail(nodeid: str) -> None:
+def normalize_message(text: str, roots: tuple[str, ...] = ()) -> str:
+    """Return a failure's first line without run-specific paths or addresses."""
+    line = text.strip().splitlines()[0] if text.strip() else ""
+    for root in roots:
+        if root:
+            line = line.replace(root, "<root>").replace(
+                root.replace("\\", "/"), "<root>"
+            )
+    line = re.sub(r"0x[0-9a-fA-F]+", "0x?", line)
+    return re.sub(r"pytest-\d+", "pytest-N", line)
+
+
+def _message(report: Any) -> str:
+    longrepr = getattr(report, "longrepr", None)
+    crash = getattr(longrepr, "reprcrash", None)
+    text = getattr(crash, "message", None) or str(longrepr or "")
+    roots = (os.getcwd(), os.environ.get("HOME", ""))
+    return normalize_message(text, roots)
+
+
+def _fail(nodeid: str, report: Any = None) -> None:
     if nodeid not in _STATE["failed"]:
         _STATE["failed"].append(nodeid)
+        if report is not None:
+            _STATE["messages"][nodeid] = _message(report)
 
 
 # Local CI deselects these; packages with ``--strict-markers`` reject a ``-m``
@@ -106,13 +193,18 @@ def pytest_configure(config: Any) -> None:
 def pytest_collectreport(report: Any) -> None:
     """Record collection errors (``--continue-on-collection-errors``)."""
     if report.failed:
-        _fail(report.nodeid or "<collection>")
+        _fail(report.nodeid or "<collection>", report)
+
+
+def pytest_collection_finish(session: Any) -> None:
+    """Record how many tests survived ``-m`` deselection."""
+    _STATE["collected"] = len(session.items)
 
 
 def pytest_runtest_logreport(report: Any) -> None:
     """Count passes and skips; record failing node ids (any phase)."""
     if report.failed:
-        _fail(report.nodeid)
+        _fail(report.nodeid, report)
     elif report.when == "call" and report.passed:
         _STATE["passed"] += 1
     elif report.skipped and report.when in ("setup", "call"):
