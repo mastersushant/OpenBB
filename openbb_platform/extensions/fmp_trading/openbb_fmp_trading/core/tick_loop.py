@@ -36,6 +36,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from openbb_fmp_trading.core.brackets import ENTRY_INTENTS, LEG_ORDER
 from openbb_fmp_trading.core.data_provider import (
     DEFAULT_LIVE_PROVIDER,
     DataProvider,
@@ -95,6 +96,11 @@ def run_tick(
     # and route them through _process_signal (the chokepoint) so the same
     # RiskManager + journal path applies — no bypass.
     from openbb_fmp_trading.core.flat_by_close import WindowState, enter_flat_window
+
+    # Armed bracket exits (#1465) are tried on every newly closed bar first:
+    # a resting stop / target touched inside that bar filled before anything
+    # this tick decides. Mid-bar ticks carry no bars, so this is a no-op there.
+    events.extend(_evaluate_brackets(session, tick))
 
     window = enter_flat_window(tick_ts)
     if window == WindowState.FORCE_CLOSE:
@@ -304,18 +310,13 @@ def _build_techtrade_plan(
             "no plan for %s at %s: %s", signal.symbol, tick.ts, exc
         )
         return None
-    # Only the entry leg is submitted now. materialize_orders also returns the
-    # exit legs (stop, target, time, signal); the paper broker fills market
-    # legs on the same bar, so submitting them with the entry would close the
-    # position at once and flip the account net opposite the signal. The full
-    # ``trade_plan`` (with its exit legs) stays on the plan for later exit
-    # handling; proper bracket / OCO exits are tracked in #1465. Until then,
-    # positions close via flat-by-close and the signal-driven ClosePlan path.
-    orders = [
-        order
-        for order in materialize_orders(trade_plan)
-        if order.intent in ("entry", "entry_limit")
-    ]
+    # Only the entry leg is submitted with the plan. The exit legs (stop,
+    # target, time) ride along as ``exit_orders`` and the session arms them as
+    # a bracket once the entry fills (#1465): submitted with the entry, the
+    # paper broker would fill them on the entry bar. ``exit_signal`` has no
+    # price trigger and is not armed (TechTrade's ``simulate`` skips it too).
+    legs = materialize_orders(trade_plan)
+    orders = [order for order in legs if order.intent in ENTRY_INTENTS]
     if not orders:
         return None
     return OpenPlan(
@@ -325,6 +326,8 @@ def _build_techtrade_plan(
         orders=orders,
         sector=sector_lookup(trade_plan.symbol) if sector_lookup else None,
         trade_plan=trade_plan,
+        exit_orders=[order for order in legs if order.intent in LEG_ORDER],
+        time_stop_bars=trade_plan.recommendation.time_stop_bars,
     )
 
 
@@ -409,6 +412,22 @@ def _to_float_or_none(v: Any) -> float | None:
         return None
 
 
+def _evaluate_brackets(session: Any, tick: Any) -> list[Any]:
+    """Hand each symbol's closed bars to the session's bracket step (#1465).
+
+    Only bars that closed by ``tick.ts`` are passed (a forming bar's range is
+    not final). Nothing is decided here: each due leg goes through
+    ``_process_signal`` and the broker decides whether it fills.
+    """
+    if not hasattr(session, "evaluate_brackets"):
+        return []
+    closed = {
+        symbol: _closed_bars(list(bars or []), tick.ts)
+        for symbol, bars in (getattr(tick, "bars_recent", None) or {}).items()
+    }
+    return list(session.evaluate_brackets(tick, closed))
+
+
 def _open_positions(session: Any) -> list[tuple[Any, Any]]:
     """Return ``(symbol, signed_qty)`` pairs to flatten.
 
@@ -463,6 +482,10 @@ def _force_close_positions(session: Any, tick: Any) -> list[Any]:
     logger = logging.getLogger(__name__)
 
     events: list[Any] = []
+    if hasattr(session, "cancel_brackets"):
+        # Flat-by-close owns the exit now: cancel every armed bracket first so
+        # no stop / target can fill after (and against) the flattening order.
+        session.cancel_brackets()
     if not hasattr(session, "_forceclose_done"):
         session._forceclose_done = set()  # pylint: disable=protected-access
     session_date = tick.ts.date() if hasattr(tick, "ts") else None

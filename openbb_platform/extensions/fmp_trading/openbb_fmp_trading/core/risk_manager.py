@@ -98,7 +98,11 @@ class OpenPlan(_PlanMapping):
     ``notional`` is entry price times shares, for the G6 / G7 caps.
     ``sector`` is ``None`` until the session resolves one (G5 then skips).
     ``trade_plan`` keeps the full TechTrade plan for audit; it is an
-    attribute only, not a Mapping key.
+    attribute only, not a Mapping key. ``exit_orders`` holds the plan's
+    protective legs (``exit_stop`` / ``exit_target`` / ``exit_time``) and
+    ``time_stop_bars`` its holding window: the session arms them as a bracket
+    once the entry fills (#1465). Neither is submitted with the entry, nor a
+    Mapping key.
     """
 
     symbol: str
@@ -107,6 +111,8 @@ class OpenPlan(_PlanMapping):
     orders: list[Any]
     sector: str | None = None
     trade_plan: Any = None
+    exit_orders: list[Any] = field(default_factory=list)
+    time_stop_bars: int | None = None
 
     _KEYS = ("symbol", "intent", "notional", "sector", "orders")
 
