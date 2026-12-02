@@ -222,3 +222,13 @@ def test_remote_builds_before_flipping_current():
     install = body[body.index("cmd_install() {") : body.index("cmd_rollback() {")]
     assert install.index("build_release") < install.index("flip_current")
     assert "trap 'on_error" in body and "up -d --build\n" not in body
+
+
+def test_jobs_worker_stops_fast_and_is_recreated_last():
+    compose = (DOCKER_DIR / "compose.yaml").read_text()
+    block = compose[compose.index("  jobs-worker:") : compose.index("  mcp-server:")]
+    assert "stop_grace_period: 60s" in block and "init: true" in block
+    body = (DOCKER_DIR / "remote.sh").read_text()
+    start = body[body.index("start_stack() {") : body.index("# ERR trap")]
+    last = "up -d --no-deps jobs-worker"
+    assert start.index("grep -vx jobs-worker") < start.index(last)

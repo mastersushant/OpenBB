@@ -184,7 +184,13 @@ services:
     container_name: openbb-jobs-worker
     command:
       ["python", "-m", "openbb_core.app.jobs.worker", "worker", "--poll-seconds", "5"]
-    stop_grace_period: 10m
+    # SIGTERM is handled (worker.py sets a stop flag) but a handler that is
+    # mid-run is never interrupted, so an idle worker stops in <1s while a busy
+    # one runs to the end of its job. The original 10m grace let a deploy block
+    # for 10 minutes. 60s lets short jobs finish; a longer job is SIGKILLed and
+    # JobService.recover_abandoned_runs requeues it once its lease (5m) lapses.
+    # remote.sh also recreates this service LAST so it never delays the others.
+    stop_grace_period: 60s
     healthcheck:
       test:
         - CMD
