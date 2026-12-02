@@ -178,10 +178,18 @@ services:
       - ${OPENBB_ENV_DIR}/workspace/backend.env
     environment:
       REDIS_HOST: workspace-redis
+      HOME: /home/appuser
+    # A fresh named volume is root-owned; hand it to appuser (uid 1000), then
+    # drop privileges for migrations and the API server.
+    user: "0:0"
     command:
       - sh
       - -c
-      - python -m alembic upgrade head && exec python -m uvicorn main:app --host 0.0.0.0 --port 8000
+      - >-
+        chown 1000:1000 /opt/code/local_storage &&
+        exec setpriv --reuid=1000 --regid=1000 --init-groups
+        sh -c 'python -m alembic upgrade head &&
+        exec python -m uvicorn main:app --host 0.0.0.0 --port 8000'
     ports:
       - "0.0.0.0:1421:8000"
     volumes:

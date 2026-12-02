@@ -24,6 +24,9 @@ process keeps running (``restart: unless-stopped`` only restarts on exit,
 so there is no crash loop). Output never contains credential values.
 """
 
+# Operator CLI: prints are its output, docker is resolved from PATH.
+# ruff: noqa: T201, S603, S607
+
 from __future__ import annotations
 
 import argparse
@@ -77,7 +80,9 @@ def _unfilled(*names: str) -> list[str]:
 def _check_db() -> str | None:
     missing = _unfilled("DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME")
     if missing:
-        return "WAITING for owner: secrets.env not filled in (" + ", ".join(missing) + ")"
+        return (
+            "WAITING for owner: secrets.env not filled in (" + ", ".join(missing) + ")"
+        )
     host = os.environ["DB_HOST"]
     port = int(os.getenv("DB_PORT", "3306"))
     try:
@@ -116,7 +121,9 @@ def _check_db() -> str | None:
 def _check_llm() -> str | None:
     missing = _unfilled("LITELLM_BASE_URL", "LITELLM_API_KEY")
     if missing:
-        return "WAITING for owner: secrets.env not filled in (" + ", ".join(missing) + ")"
+        return (
+            "WAITING for owner: secrets.env not filled in (" + ", ".join(missing) + ")"
+        )
     base = os.environ["LITELLM_BASE_URL"].rstrip("/")
     request = urllib.request.Request(  # noqa: S310
         f"{base}/v1/models",
@@ -135,6 +142,7 @@ def _check_llm() -> str | None:
 
 
 def main() -> int:
+    """Run the command-line entry point."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--url")
     parser.add_argument("--any-status", action="store_true")

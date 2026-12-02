@@ -8,6 +8,9 @@ owner's DB/LLM access (see healthcheck.py); exit 1 otherwise. Only
 containers labelled with compose project `openbb` are inspected.
 """
 
+# Operator CLI: prints are its output, docker is resolved from PATH.
+# ruff: noqa: T201, S603, S607
+
 from __future__ import annotations
 
 import argparse
@@ -59,10 +62,13 @@ def _row(info: dict) -> tuple[str, str, str, str, str]:
 
 
 def _settled(rows: list[tuple[str, str, str, str, str]]) -> bool:
-    return bool(rows) and all(row[2] in {"healthy", "waiting", "running"} for row in rows)
+    return bool(rows) and all(
+        row[2] in {"healthy", "waiting", "running"} for row in rows
+    )
 
 
 def main() -> int:
+    """Run the command-line entry point."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--wait", type=int, default=0)
     args = parser.parse_args()

@@ -106,7 +106,7 @@ workspace_init_users() {
   local compose=$1 i
   for i in $(seq 1 60); do
     if docker inspect -f '{{.State.Health.Status}}' openbb-workspace-backend 2>/dev/null | grep -q healthy; then
-      if "$compose" exec -T workspace-backend python -m scripts.init_users >/dev/null 2>&1; then
+      if "$compose" exec -T -u 1000:1000 workspace-backend python -m scripts.init_users >/dev/null 2>&1; then
         log "Workspace users/entity initialized"
       else
         log "WARNING: Workspace init_users failed (see: compose.sh logs workspace-backend)"

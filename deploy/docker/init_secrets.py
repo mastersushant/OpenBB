@@ -21,6 +21,9 @@ The Workspace template (``backend/envs/.env.sqlite.example``) is read from
 the release tree; the submodule itself is not modified.
 """
 
+# Operator CLI: prints are its output, docker is resolved from PATH.
+# ruff: noqa: T201, S603, S607
+
 from __future__ import annotations
 
 import base64
@@ -86,7 +89,9 @@ def _write_private(path: Path, text: str) -> bool:
     return True
 
 
-def _backend_env(template: Path, public_host: str, frontend_port: str, backend_port: str) -> str:
+def _backend_env(
+    template: Path, public_host: str, frontend_port: str, backend_port: str
+) -> str:
     values: dict[str, str] = {}
     for line in template.read_text(encoding="utf-8-sig").splitlines():
         stripped = line.strip()
@@ -97,7 +102,11 @@ def _backend_env(template: Path, public_host: str, frontend_port: str, backend_p
     frontend = f"http://{public_host}:{frontend_port}"
     origins = ",".join(
         dict.fromkeys(
-            [frontend, f"http://10.0.0.83:{frontend_port}", f"http://masterslab:{frontend_port}"]
+            [
+                frontend,
+                f"http://10.0.0.83:{frontend_port}",
+                f"http://masterslab:{frontend_port}",
+            ]
         )
     )
     values.update(
@@ -130,6 +139,7 @@ def _backend_env(template: Path, public_host: str, frontend_port: str, backend_p
 
 
 def main() -> int:
+    """Run the command-line entry point."""
     env_dir = Path(os.environ["OPENBB_ENV_DIR"])
     release = Path(os.environ["OPENBB_RELEASE_DIR"])
     public_host = os.environ.get("OPENBB_PUBLIC_HOST", "masterslab.lan")
@@ -139,16 +149,21 @@ def main() -> int:
 
     if _write_private(env_dir / "secrets.env", SECRETS_TEMPLATE):
         created.append("secrets.env (template)")
-    if _write_private(env_dir / "generated.env", f"PI_WIDGET_BACKEND_TOKEN={_token(32)}\n"):
+    if _write_private(
+        env_dir / "generated.env", f"PI_WIDGET_BACKEND_TOKEN={_token(32)}\n"
+    ):
         created.append("generated.env")
 
-    template = release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"
+    template = (
+        release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"
+    )
     if not template.is_file():
         print("Workspace env template missing from the release tree", file=sys.stderr)
         return 1
     ws_dir = env_dir / "workspace"
     if _write_private(
-        ws_dir / "backend.env", _backend_env(template, public_host, frontend_port, backend_port)
+        ws_dir / "backend.env",
+        _backend_env(template, public_host, frontend_port, backend_port),
     ):
         created.append("workspace/backend.env")
 
@@ -174,7 +189,10 @@ def main() -> int:
     for path in [env_dir / "secrets.env", env_dir / "generated.env", *ws_dir.glob("*")]:
         if path.is_file():
             path.chmod(0o600)
-    print("secrets: created " + (", ".join(created) if created else "nothing (all present)"))
+    print(
+        "secrets: created "
+        + (", ".join(created) if created else "nothing (all present)")
+    )
     return 0
 
 
