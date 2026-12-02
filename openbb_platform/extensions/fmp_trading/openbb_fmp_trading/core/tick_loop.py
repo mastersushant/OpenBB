@@ -31,6 +31,7 @@ through the module attribute at call time.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -39,6 +40,7 @@ from openbb_fmp_trading.core.data_provider import (
     DEFAULT_LIVE_PROVIDER,
     DataProvider,
 )
+from openbb_fmp_trading.core.sector_lookup import session_sector_resolver
 from openbb_fmp_trading.models.journal_events import SignalEvent, TickEvent
 
 
@@ -118,7 +120,11 @@ def run_tick(
             session.emit(signal_event)
             account_size, risk = _sizing_inputs(session)
             plan = _build_techtrade_plan(
-                sig, tick, account_size=account_size, risk=risk
+                sig,
+                tick,
+                account_size=account_size,
+                risk=risk,
+                sector_lookup=session_sector_resolver(session),
             )
             if plan is None:  # flat signal / no orders / too little history
                 continue
@@ -243,11 +249,14 @@ def _build_techtrade_plan(
     *,
     account_size: Decimal = Decimal("100000"),
     risk: float = 0.01,
+    sector_lookup: Callable[[str], str | None] | None = None,
 ) -> Any:
     """Build an opening plan for ``signal`` with TechTrade's plan assembly (#1463).
 
     ``account_size`` and ``risk`` size the plan (session equity and risk
-    fraction); the defaults are TechTrade's own.
+    fraction); the defaults are TechTrade's own. ``sector_lookup`` resolves the
+    symbol's GICS sector for the G5 gate (#1464); without one, or when it
+    returns ``None``, the plan carries no sector and G5 skips it.
 
     Runs ``openbb_techtrade.engine.plan.build_plans`` for this one signal,
     with levels (last closed close, ATR, fast EMA) read off a TechTrade
@@ -312,6 +321,7 @@ def _build_techtrade_plan(
         intent="OPEN_LONG" if signal.direction == "long" else "OPEN_SHORT",
         notional=trade_plan.recommendation.entry_price * trade_plan.position_size,
         orders=orders,
+        sector=sector_lookup(trade_plan.symbol) if sector_lookup else None,
         trade_plan=trade_plan,
     )
 
