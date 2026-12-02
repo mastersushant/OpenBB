@@ -1764,11 +1764,19 @@ def load_suite_report(path: Path, returncode: int) -> SuiteRun:
 def new_failures(
     base: dict[str, SuiteRun], head: dict[str, SuiteRun]
 ) -> dict[str, list[str]]:
-    """Return, per package, head failures that did not fail on the base."""
+    """Return, per package, head failures that did not fail on the base.
+
+    An aborted head session (``<pytest exit N...>``) is never excused by the
+    base: the suite did not run, so the gate cannot pass on it.
+    """
     out = {}
     for root, run in head.items():
         before = set(base[root].failed) if root in base else set()
-        new = [nodeid for nodeid in run.failed if nodeid not in before]
+        new = [
+            nodeid
+            for nodeid in run.failed
+            if nodeid not in before or nodeid.startswith("<pytest exit")
+        ]
         if new:
             out[root] = new
     return out

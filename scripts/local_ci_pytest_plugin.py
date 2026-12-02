@@ -91,6 +91,18 @@ def _fail(nodeid: str) -> None:
         _STATE["failed"].append(nodeid)
 
 
+# Local CI deselects these; packages with ``--strict-markers`` reject a ``-m``
+# expression naming a marker they never registered.
+EXCLUDED_MARKERS = ("integration", "live", "benchmark", "requires_agents")
+EXCLUDED_MARKERS += ("requires_mysql",)
+
+
+def pytest_configure(config: Any) -> None:
+    """Register the markers local CI's ``-m`` expression names."""
+    for name in EXCLUDED_MARKERS:
+        config.addinivalue_line("markers", f"{name}: deselected by local CI")
+
+
 def pytest_collectreport(report: Any) -> None:
     """Record collection errors (``--continue-on-collection-errors``)."""
     if report.failed:

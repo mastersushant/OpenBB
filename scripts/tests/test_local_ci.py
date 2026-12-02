@@ -916,6 +916,13 @@ def test_new_failures_ignore_failures_already_on_base() -> None:
     }
 
 
+def test_new_failures_never_excuse_an_aborted_head_session() -> None:
+    """A suite that did not run on head fails even if the base also aborted."""
+    head = {"pkg/a": _run(0, ("<pytest exit 4>",))}
+    base = {"pkg/a": _run(0, ("<pytest exit 4>",))}
+    assert local_ci.new_failures(base, head) == {"pkg/a": ["<pytest exit 4>"]}
+
+
 def test_unit_test_result_passes_on_pre_existing_failures_only() -> None:
     """Known failures on the base do not fail the gate but are reported."""
     head = {"pkg/a": _run(5, ("t::old",)), "pkg/b": _run(2)}
@@ -999,6 +1006,11 @@ def test_pytest_plugin_blocks_network_and_records_outcomes(tmp_path: Path) -> No
             @pytest.mark.skip
             def test_skipped():
                 pass
+
+
+            @pytest.mark.live
+            def test_live_deselected():
+                assert False
             """),
         encoding="utf-8",
     )
@@ -1018,6 +1030,10 @@ def test_pytest_plugin_blocks_network_and_records_outcomes(tmp_path: Path) -> No
             "local_ci_pytest_plugin",
             "-p",
             "no:cacheprovider",
+            # Packages with --strict-markers must accept local CI's -m (#1460).
+            "--strict-markers",
+            "-m",
+            local_ci.UNIT_TEST_MARKS,
             "test_sample.py",
         ],
         cwd=tmp_path,
