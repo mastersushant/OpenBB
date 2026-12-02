@@ -106,7 +106,7 @@ def stub_techtrade(monkeypatch):
     )
     monkeypatch.setattr(
         tick_loop, "_build_techtrade_plan",
-        lambda sig, tick: fake_plan,
+        lambda sig, tick, **_kw: fake_plan,
     )
     monkeypatch.setattr(
         tick_loop, "_is_signal_bar_close",
@@ -142,6 +142,8 @@ class TestApprovedSignalPath:
         )
 
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         rm.propose_trade.return_value = MagicMock(
             verdict="APPROVED", reason_code=None, gate=None, reason=None
         )
@@ -189,6 +191,8 @@ class TestRejectedSignalPath:
         )
 
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         rm.propose_trade.return_value = MagicMock(
             verdict="REJECTED",
             reason_code="max_position_size",
@@ -237,6 +241,8 @@ class TestNonBarCloseTick:
         monkeypatch.setattr(tick_loop, "_run_techtrade_signals", signals_called)
 
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         broker = MagicMock()
         session = _make_session(rm, broker)
 
@@ -278,6 +284,8 @@ class TestIdleBarClose:
         monkeypatch.setattr(tick_loop, "_run_techtrade_signals", lambda plan, tick: [])
 
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         broker = MagicMock()
         session = _make_session(rm, broker)
 
@@ -303,6 +311,8 @@ class TestChokepointDirectCall:
         from openbb_fmp_trading.models.journal_events import FillEvent, OrderEvent
 
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         rm.propose_trade.return_value = MagicMock(
             verdict="APPROVED", reason_code=None, gate=None, reason=None
         )

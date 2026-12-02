@@ -123,6 +123,8 @@ class TestNoLookAheadAtFiveMinGranularity:
         broker.positions.return_value = []  # avoid force-close path
 
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
         rm.propose_trade.return_value = SimpleNamespace(
             verdict="APPROVED", reason_code=None, gate=None, reason=None
         )
@@ -152,7 +154,7 @@ class TestNoLookAheadAtFiveMinGranularity:
             tick_loop, "_run_techtrade_signals", lambda plan, tick: [fake_sig]
         )
         monkeypatch.setattr(
-            tick_loop, "_build_techtrade_plan", lambda sig, tick: fake_plan
+            tick_loop, "_build_techtrade_plan", lambda sig, tick, **_kw: fake_plan
         )
         monkeypatch.setattr(
             tick_loop, "_is_signal_bar_close", lambda ts, preset: True
@@ -196,6 +198,8 @@ class TestNoLookAheadAtFiveMinGranularity:
         broker = MagicMock()
         broker.positions.return_value = []
         rm = MagicMock()
+        rm.starting_equity = Decimal("100000")
+        rm.config.risk_per_trade = 0.01
 
         monkeypatch.setattr(
             tick_loop, "_fetch_batch_quote", lambda symbols, provider: []

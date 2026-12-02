@@ -32,6 +32,13 @@ class RiskConfig(Data):
     max_notional_pct_equity: float = Field(
         default=30.0, description="G7 max total notional as % of equity."
     )
+    risk_per_trade: float = Field(
+        default=0.01,
+        description=(
+            "Fraction of session equity risked per trade; sizes opening plans "
+            "(shares = equity * risk_per_trade / stop distance)."
+        ),
+    )
     flat_by_close_time_et: str = Field(
         default="15:50",
         description="G1 cutoff — no new opens after this ET wall-clock time.",

@@ -362,3 +362,29 @@ def test_materialize_orders_limit_falls_back_to_market_without_a_limit():
     """Breakout / flat plans carry no limit price, so limit mode keeps the market entry."""
     for plan in (_plan_with_ema(120.0, preset="breakout"), _plan_with_ema(None)):
         assert materialize_orders(plan, entry_mode="limit") == plan.orders
+
+
+def test_build_plans_account_size_scales_shares_and_limit_shares():
+    """Assert account_size feeds both the market and the limit-entry sizing (#1463)."""
+
+    def _levels(symbol: str, *, as_of: date):
+        return _ENTRY, _ATR, 120.0  # ema_fast enables the limit entry
+
+    def _plan(account_size: Decimal) -> TradePlan:
+        return build_plans(
+            symbols=["AAA"],
+            risk=0.01,
+            account_size=account_size,
+            as_of=_AS_OF,
+            signal_fetcher=_signal_fetcher(_signal("AAA", "long")),
+            level_fetcher=_levels,
+        )[0]
+
+    base, double = _plan(Decimal("100000")), _plan(Decimal("200000"))
+    assert base.position_size == _QTY
+    assert double.position_size == Decimal("526")  # floor(2000 / 3.80)
+    assert base.recommendation.limit_position_size is not None
+    assert (
+        double.recommendation.limit_position_size
+        > base.recommendation.limit_position_size
+    )
