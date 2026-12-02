@@ -248,20 +248,15 @@ class TestPlanSeam:
         assert decision.verdict == "APPROVED", decision.reason
 
 
-def test_run_tick_end_to_end_with_real_seams(monkeypatch):
-    """Bar-close tick: real seams + real RiskManager + real PaperBroker fill."""
+def _e2e_session(monkeypatch, symbol, slope):
+    """Real seams + real RiskManager + real PaperBroker; stubbed market data."""
     from openbb_fmp_trading.core.risk_manager import RiskManager
     from openbb_fmp_trading.core.session import IntradaySession
     from openbb_fmp_trading.models.config import RiskConfig
-    from openbb_fmp_trading.models.journal_events import (
-        FillEvent,
-        OrderEvent,
-        SignalEvent,
-    )
     from openbb_techtrade.execution.broker import PaperBroker
 
-    closed = _bars("UP", 0.05)
-    bars = {"UP": [*closed, _forming_bar("UP", str(closed[-1].close))]}
+    closed = _bars(symbol, slope)
+    bars = {symbol: [*closed, _forming_bar(symbol, str(closed[-1].close))]}
     monkeypatch.setattr(
         tick_loop,
         "_fetch_batch_quote",
@@ -269,8 +264,8 @@ def test_run_tick_end_to_end_with_real_seams(monkeypatch):
     )
     monkeypatch.setattr(tick_loop, "_fetch_recent_bars", lambda symbols: bars)
     monkeypatch.setattr(tick_loop, "_fetch_session_status", lambda exchange: None)
-    session = IntradaySession(
-        plan=_daily_plan(["UP"]),
+    return IntradaySession(
+        plan=_daily_plan([symbol]),
         journal=MagicMock(),
         # Sized on this equity and risk fraction; small enough for the G6 cap.
         risk_manager=RiskManager(
@@ -281,15 +276,49 @@ def test_run_tick_end_to_end_with_real_seams(monkeypatch):
         bandwidth=MagicMock(),
     )
 
+
+@pytest.mark.parametrize(
+    ("symbol", "slope", "direction", "sign"),
+    [("UP", 0.05, "long", 1), ("DOWN", -0.05, "short", -1)],
+)
+def test_run_tick_end_to_end_with_real_seams(
+    monkeypatch, symbol, slope, direction, sign
+):
+    """Bar-close tick: only the entry leg is submitted; net position is +/-qty."""
+    from openbb_fmp_trading.models.journal_events import (
+        FillEvent,
+        OrderEvent,
+        SignalEvent,
+    )
+
+    session = _e2e_session(monkeypatch, symbol, slope)
+
     events = tick_loop.run_tick(session, TICK_TS)
 
     signal_events = [e for e in events if isinstance(e, SignalEvent)]
-    assert [e.payload["symbol"] for e in signal_events] == ["UP"]
-    assert signal_events[0].payload["direction"] == "long"
+    assert [e.payload["symbol"] for e in signal_events] == [symbol]
+    assert signal_events[0].payload["direction"] == direction
     orders = [e for e in events if isinstance(e, OrderEvent)]
-    assert orders and orders[0].payload["intent"] == "entry"
+    # #1465: exit legs are NOT submitted with the entry (market exits fill on
+    # the same bar and would leave the account net opposite the signal).
+    assert [o.payload["intent"] for o in orders] == ["entry"]
     fills = [e for e in events if isinstance(e, FillEvent)]
-    assert fills, "the entry leg must fill against the fresh bar"
+    assert len(fills) == 1, "only the entry leg must fill against the fresh bar"
+    qty = fills[0].payload["fill_qty"]
+    assert session.open_positions() == {symbol: sign * Decimal(str(qty))}
+
+
+def test_flat_by_close_flattens_entry_position(monkeypatch):
+    """A later FORCE_CLOSE tick closes the position the entry tick opened."""
+    session = _e2e_session(monkeypatch, "UP", 0.05)
+    tick_loop.run_tick(session, TICK_TS)
+    assert session.open_positions()["UP"] > 0
+
+    # 15:55 ET (EDT) on the same day: a bar-close tick inside the FORCE_CLOSE
+    # window (bars are only fetched on bar-close ticks, and a fill needs one).
+    tick_loop.run_tick(session, datetime(2026, 7, 6, 19, 55, tzinfo=timezone.utc))
+
+    assert session.open_positions() == {}
 
 
 class TestSessionSizing:

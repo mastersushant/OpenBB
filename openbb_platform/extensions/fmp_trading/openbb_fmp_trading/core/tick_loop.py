@@ -293,14 +293,25 @@ def _build_techtrade_plan(
             "no plan for %s at %s: %s", signal.symbol, tick.ts, exc
         )
         return None
-    orders = materialize_orders(trade_plan)
+    # Only the entry leg is submitted now. materialize_orders also returns the
+    # exit legs (stop, target, time, signal); the paper broker fills market
+    # legs on the same bar, so submitting them with the entry would close the
+    # position at once and flip the account net opposite the signal. The full
+    # ``trade_plan`` (with its exit legs) stays on the plan for later exit
+    # handling; proper bracket / OCO exits are tracked in #1465. Until then,
+    # positions close via flat-by-close and the signal-driven ClosePlan path.
+    orders = [
+        order
+        for order in materialize_orders(trade_plan)
+        if order.intent in ("entry", "entry_limit")
+    ]
     if not orders:
         return None
     return OpenPlan(
         symbol=trade_plan.symbol,
         intent="OPEN_LONG" if signal.direction == "long" else "OPEN_SHORT",
         notional=trade_plan.recommendation.entry_price * trade_plan.position_size,
-        orders=list(orders),
+        orders=orders,
         trade_plan=trade_plan,
     )
 
