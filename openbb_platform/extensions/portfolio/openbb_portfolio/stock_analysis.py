@@ -13,11 +13,6 @@ Phases implemented:
     Phase 5  — risk metrics            (compute_risk_kpis)
     Phase 6  — peer-relative table     (compute_relative_table)
     Phase 7  — decision scoring        (compute_decision_scores)
-
-Relationship to ``Analysis/stock_analysis.py`` (gh-2): that file is a separate
-layer, not a copy of this one. The two share no functions, the indicator maths
-differ (simple rolling means here, Wilder smoothing there) and the decision
-labels differ. Do not dedupe them blindly.
 """
 
 from __future__ import annotations

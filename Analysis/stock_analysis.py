@@ -44,8 +44,9 @@ Usage
 
 Relationship to the portfolio extension (gh-2)
 ----------------------------------------------
-``openbb_platform/extensions/portfolio/openbb_portfolio/stock_analysis.py`` is a
-separate layer, not a copy of this module. The two share no functions, the
+``openbb_platform/extensions/portfolio/openbb_portfolio/stock_analysis.py`` (used only
+by ``portfolio_router`` for the ``/stock/*`` widgets) is a separate layer, not a
+copy of this module. The two share no functions, the
 indicator maths differ (Wilder smoothing here, simple rolling means there) and
 the decision labels differ. Do not dedupe them blindly.
 """
