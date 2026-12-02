@@ -897,6 +897,26 @@ def _lock_check(ctx: Context, sel: Selected) -> Result:
     return run_steps(ctx, sel.key, [Step("lock check", argv, ctx.tree, env)])
 
 
+def _backtest_tests(ctx: Context, sel: Selected) -> Result:
+    """Replay ``backtest-tests``: the offline backtest suite (benchmarks deselect themselves)."""
+    ext = "openbb_platform/extensions/backtest"
+    packages = ["./openbb_platform/core", f"./{ext}", "pytest"]
+    pyproject = (ctx.tree / ext / "pyproject.toml").read_bytes()
+    label = "backtest-" + hashlib.sha256(pyproject).hexdigest()[:8]
+    venv = ensure_venv(ctx, label, "3.12", packages, ctx.tree)
+    if isinstance(venv, str):
+        return Result(sel.key, NOT_REPRODUCIBLE, venv)
+    env = ctx.env(
+        DB_HOST="127.0.0.1",
+        DB_PORT="1",
+        DB_USER="nobody",
+        DB_PASSWORD="x",  # noqa: S106 - dummy value for an offline run
+        DB_NAME="nonexistent",
+    )
+    argv = [venv_tool(venv, "python"), "-m", "pytest", f"{ext}/tests", "-q"]
+    return run_steps(ctx, sel.key, [Step("backtest tests", argv, ctx.tree, env)])
+
+
 def _pwsh() -> str | None:
     return shutil.which("pwsh")
 
@@ -1637,6 +1657,7 @@ RUNNERS: dict[tuple[str, str], Callable[[Context, Selected], Result]] = {
     ("portfolio-mcp-coverage", "replay-portfolio-profile"): _replay_profile,
     ("browser-test-harness", "standalone-harness"): _harness_job,
     ("browser-test-harness", "fixture-drift-check"): _harness_job,
+    ("backtest-tests", "tests"): _backtest_tests,
 }
 
 
