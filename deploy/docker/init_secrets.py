@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Generate the stack's internal secrets on the Docker host (never printed).
+
+Run by remote.sh on every deploy; it only creates files that are missing,
+so existing secrets (and therefore Workspace logins, stored data
+encrypted with the AES key, and widget tokens) survive redeploys.
+
+Creates, all mode 600 under OPENBB_ENV_DIR:
+
+* ``secrets.env``: owner TEMPLATE with placeholder values only (FMP key,
+  MySQL ``fmp_user`` password, LiteLLM URL and key). The owner fills it in.
+* ``generated.env``: ``PI_WIDGET_BACKEND_TOKEN`` (as the Windows installer
+  does when absent).
+* ``workspace/backend.env``: Workspace backend settings with the same
+  overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
+  LAN origins, with freshly generated JWT/AES/storage secrets.
+* ``workspace/admin-config.toml`` and ``workspace/admin-credentials.json``:
+  the local Workspace admin login (read it on the Docker host; never copy it).
+
+* ``runtime.env`` and ``secrets/<name>``: derived from ``secrets.env`` on
+  EVERY run (the owner edits only ``secrets.env``). Secret values go to
+  mode-600 files that compose mounts at ``/run/secrets/<name>``; everything
+  else goes to ``runtime.env``. Containers therefore never carry the secret
+  values in their environment (``docker inspect``).
+
+The Workspace template (``backend/envs/.env.sqlite.example``) is read from
+the release tree; the submodule itself is not modified.
+"""
+
+# Operator CLI: prints are its output, docker is resolved from PATH.
+# ruff: noqa: T201, S603, S607
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sys
+from pathlib import Path
+
+SECRETS_TEMPLATE = """\
+# OpenBB the Docker host stack secrets: TEMPLATE (placeholders only).
+# The owner fills in every CHANGE_ME value on the Docker host. Keep mode 600.
+# Never commit, print or copy this file. After editing, run:
+#   ~/openbb-env/current/deploy/docker/remote.sh up
+
+# FMP data provider key (read as fmp_api_key / fmp_cached_api_key credentials)
+FMP_API_KEY=CHANGE_ME
+FMP_CACHED_API_KEY=CHANGE_ME
+
+# MySQL fmp_cached database on the owner's PC (LAN, firewall scoped to the Docker host)
+DB_HOST=CHANGE_ME_DB_HOST
+DB_PORT=3306
+DB_USER=fmp_user
+DB_PASSWORD=CHANGE_ME
+DB_NAME=openbb_fmp_cache_test
+
+# LiteLLM proxy on the owner's PC (LAN bind, firewall scoped to the Docker host)
+LITELLM_BASE_URL=http://CHANGE_ME_LLM_HOST:4000
+LITELLM_API_KEY=CHANGE_ME
+# portfolio-api custom copilot reads these names; keep them equal to the above
+COPILOT_PROXY_BASE_URL=http://CHANGE_ME_LLM_HOST:4000/v1
+COPILOT_PROXY_API_KEY=CHANGE_ME
+"""
+
+
+# secrets.env key -> file name under ~/openbb-env/secrets/ (and compose secret)
+SECRET_FILES = {
+    "DB_PASSWORD": "db_password",
+    "FMP_API_KEY": "fmp_api_key",
+    "FMP_CACHED_API_KEY": "fmp_cached_api_key",
+    "LITELLM_API_KEY": "litellm_api_key",
+    "COPILOT_PROXY_API_KEY": "copilot_proxy_api_key",
+}
+
+
+def parse_env(text: str) -> dict[str, str]:
+    """Parse KEY=VALUE lines like compose's env_file (comments, quotes)."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def _replace_private(path: Path, text: str) -> None:
+    """Atomically (re)write ``path`` with mode 600."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    tmp.chmod(0o600)
+    os.replace(tmp, path)
+
+
+def render_runtime(env_dir: Path) -> None:
+    """Split secrets.env into ``secrets/*`` files and ``runtime.env``."""
+    values = parse_env((env_dir / "secrets.env").read_text(encoding="utf-8"))
+    secrets_dir = env_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    secrets_dir.chmod(0o700)
+    for key, name in SECRET_FILES.items():
+        # No trailing newline: the value is read verbatim.
+        _replace_private(secrets_dir / name, values.get(key, ""))
+    runtime = "".join(
+        f"{key}={value}\n" for key, value in values.items() if key not in SECRET_FILES
+    )
+    _replace_private(env_dir / "runtime.env", runtime)
+
+
+def _token(nbytes: int) -> str:
+    return base64.urlsafe_b64encode(secrets.token_bytes(nbytes)).rstrip(b"=").decode()
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _service_token(signing_secret: str) -> str:
+    header = _b64url(b'{"alg":"HS256","typ":"JWT"}')
+    payload = _b64url(b'{"sub":"pro"}')
+    unsigned = f"{header}.{payload}"
+    signature = hmac.new(signing_secret.encode(), unsigned.encode(), hashlib.sha256)
+    return f"{unsigned}.{_b64url(signature.digest())}"
+
+
+def _write_private(path: Path, text: str) -> bool:
+    """Create ``path`` with mode 600; return False when it already exists."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return True
+
+
+def _backend_env(
+    template: Path, public_host: str, frontend_port: str, backend_port: str
+) -> str:
+    values: dict[str, str] = {}
+    for line in template.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            values[key.strip()] = value
+    jwt_secret = _token(64)
+    frontend = f"http://{public_host}:{frontend_port}"
+    origins = ",".join(
+        dict.fromkeys(
+            [
+                frontend,
+                *(
+                    f"http://{host}:{frontend_port}"
+                    for host in (os.environ.get("OPENBB_PUBLIC_IP"),)
+                    if host
+                ),
+            ]
+        )
+    )
+    values.update(
+        {
+            "DATABASE_TYPE": "sqlite",
+            "DB_PATH": "/opt/code/local_storage/workspace.db",
+            "REDIS_HOST": "workspace-redis",
+            "REDIS_PASS": "",
+            "MODE": "onprem",
+            "JWT_SECRET": jwt_secret,
+            "OPENBB_AUTH_TOKEN": _service_token(jwt_secret),
+            "OPENBB_AES_KEY": _token(32),
+            "FRONTENDURL": frontend,
+            "SELFURL": f"http://{public_host}:{backend_port}",
+            "PROURL": frontend,
+            "OPENBB_FRONTEND_USER_AGENT": "workspace-docker-host",
+            "OPENBB_AI_USER_AGENT": "workspace-docker-host",
+            "STORAGE_PROVIDER": "folder",
+            "FOLDER_STORAGE_PATH": "/opt/code/local_storage",
+            "LOCAL_STORAGE_SECRET_KEY": _token(48),
+            "DISABLE_REGISTRATION": "1",
+            "DISABLE_CORS": "0",
+            "BACKEND_CORS_ORIGINS": origins,
+            "HUBSPOT": "0",
+            "PROMETHEUS": "0",
+            "WORKERS": "1",
+        }
+    )
+    return "".join(f"{key}={value}\n" for key, value in values.items())
+
+
+def main() -> int:
+    """Run the command-line entry point."""
+    env_dir = Path(os.environ["OPENBB_ENV_DIR"])
+    release = Path(os.environ["OPENBB_RELEASE_DIR"])
+    public_host = os.environ.get("OPENBB_PUBLIC_HOST", "docker-host.example")
+    frontend_port = os.environ.get("WORKSPACE_PORT", "1420")
+    backend_port = os.environ.get("WORKSPACE_BACKEND_PORT", "1421")
+    created: list[str] = []
+
+    if _write_private(env_dir / "secrets.env", SECRETS_TEMPLATE):
+        created.append("secrets.env (template)")
+    if _write_private(
+        env_dir / "generated.env", f"PI_WIDGET_BACKEND_TOKEN={_token(32)}\n"
+    ):
+        created.append("generated.env")
+
+    template = (
+        release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"
+    )
+    if not template.is_file():
+        print("Workspace env template missing from the release tree", file=sys.stderr)
+        return 1
+    ws_dir = env_dir / "workspace"
+    if _write_private(
+        ws_dir / "backend.env",
+        _backend_env(template, public_host, frontend_port, backend_port),
+    ):
+        created.append("workspace/backend.env")
+
+    config = ws_dir / "admin-config.toml"
+    if not config.exists():
+        email = "workspace-admin@example.com"
+        password = f"{_token(24)}A1!"
+        _write_private(
+            config,
+            "[entity]\n"
+            'name = "openbb-docker"\nseats = 10\naum = 0\n'
+            'company_type = "CORPORATION"\norganization_size = "SMALL"\ncountry = "DOM"\n\n'
+            "[[admins]]\n"
+            f'email = "{email}"\nfirst_name = "Local"\nlast_name = "Admin"\n'
+            f'password = "{password}"\n',
+        )
+        _write_private(
+            ws_dir / "admin-credentials.json",
+            json.dumps({"Email": email, "Password": password}, indent=2) + "\n",
+        )
+        created.append("workspace/admin-config.toml")
+
+    render_runtime(env_dir)
+
+    for path in [env_dir / "secrets.env", env_dir / "generated.env", *ws_dir.glob("*")]:
+        if path.is_file():
+            path.chmod(0o600)
+    print(
+        "secrets: created "
+        + (", ".join(created) if created else "nothing (all present)")
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

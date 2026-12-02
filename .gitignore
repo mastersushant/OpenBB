@@ -59,6 +59,8 @@ obb/*
 !build/conda/installer/*.sh
 # Portfolio-intel CI scripts sourced by .github/workflows/*.yml
 !.github/scripts/*.sh
+# Docker deploy scripts
+!deploy/docker/*.sh
 *.pkg
 
 # Tools local context (PII, credentials, paths) — rehomed to portfolio_utils via gh-1628

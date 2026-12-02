@@ -1,0 +1,179 @@
+"""Self-checks for the Docker deploy helpers (no Docker needed).
+
+python -m pytest deploy/docker/tests -q
+"""
+
+# ruff: noqa: S101, S603, S607, D103
+# pylint: disable=import-error,wrong-import-position,missing-function-docstring,redefined-outer-name
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+DOCKER_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(name, DOCKER_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+stack_status = _load("stack_status")
+init_secrets = _load("init_secrets")
+healthcheck = _load("healthcheck")
+
+
+def row(name: str, verdict: str, note: str = ""):
+    return (name, "-", verdict, "0", note)
+
+
+# --- F1: settle logic ---------------------------------------------------------
+def test_waiting_ok_only_during_first_time_setup():
+    rows = [row("a", "healthy"), row("b", "waiting", "WAITING for owner")]
+    assert stack_status._settled(rows, allow_waiting=True)
+    assert not stack_status._settled(rows, allow_waiting=False)
+    assert [r[0] for r in stack_status._failures(rows, False)] == ["b"]
+
+
+@pytest.mark.parametrize("bad", ["unhealthy", "auth-failed", "exited", "starting"])
+def test_bad_states_never_settle(bad):
+    rows = [row("a", "healthy"), row("b", bad)]
+    assert not stack_status._settled(rows, True)
+    assert not stack_status._settled(rows, False)
+
+
+def test_empty_is_not_settled():
+    assert not stack_status._settled([], True)
+
+
+def _info(note: str, status: str = "unhealthy") -> dict:
+    return {
+        "Name": "/openbb-x",
+        "State": {
+            "Status": "running",
+            "Health": {"Status": status, "Log": [{"Output": note}]},
+        },
+        "NetworkSettings": {"Ports": {}},
+        "RestartCount": 0,
+    }
+
+
+def test_auth_failure_is_not_waiting():
+    assert stack_status._row(_info("AUTH_FAILED: DB login failed"))[2] == "auth-failed"
+    assert (
+        stack_status._row(_info("WAITING for DB access: unreachable"))[2] == "waiting"
+    )
+    assert stack_status._row(_info("UNHEALTHY: x"))[2] == "unhealthy"
+
+
+def test_placeholders_detection(tmp_path):
+    assert stack_status.placeholders_present(tmp_path)  # missing file
+    (tmp_path / "secrets.env").write_text("# CHANGE_ME in a comment\nA=ok\n")
+    assert not stack_status.placeholders_present(tmp_path)
+    (tmp_path / "secrets.env").write_text("A=ok\nDB_PASSWORD=CHANGE_ME\n")
+    assert stack_status.placeholders_present(tmp_path)
+
+
+# --- F1: healthcheck distinguishes unreachable from auth failure ---------------
+def test_db_auth_failure_is_auth_failed_not_waiting(monkeypatch):
+    env = {
+        "DB_HOST": "h",
+        "DB_USER": "u",
+        "DB_PASSWORD": "p",
+        "DB_NAME": "d",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    class Conn:
+        def __init__(self, *a, **k):
+            raise RuntimeError(1045, "denied")
+
+    fake = type(sys)("pymysql")
+    fake.connect = Conn
+    monkeypatch.setitem(sys.modules, "pymysql", fake)
+    monkeypatch.setattr(
+        healthcheck.socket,
+        "create_connection",
+        lambda *a, **k: __import__("contextlib").nullcontext(),
+    )
+    assert healthcheck._check_db().startswith("AUTH_FAILED")
+
+    def refuse(*a, **k):
+        raise OSError("refused")
+
+    monkeypatch.setattr(healthcheck.socket, "create_connection", refuse)
+    assert healthcheck._check_db().startswith("WAITING")
+
+
+def test_healthcheck_reads_secret_files(tmp_path, monkeypatch):
+    f = tmp_path / "pw"
+    f.write_text("s3cret")
+    monkeypatch.setenv("DB_PASSWORD_FILE", str(f))
+    monkeypatch.delenv("DB_PASSWORD", raising=False)
+    assert healthcheck._getenv("DB_PASSWORD") == "s3cret"
+    f.write_text("CHANGE_ME")
+    assert healthcheck._unfilled("DB_PASSWORD") == ["DB_PASSWORD"]
+
+
+# --- F3: secrets rendering ------------------------------------------------------
+def test_render_runtime_splits_secrets(tmp_path):
+    (tmp_path / "secrets.env").write_text(
+        "DB_HOST=h\nDB_PASSWORD='pw1'\nFMP_API_KEY=k1\nLITELLM_API_KEY=l1\n"
+        "FMP_CACHED_API_KEY=k2\nCOPILOT_PROXY_API_KEY=l2\nLITELLM_BASE_URL=http://x\n"
+    )
+    init_secrets.render_runtime(tmp_path)
+    runtime = (tmp_path / "runtime.env").read_text()
+    assert "DB_HOST=h" in runtime and "LITELLM_BASE_URL=http://x" in runtime
+    for secret in ("pw1", "k1", "l1", "k2", "l2", "PASSWORD", "API_KEY"):
+        assert secret not in runtime
+    assert (tmp_path / "secrets" / "db_password").read_text() == "pw1"
+    if os.name == "posix":
+        for p in (tmp_path / "secrets").iterdir():
+            assert stat.S_IMODE(p.stat().st_mode) == 0o600
+        assert stat.S_IMODE((tmp_path / "runtime.env").stat().st_mode) == 0o600
+    # edits are picked up on the next run
+    (tmp_path / "secrets.env").write_text("DB_PASSWORD=new\n")
+    init_secrets.render_runtime(tmp_path)
+    assert (tmp_path / "secrets" / "db_password").read_text() == "new"
+
+
+def test_compose_has_no_secret_env_file():
+    text = (DOCKER_DIR / "compose.yaml").read_text()
+    assert "/secrets.env" not in text
+    for name in ("db_password", "fmp_api_key", "litellm_api_key"):
+        assert f"file: ${{OPENBB_ENV_DIR:?set by compose.sh}}/secrets/{name}" in text
+
+
+# --- shell ----------------------------------------------------------------------
+@pytest.mark.skipif(
+    shutil.which("shellcheck") is None, reason="shellcheck not installed"
+)
+@pytest.mark.parametrize(
+    "script", ["remote.sh", "entrypoint.sh", "deploy.sh", "compose.sh"]
+)
+def test_shellcheck_clean(script):
+    result = subprocess.run(
+        ["shellcheck", "-x", str(DOCKER_DIR / script)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout
+
+
+def test_remote_builds_before_flipping_current():
+    body = (DOCKER_DIR / "remote.sh").read_text()
+    install = body[body.index("cmd_install() {") : body.index("cmd_rollback() {")]
+    assert install.index("build_release") < install.index("flip_current")
+    assert "trap 'on_error" in body and "up -d --build\n" not in body

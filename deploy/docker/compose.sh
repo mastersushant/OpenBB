@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Thin wrapper: run docker compose for the `openbb` project of this release.
+#   ~/openbb-env/current/deploy/docker/compose.sh ps
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+release_dir=$(cd "$here/../.." && pwd -P)
+export OPENBB_ENV_DIR=${OPENBB_ENV_DIR:-$HOME/openbb-env}
+export OPENBB_CI_DIR=${OPENBB_CI_DIR:-/mnt/data1/openbb-ci}
+# Public host name/IP come from the env file on this host (never committed).
+_envval() { grep -s "^$1=" "$OPENBB_ENV_DIR/generated.env" | tail -n1 | cut -d= -f2-; }
+export OPENBB_PUBLIC_HOST=${OPENBB_PUBLIC_HOST:-$(_envval OPENBB_PUBLIC_HOST)}
+export OPENBB_PUBLIC_HOST=${OPENBB_PUBLIC_HOST:-docker-host.example}
+export OPENBB_PUBLIC_IP=${OPENBB_PUBLIC_IP:-$(_envval OPENBB_PUBLIC_IP)}
+export OPENBB_PUBLIC_IP=${OPENBB_PUBLIC_IP:-127.0.0.1}
+if [ -z "${OPENBB_RELEASE:-}" ]; then
+  OPENBB_RELEASE=$(cat "$release_dir/REVISION")
+  export OPENBB_RELEASE
+fi
+exec docker compose -p openbb -f "$here/compose.yaml" "$@"
