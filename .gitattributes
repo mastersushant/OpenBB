@@ -1,3 +1,5 @@
 * linguist-vendored
 *.py linguist-vendored=false
 openbb_platform/extensions/fmp_cached_mcp/openbb_fmp_cached_mcp/assets/*.json text eol=lf
+# masterslab Docker deploy files run on Linux: keep LF everywhere
+deploy/docker/** text eol=lf

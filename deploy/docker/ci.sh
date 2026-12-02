@@ -32,7 +32,7 @@ trap 'rm -rf "$tmp"' EXIT
 for pair in "$head:$head_full" "$base:$base_full"; do
   short=${pair%%:*}; full=${pair#*:}
   if ! ssh "${ssh_opts[@]}" "$host" "test -f /mnt/data1/openbb-ci/trees/$short.tar.gz"; then
-    git archive --format=tar.gz -o "$tmp/$short.tar.gz" "$full"
+    git -c core.autocrlf=false archive --format=tar.gz -o "$tmp/$short.tar.gz" "$full"
   fi
 done
 if compgen -G "$tmp/*.tar.gz" >/dev/null; then

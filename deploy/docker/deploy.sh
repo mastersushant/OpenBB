@@ -32,7 +32,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "deploy: archiving $sha"
-git archive --format=tar.gz --prefix="openbb-$sha/" -o "$tmp/openbb-$sha.tar.gz" "$full_sha"
+git -c core.autocrlf=false archive --format=tar.gz --prefix="openbb-$sha/" -o "$tmp/openbb-$sha.tar.gz" "$full_sha"
 
 remote_has() { ssh "${ssh_opts[@]}" "$host" "test -f /mnt/data1/openbb-releases/$1"; }
 
@@ -41,7 +41,7 @@ if remote_has "workspace-$ws_sha.tar.gz"; then
 else
   echo "deploy: archiving pinned Workspace submodule $ws_sha"
   if git -C third_party/workspace cat-file -e "${ws_full}^{commit}" 2>/dev/null; then
-    git -C third_party/workspace archive --format=tar.gz --prefix="workspace-$ws_sha/" \
+    git -C third_party/workspace -c core.autocrlf=false archive --format=tar.gz --prefix="workspace-$ws_sha/" \
       -o "$tmp/workspace-$ws_sha.tar.gz" "$ws_full"
   else
     # Submodule not checked out here: fetch the same commit's tree from the fork.
