@@ -37,6 +37,20 @@ def require_ohlc_unless_light(model: Any, info: Any) -> Any:
     return model
 
 
+def _field_dump(query: Any, exclude: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Dump a query by field name.
+
+    ``QueryParams.model_dump`` renames fields through ``__alias_dict__``
+    (``start_date`` -> ``from``); feeding that back into a query class leaves
+    the dates unset (#1461), so rebuild the dict from the field names.
+    """
+    return {
+        name: getattr(query, name)
+        for name in type(query).model_fields
+        if name not in exclude
+    }
+
+
 def create_light_capable_fetcher(  # noqa: C901
     upstream_fetcher: type[Fetcher],
     upstream_query: type,
@@ -96,7 +110,7 @@ def create_light_capable_fetcher(  # noqa: C901
                 {k: v for k, v in params.items() if k != "adjustment"}
             )
             return LightQueryParams(
-                **upstream.model_dump(),
+                **_field_dump(upstream),
                 **(
                     {"adjustment": params["adjustment"]}
                     if "adjustment" in params
@@ -127,7 +141,7 @@ def create_light_capable_fetcher(  # noqa: C901
                     }
                 )
                 return await Equity.aextract_data(equity_query, credentials, **kwargs)
-            plain = upstream_query(**query.model_dump(exclude={"adjustment"}))
+            plain = upstream_query(**_field_dump(query, ("adjustment",)))
             return await upstream_fetcher.aextract_data(plain, credentials, **kwargs)
 
         @staticmethod
@@ -152,7 +166,7 @@ def create_light_capable_fetcher(  # noqa: C901
                     ),
                 )
                 return [LightData.model_validate(d, context=ctx) for d in rows]
-            plain = upstream_query(**query.model_dump(exclude={"adjustment"}))
+            plain = upstream_query(**_field_dump(query, ("adjustment",)))
             result = upstream_fetcher.transform_data(plain, data, **kwargs)
             return [LightData.model_validate(r.model_dump()) for r in result]  # type: ignore[union-attr]
 

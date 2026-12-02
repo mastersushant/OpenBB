@@ -133,3 +133,34 @@ def test_equity_ohlc_required_unless_light():
     assert ok.open is None
     full = dict(row, open=1.0, high=2.0, low=0.5)
     assert eq.FMPCachedEquityHistoricalData.model_validate(full).high == 2.0
+
+
+@pytest.mark.parametrize("light", [False, True])
+@pytest.mark.parametrize("route,symbol", ROUTES)
+def test_transform_query_keeps_dates(route, symbol, light):
+    """Regression (#1461): the upstream alias map must not drop the dates.
+
+    ``QueryParams.model_dump`` renames ``start_date``/``end_date`` to the FMP
+    ``from``/``to`` aliases; re-validating that dump silently left both None.
+    """
+    extra = {"adjustment": "light"} if light else {}
+    q = _fetcher(route).transform_query(_params(symbol, **extra))
+    assert q.start_date == date(2024, 1, 2)
+    assert q.end_date == date(2024, 1, 3)
+
+
+@pytest.mark.parametrize("route,symbol", ROUTES)
+def test_non_light_upstream_query_keeps_dates(monkeypatch, route, symbol):
+    """The query handed to the upstream OHLC fetch carries the requested range."""
+    seen = {}
+
+    async def fake_ohlc(query, credentials, **kw):
+        seen["q"] = query
+        return []
+
+    monkeypatch.setattr("openbb_fmp.utils.helpers.get_historical_ohlc", fake_ohlc)
+    f = _fetcher(route)
+    q = f.transform_query(_params(symbol))
+    asyncio.run(f.aextract_data(q, {"fmp_cached_api_key": "k"}))
+    assert seen["q"].start_date == date(2024, 1, 2)
+    assert seen["q"].end_date == date(2024, 1, 3)
