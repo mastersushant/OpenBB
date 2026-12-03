@@ -154,8 +154,23 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
   );
   const wantsOwners = hasRealGroup("owner");
   const wantsAccounts = hasRealGroup("account");
+  // Connections load before their widgets.json, so an early lookup finds no
+  // options endpoint and returns []. Wait until the backend that serves the
+  // owner/account params has its widgets (#1486), then fetch once.
+  const realOptionsReady = useBackendConnectorStore((s) =>
+    (s.apiSources ?? []).some((source: any) =>
+      Object.values(source?.widgets ?? {}).some((widget: any) =>
+        ((widget?.params ?? []) as any[])
+          .flat()
+          .some(
+            (p: any) =>
+              p?.type === "endpoint" && p?.optionsEndpoint && p?.paramName === "owner",
+          ),
+      ),
+    ),
+  );
   useEffect(() => {
-    if (!active) return;
+    if (!active || !realOptionsReady) return;
     let live = true;
     if (wantsOwners) void fetchRealOptions("owner").then((o) => live && setOwners(o));
     if (wantsAccounts)
@@ -163,7 +178,7 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
     return () => {
       live = false;
     };
-  }, [active, wantsOwners, wantsAccounts]);
+  }, [active, realOptionsReady, wantsOwners, wantsAccounts]);
 
   // Write the header value onto the real widgets' own params (REAL_TARGETS).
   const syncReal = useCallback(
