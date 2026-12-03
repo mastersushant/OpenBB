@@ -407,3 +407,32 @@ def test_remote_exports_only_the_public_ca_certificate():
     start = body[body.index("start_stack() {") : body.index("# ERR trap")]
     assert "export_gateway_ca" in start
     assert "openbb-gateway-data" in (DOCKER_DIR / "backup.sh").read_text()
+
+
+def test_init_secrets_takes_public_host_from_generated_env(tmp_path, monkeypatch):
+    """remote.sh runs init_secrets without compose.sh's env (#1486 F1)."""
+    release = tmp_path / "release"
+    template = release / "third_party/workspace/backend-api/backend/envs"
+    template.mkdir(parents=True)
+    (template / ".env.sqlite.example").write_text("A=1\n", encoding="utf-8")
+    env_dir = tmp_path / "env"
+    ws = env_dir / "workspace"
+    ws.mkdir(parents=True)
+    (env_dir / "generated.env").write_text(
+        "OPENBB_PUBLIC_HOST=lan.example\nOPENBB_PUBLIC_IP=192.0.2.7\n", encoding="utf-8"
+    )
+    (ws / "backend.env").write_text(
+        "JWT_SECRET=keep\nFRONTENDURL=http://lan.example:1420\n", encoding="utf-8"
+    )
+    for key in ("OPENBB_PUBLIC_HOST", "OPENBB_PUBLIC_IP"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENBB_ENV_DIR", str(env_dir))
+    monkeypatch.setenv("OPENBB_RELEASE_DIR", str(release))
+    assert init_secrets.main() == 0
+    text = (ws / "backend.env").read_text(encoding="utf-8")
+    assert "FRONTENDURL=https://lan.example\n" in text
+    assert "http://192.0.2.7:1420" in text and "JWT_SECRET=keep\n" in text
+    # without any public host the placeholder never overwrites real URLs
+    (env_dir / "generated.env").write_text("X=1\n", encoding="utf-8")
+    assert init_secrets.main() == 0
+    assert "FRONTENDURL=https://lan.example\n" in (ws / "backend.env").read_text()

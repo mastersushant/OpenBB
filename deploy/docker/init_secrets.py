@@ -172,7 +172,22 @@ def ensure_portfolio_api_token(env_dir: Path) -> bool:
     return True
 
 
-def backend_urls(public_host: str, frontend_port: str) -> dict[str, str]:
+PLACEHOLDER_HOST = "docker-host.example"
+
+
+def public_address(env_dir: Path, key: str, default: str = "") -> str:
+    """``key`` from the process env, else from ``generated.env`` (as compose.sh)."""
+    value = os.environ.get(key, "")
+    if not value:
+        path = env_dir / "generated.env"
+        if path.is_file():
+            value = parse_env(path.read_text(encoding="utf-8")).get(key, "")
+    return value or default
+
+
+def backend_urls(
+    public_host: str, frontend_port: str, public_ip: str = ""
+) -> dict[str, str]:
     """Browser-facing Workspace URLs: the HTTPS gateway origin (#1486 F1).
 
     The plain-HTTP frontend origins stay in the CORS list for the
@@ -186,7 +201,7 @@ def backend_urls(public_host: str, frontend_port: str) -> dict[str, str]:
                 f"http://{public_host}:{frontend_port}",
                 *(
                     f"http://{host}:{frontend_port}"
-                    for host in (os.environ.get("OPENBB_PUBLIC_IP"),)
+                    for host in (public_ip or os.environ.get("OPENBB_PUBLIC_IP"),)
                     if host
                 ),
             ]
@@ -228,9 +243,8 @@ def sync_backend_urls(path: Path, urls: dict[str, str]) -> bool:
 
 
 def _backend_env(
-    template: Path, public_host: str, frontend_port: str, backend_port: str
+    template: Path, public_host: str, frontend_port: str, public_ip: str = ""
 ) -> str:
-    del backend_port  # the browser reaches the backend through the gateway
     values: dict[str, str] = {}
     for line in template.read_text(encoding="utf-8-sig").splitlines():
         stripped = line.strip()
@@ -238,7 +252,7 @@ def _backend_env(
             key, value = stripped.split("=", 1)
             values[key.strip()] = value
     jwt_secret = _token(64)
-    urls = backend_urls(public_host, frontend_port)
+    urls = backend_urls(public_host, frontend_port, public_ip)
     values.update(
         {
             "DATABASE_TYPE": "sqlite",
@@ -272,9 +286,11 @@ def main() -> int:
     """Run the command-line entry point."""
     env_dir = Path(os.environ["OPENBB_ENV_DIR"])
     release = Path(os.environ["OPENBB_RELEASE_DIR"])
-    public_host = os.environ.get("OPENBB_PUBLIC_HOST", "docker-host.example")
+    # remote.sh runs this without compose.sh's environment, so fall back to
+    # generated.env like compose.sh does (#1486 F1).
+    public_host = public_address(env_dir, "OPENBB_PUBLIC_HOST", PLACEHOLDER_HOST)
+    public_ip = public_address(env_dir, "OPENBB_PUBLIC_IP")
     frontend_port = os.environ.get("WORKSPACE_PORT", "1420")
-    backend_port = os.environ.get("WORKSPACE_BACKEND_PORT", "1421")
     created: list[str] = []
 
     if _write_private(env_dir / "secrets.env", SECRETS_TEMPLATE):
@@ -296,11 +312,11 @@ def main() -> int:
     ws_dir = env_dir / "workspace"
     if _write_private(
         ws_dir / "backend.env",
-        _backend_env(template, public_host, frontend_port, backend_port),
+        _backend_env(template, public_host, frontend_port, public_ip),
     ):
         created.append("workspace/backend.env")
-    elif sync_backend_urls(
-        ws_dir / "backend.env", backend_urls(public_host, frontend_port)
+    elif public_host != PLACEHOLDER_HOST and sync_backend_urls(
+        ws_dir / "backend.env", backend_urls(public_host, frontend_port, public_ip)
     ):
         created.append("workspace/backend.env URLs (updated)")
 
