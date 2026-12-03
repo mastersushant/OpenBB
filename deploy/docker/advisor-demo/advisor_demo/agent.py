@@ -82,7 +82,9 @@ def approved_context(request: dict[str, Any]) -> dict[str, Any]:
     tab_widget_uuids: set[str] = set()
     for tab in dash.get("tabs") or []:
         if tab.get("tab_id") == current_tab:
-            tab_widget_uuids = {str(w.get("widget_uuid")) for w in tab.get("widgets") or []}
+            tab_widget_uuids = {
+                str(w.get("widget_uuid")) for w in tab.get("widgets") or []
+            }
 
     def brief(widget: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -95,7 +97,9 @@ def approved_context(request: dict[str, Any]) -> dict[str, Any]:
 
     primary_b = [brief(w) for w in primary]
     secondary_b = [brief(w) for w in secondary]
-    in_view = [w for w in secondary_b if not tab_widget_uuids or w["uuid"] in tab_widget_uuids]
+    in_view = [
+        w for w in secondary_b if not tab_widget_uuids or w["uuid"] in tab_widget_uuids
+    ]
 
     shared: dict[str, Any] = {}
     for widget in primary_b + in_view + secondary_b:
@@ -107,8 +111,10 @@ def approved_context(request: dict[str, Any]) -> dict[str, Any]:
     shared.setdefault("scenario", "baseline")
     shared.setdefault("account_scope", "all")
 
-    tab_names = {str(t.get("tab_id")): t.get("tab_name") or t.get("tab_id")
-                 for t in dash.get("tabs") or []}
+    tab_names = {
+        str(t.get("tab_id")): t.get("tab_name") or t.get("tab_id")
+        for t in dash.get("tabs") or []
+    }
     tab = dash.get("current_tab_name") or tab_names.get(current_tab) or current_tab
     return {
         "app": dash.get("name") or "(unknown app)",
@@ -164,11 +170,17 @@ def _canned_answer(ctx: dict[str, Any], question: str) -> list[str]:
     ]
     q = question.lower()
     if "concentration" in q or "hhi" in q or "risk" in q:
+        values = {h[0]: h[3] * h[5] for h in data.HOLDINGS}
+        total = sum(values.values())
+        hhi = sum((v / total) ** 2 for v in values.values())
+        top = max(values, key=values.__getitem__)
         lines.append(
-            "Demo answer: the synthetic book's HHI is 0.142 (moderately concentrated). "
-            "EXMP (employer stock) is the largest single name at 8.7%; Technology is 41% "
-            "against a 35% soft limit. See the Concentration widget and the EXMP tax lots "
-            "before any sale (2 lots are missing basis).\n\n"
+            f"Demo answer: the synthetic book's HHI is {hhi:.3f}. The largest line is "
+            f"{top} at {values[top] / total:.1%} (a diversified fund); the largest "
+            f"single stock is EXMP (employer) at {values['EXMP'] / total:.1%}. "
+            "Technology is 41% against a 35% soft limit. Check the EXMP tax lots before "
+            "any sale: 2 lots are missing basis. (Canned text built from the demo "
+            "server's own fixture, not from values sent by the browser.)\n\n"
         )
     elif "tax" in q:
         lines.append(
@@ -201,7 +213,8 @@ def _redacted_summary(ctx: dict[str, Any]) -> dict[str, Any]:
         "shared_context": ctx["shared_context"],
         "widgets_in_view": [w["widget_id"] for w in ctx["widgets_in_view"]],
         "primary_widgets": [
-            {"widget_id": w["widget_id"], "params": w["params"]} for w in ctx["primary_widgets"]
+            {"widget_id": w["widget_id"], "params": w["params"]}
+            for w in ctx["primary_widgets"]
         ],
     }
 

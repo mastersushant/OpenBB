@@ -53,8 +53,10 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
         "type": "text",
         "value": "show",
         "description": "Presentation-only masking of currency amounts (not authorization).",
-        "options": [{"label": "Show amounts", "value": "show"},
-                    {"label": "Hide amounts", "value": "hide"}],
+        "options": [
+            {"label": "Show amounts", "value": "show"},
+            {"label": "Hide amounts", "value": "hide"},
+        ],
     },
     "symbol": {
         "paramName": "symbol",
@@ -62,8 +64,10 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
         "type": "text",
         "value": "NVDA",
         "description": "Ticker for research and drill-through (synthetic data).",
-        "options": [{"label": s, "value": s}
-                    for s in ("NVDA", "EXMP", "MSFT", "VTI", "JPM", "XOM", "JNJ")],
+        "options": [
+            {"label": s, "value": s}
+            for s in ("NVDA", "EXMP", "MSFT", "VTI", "JPM", "XOM", "JNJ")
+        ],
     },
     "view": {
         "paramName": "view",
@@ -74,6 +78,10 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
         "show": False,
     },
 }
+
+# Widgets that show the shared-context params; on every other widget they are
+# hidden (show=false) but still linked through the app's parameter groups.
+CONTEXT_EDITORS = {"adv_context_bar"}
 
 CTX = ("household_id", "account_scope", "as_of", "scenario", "hide_amounts")
 CTX_SYM = (*CTX, "symbol")
@@ -105,18 +113,37 @@ class Widget:
             "endpoint": f"w/{self.id}",
             "gridData": {"w": self.w, "h": self.h},
             "source": "advisor-demo (synthetic)",
-            "params": [dict(PARAM_SPECS[p]) for p in self.params],
+            "params": [self._param(p) for p in self.params],
         }
         if self.type == "chart":
             entry["raw"] = False
         entry.update(self.extra)
         return entry
 
+    def _param(self, name: str) -> dict[str, Any]:
+        """Param spec; shared context is edited only on the context bar."""
+        spec = dict(PARAM_SPECS[name])
+        if name in CTX and self.id not in CONTEXT_EDITORS:
+            spec["show"] = False
+        return spec
+
     def render(self, params: Params) -> Any:
         """Render with defaults filled in for missing params."""
         merged = {p: str(PARAM_SPECS[p]["value"]) for p in self.params}
         merged.update({k: v for k, v in params.items() if v not in (None, "")})
-        return self.render_fn(merged)
+        result = self.render_fn(merged)
+        pct_fields = [
+            c["field"]
+            for c in self.extra.get("data", {}).get("table", {}).get("columnsDefs", [])
+            if c.get("formatterFn") == "percent"
+        ]
+        if pct_fields and isinstance(result, list):
+            # Workspace's "percent" formatter appends % without scaling.
+            for row in result:
+                for fld in pct_fields:
+                    if isinstance(row.get(fld), (int, float)):
+                        row[fld] = round(row[fld] * 100, 2)
+        return result
 
 
 REGISTRY: dict[str, Widget] = {}
@@ -151,7 +178,7 @@ def widget(
 
 # --- value helpers -------------------------------------------------------
 def hidden(p: Params) -> bool:
-    """True when the presentation-only hide-amounts toggle is on."""
+    """Return True when the presentation-only hide-amounts toggle is on."""
     return p.get("hide_amounts") == "hide"
 
 
@@ -195,7 +222,7 @@ def household_name(p: Params) -> str:
 
 
 def sparse(p: Params) -> bool:
-    """The sparse household shows empty/unknown states on purpose."""
+    """Return True for the sparse household (shows empty/unknown states)."""
     return p.get("household_id") == "demo-single"
 
 
@@ -210,7 +237,7 @@ PALETTE = ["#2a6fdb", "#e07b39", "#3aa676", "#8a5cd1", "#c94f6d", "#7d8b99", "#d
 
 
 def figure(traces: list[dict[str, Any]], title: str, **layout: Any) -> dict[str, Any]:
-    """Plotly figure JSON with a neutral, readable layout."""
+    """Build Plotly figure JSON with a neutral, readable layout."""
     base: dict[str, Any] = {
         "title": {"text": title, "font": {"size": 13}},
         "margin": {"l": 50, "r": 20, "t": 40, "b": 40},
@@ -218,11 +245,17 @@ def figure(traces: list[dict[str, Any]], title: str, **layout: Any) -> dict[str,
         "paper_bgcolor": "rgba(0,0,0,0)",
         "plot_bgcolor": "rgba(0,0,0,0)",
         "colorway": PALETTE,
-        "annotations": [{
-            "text": "synthetic demo",
-            "xref": "paper", "yref": "paper", "x": 1, "y": 1.08,
-            "showarrow": False, "font": {"size": 10, "color": "#7d8b99"},
-        }],
+        "annotations": [
+            {
+                "text": "synthetic demo",
+                "xref": "paper",
+                "yref": "paper",
+                "x": 1,
+                "y": 1.08,
+                "showarrow": False,
+                "font": {"size": 10, "color": "#7d8b99"},
+            }
+        ],
     }
     base.update(layout)
     return {"data": traces, "layout": base}

@@ -20,6 +20,9 @@ COPY --from=terminalpro . .
 
 # Same feature flags as setup_self_hosted_workspace.ps1. The backend URL is
 # a placeholder that 40-openbb-config.sh replaces at container start.
+# The copilot panel is ON (right-side agent bar) but OpenBB's hosted copilot,
+# web search, Jina and doc links stay OFF: only custom agents registered for
+# the user (e.g. the advisor demo agent) are offered.
 ENV VITE_PAYMENTS_URL=__OPENBB_WORKSPACE_BACKEND_URL__ \
     VITE_AI_API_URL="" \
     VITE_PLATFORM_URL="" \
@@ -29,7 +32,8 @@ ENV VITE_PAYMENTS_URL=__OPENBB_WORKSPACE_BACKEND_URL__ \
     VITE_AUTHENTICATION_ALLOW_FORGOT_PASSWORD=false \
     VITE_AUTHENTICATION_IDENTITY_PROVIDERS="" \
     VITE_AUTHENTICATION_SEND_USER_EMAIL_AS_HEADER=false \
-    VITE_AI_COPILOT_ENABLED=false \
+    VITE_AI_COPILOT_ENABLED=true \
+    VITE_UI_SHOW_COPILOT_SWITCHER=true \
     VITE_AI_COPILOT_OPENBB_COPILOT=false \
     VITE_AI_COPILOT_DOCUMENTATION_LINKS=false \
     VITE_AI_COPILOT_WEB_SEARCH=false \

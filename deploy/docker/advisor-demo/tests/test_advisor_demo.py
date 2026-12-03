@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from advisor_demo import agent, apps, data, registry  # noqa: E402
+from advisor_demo import agent, data, registry  # noqa: E402
 from advisor_demo.app import app  # noqa: E402
 from advisor_demo.widgets import REGISTRY  # noqa: E402
 
@@ -61,7 +61,9 @@ def test_manifest_is_rich_and_well_formed(manifest):
     for wid, spec in manifest.items():
         assert spec["endpoint"] == f"w/{wid}"
         assert 1 <= spec["gridData"]["w"] <= 40, wid
-        assert {p["paramName"] for p in spec["params"]} <= set(registry.PARAM_SPECS), wid
+        assert {p["paramName"] for p in spec["params"]} <= set(
+            registry.PARAM_SPECS
+        ), wid
 
 
 @pytest.mark.parametrize("wid", sorted(REGISTRY))
@@ -86,6 +88,21 @@ def test_hide_amounts_masks_money_but_not_counts(client):
     assert all(r["balance"] == registry.HIDDEN for r in rows)
 
 
+def test_percent_columns_are_percentage_points(client):
+    # Workspace's "percent" formatter appends % without multiplying by 100.
+    rows = client.get("/w/adv_doc_review").json()
+    assert rows[0]["confidence"] == 99.0
+
+
+def test_shared_context_is_edited_only_on_the_context_bar(manifest):
+    bar = {p["paramName"]: p for p in manifest["adv_context_bar"]["params"]}
+    assert all(p.get("show", True) for p in bar.values())
+    kpis = {p["paramName"]: p for p in manifest["adv_ov_kpis"]["params"]}
+    assert kpis["household_id"]["show"] is False
+    lots = {p["paramName"]: p for p in manifest["adv_pf_taxlots"]["params"]}
+    assert lots["symbol"].get("show", True), "drill-through symbol stays visible"
+
+
 def test_unknown_is_not_zero(client):
     rows = client.get("/w/adv_ov_obligations").json()
     hsa = [r for r in rows if r["account"] == "DEMO-HSA-01"][0]
@@ -94,7 +111,9 @@ def test_unknown_is_not_zero(client):
 
 def test_shared_context_changes_numbers(client):
     all_scope = client.get("/w/adv_ov_kpis").json()[0]["value"]
-    cash = client.get("/w/adv_ov_kpis", params={"account_scope": "cash"}).json()[0]["value"]
+    cash = client.get("/w/adv_ov_kpis", params={"account_scope": "cash"}).json()[0][
+        "value"
+    ]
     assert all_scope != cash
 
 
@@ -109,8 +128,15 @@ def test_apps_reference_only_existing_widgets(client, manifest):
     assert len(apps_json) == 7
     curated = apps_json[0]
     assert [t["name"] for t in curated["tabs"].values()] == [
-        "Overview", "Accounts", "Documents & Review", "Portfolio", "Tax & Retirement",
-        "Plans & Goals", "Reports", "Settings & Health"]
+        "Overview",
+        "Accounts",
+        "Documents & Review",
+        "Portfolio",
+        "Tax & Retirement",
+        "Plans & Goals",
+        "Reports",
+        "Settings & Health",
+    ]
     for app_ in apps_json:
         assert app_["selected_agent"] == agent.AGENT_ID
         group_names = {g["name"] for g in app_["groups"]}
@@ -119,23 +145,36 @@ def test_apps_reference_only_existing_widgets(client, manifest):
         for tab in app_["tabs"].values():
             assert tab["layout"], tab["name"]
             for item in tab["layout"]:
-                assert item["i"] in manifest, f"{app_['name']}/{tab['name']}: {item['i']}"
+                assert (
+                    item["i"] in manifest
+                ), f"{app_['name']}/{tab['name']}: {item['i']}"
                 assert item["x"] + item["w"] <= 40
                 assert set(item["groups"]) <= group_names
 
 
 def test_every_widget_is_placed_somewhere(client):
-    placed = {item["i"] for a in client.get("/apps.json").json()
-              for t in a["tabs"].values() for item in t["layout"]}
+    placed = {
+        item["i"]
+        for a in client.get("/apps.json").json()
+        for t in a["tabs"].values()
+        for item in t["layout"]
+    }
     assert placed == set(REGISTRY)
 
 
 def test_cors_allows_workspace_origin(client):
-    resp = client.options("/widgets.json", headers={
-        "Origin": ORIGIN, "Access-Control-Request-Method": "GET"})
+    resp = client.options(
+        "/widgets.json",
+        headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"},
+    )
     assert resp.headers.get("access-control-allow-origin") == ORIGIN
-    resp = client.options("/widgets.json", headers={
-        "Origin": "http://evil.example", "Access-Control-Request-Method": "GET"})
+    resp = client.options(
+        "/widgets.json",
+        headers={
+            "Origin": "http://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
     assert resp.headers.get("access-control-allow-origin") is None
 
 
@@ -148,22 +187,41 @@ def _query_payload() -> dict:
     return {
         "messages": [{"role": "human", "content": "How concentrated am I?"}],
         "widgets": {
-            "primary": [{
-                "uuid": wid, "origin": "Advisor Demo (synthetic)",
-                "widget_id": "adv_pf_concentration", "name": "Concentration (HHI)",
-                "description": "", "params": [
-                    param("household_id", "demo-family"), param("as_of", "2026-11-30"),
-                    param("scenario", "baseline"), param("account_scope", "all"),
-                    param("secret_note", "1,234,567.89")],
-            }],
+            "primary": [
+                {
+                    "uuid": wid,
+                    "origin": "Advisor Demo (synthetic)",
+                    "widget_id": "adv_pf_concentration",
+                    "name": "Concentration (HHI)",
+                    "description": "",
+                    "params": [
+                        param("household_id", "demo-family"),
+                        param("as_of", "2026-11-30"),
+                        param("scenario", "baseline"),
+                        param("account_scope", "all"),
+                        param("secret_note", "1,234,567.89"),
+                    ],
+                }
+            ],
             "secondary": [],
         },
-        "workspace_state": {"current_dashboard_info": {
-            "id": "d1", "name": "Personal Financial Advisor", "current_tab_id": "portfolio",
-            "current_tab_name": "Portfolio",
-            "tabs": [{"tab_id": "portfolio", "tab_name": "Portfolio",
-                      "widgets": [{"widget_uuid": wid, "name": "Concentration (HHI)"}]}],
-        }},
+        "workspace_state": {
+            "current_dashboard_info": {
+                "id": "d1",
+                "name": "Personal Financial Advisor",
+                "current_tab_id": "portfolio",
+                "current_tab_name": "Portfolio",
+                "tabs": [
+                    {
+                        "tab_id": "portfolio",
+                        "tab_name": "Portfolio",
+                        "widgets": [
+                            {"widget_uuid": wid, "name": "Concentration (HHI)"}
+                        ],
+                    }
+                ],
+            }
+        },
     }
 
 

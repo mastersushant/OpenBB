@@ -266,7 +266,9 @@ def login(settings: dict[str, str], credentials_file: Path) -> str:
     return str(token)
 
 
-def build_agents(env: dict[str, str], generated: dict[str, str]) -> list[dict[str, str]]:
+def build_agents(
+    env: dict[str, str], generated: dict[str, str]
+) -> list[dict[str, str]]:
     """Return the desired custom-agent holders, with browser-reachable URLs."""
     host = settings_from_env(env, generated)["public_host"]
     out = []
