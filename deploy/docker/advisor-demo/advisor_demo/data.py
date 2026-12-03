@@ -393,6 +393,15 @@ REVIEW_FIELDS = [
     ("DOC-0104", "Purchase price", "52.36", "(none)", "p.1 L15", 0.91, "new value"),
     ("DOC-0104", "FMV at grant", "61.60", "(none)", "p.1 L17", 0.62, "low confidence"),
     ("DOC-0104", "Plan discount", "15%", "15%", "p.2 L3", 0.97, "match"),
+    (
+        "DOC-0106",
+        "Qualified dividends",
+        "1874.05",
+        "1912.40",
+        "p.1 L7",
+        0.95,
+        "correction",
+    ),
 ]
 
 # Advanced / research fixtures ------------------------------------------------

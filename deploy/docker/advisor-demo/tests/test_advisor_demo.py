@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from advisor_demo import agent, data, registry  # noqa: E402
+from advisor_demo import agent, apps, data, pdfs, registry  # noqa: E402
 from advisor_demo.app import app  # noqa: E402
 from advisor_demo.widgets import REGISTRY  # noqa: E402
 
@@ -33,8 +33,16 @@ def manifest(client):
     return client.get("/widgets.json").json()
 
 
+@pytest.fixture(scope="module")
+def full_manifest():
+    """Every mock the server can render (placed or not)."""
+    return {wid: spec.manifest() for wid, spec in REGISTRY.items()}
+
+
 def _check_shape(wtype: str, body, wid: str) -> None:
-    if wtype == "markdown":
+    if wtype == "pdf":
+        assert isinstance(body, bytes) and body.startswith(b"%PDF-"), wid
+    elif wtype == "markdown":
         assert isinstance(body, str) and body.strip(), wid
     elif wtype == "metric":
         assert isinstance(body, list) and body, wid
@@ -55,9 +63,10 @@ def _check_shape(wtype: str, body, wid: str) -> None:
 
 
 def test_manifest_is_rich_and_well_formed(manifest):
-    assert len(manifest) >= 90
+    assert len(manifest) >= 40
+    assert set(manifest) == apps.placed_mock_ids()
     types = {w["type"] for w in manifest.values()}
-    assert {"metric", "table", "chart", "markdown", "newsfeed"} <= types
+    assert {"metric", "table", "chart", "markdown", "pdf"} <= types
     for wid, spec in manifest.items():
         assert spec["endpoint"] == f"w/{wid}"
         assert 1 <= spec["gridData"]["w"] <= 40, wid
@@ -67,9 +76,14 @@ def test_manifest_is_rich_and_well_formed(manifest):
 
 
 @pytest.mark.parametrize("wid", sorted(REGISTRY))
-def test_every_widget_returns_valid_data_for_its_type(client, manifest, wid):
+def test_every_widget_returns_valid_data_for_its_type(client, full_manifest, wid):
+    manifest = full_manifest
     resp = client.get(f"/w/{wid}")
     assert resp.status_code == 200, wid
+    if manifest[wid]["type"] == "pdf":
+        assert resp.headers["content-type"] == "application/pdf"
+        _check_shape("pdf", resp.content, wid)
+        return
     _check_shape(manifest[wid]["type"], resp.json(), wid)
     if manifest[wid]["type"] == "table":
         cols = manifest[wid].get("data", {}).get("table", {}).get("columnsDefs")
@@ -94,13 +108,28 @@ def test_percent_columns_are_percentage_points(client):
     assert rows[0]["confidence"] == 99.0
 
 
-def test_shared_context_is_edited_only_on_the_context_bar(manifest):
-    bar = {p["paramName"]: p for p in manifest["adv_context_bar"]["params"]}
-    assert all(p.get("show", True) for p in bar.values())
-    kpis = {p["paramName"]: p for p in manifest["adv_ov_kpis"]["params"]}
-    assert kpis["household_id"]["show"] is False
+def test_shared_context_is_set_only_in_the_context_header(full_manifest):
+    manifest = full_manifest
+    # No widget shows household/scope/as-of/scenario/amounts in its header:
+    # the overlay-patched context header sets them once for the app.
+    for wid, spec in manifest.items():
+        for param in spec["params"]:
+            if param["paramName"] in registry.CTX:
+                assert param["show"] is False, (wid, param["paramName"])
     lots = {p["paramName"]: p for p in manifest["adv_pf_taxlots"]["params"]}
     assert lots["symbol"].get("show", True), "drill-through symbol stays visible"
+
+
+def test_context_sent_widget_is_gone(manifest, client):
+    assert "adv_ai_context" not in REGISTRY
+    assert "adv_ai_context" not in manifest
+    assert client.get("/w/adv_ai_context").status_code == 404
+
+
+def test_kpi_tiles_are_tall_enough_for_two_rows(manifest):
+    for wid, spec in manifest.items():
+        if spec["type"] == "metric":
+            assert spec["gridData"]["h"] >= registry.METRIC_MIN_H, wid
 
 
 def test_unknown_is_not_zero(client):
@@ -121,13 +150,13 @@ def test_unknown_widget_is_404(client):
     assert client.get("/w/nope").status_code == 404
 
 
-def test_apps_reference_only_existing_widgets(client, manifest):
+def test_one_app_with_advanced_tabs_behind_the_switch(client, manifest):
     apps_json = client.get("/apps.json").json()
-    names = [a["name"] for a in apps_json]
-    assert names[0] == "Personal Financial Advisor"
-    assert len(apps_json) == 7
-    curated = apps_json[0]
-    assert [t["name"] for t in curated["tabs"].values()] == [
+    assert [a["name"] for a in apps_json] == ["Personal Financial Advisor"]
+    app_ = apps_json[0]
+    assert app_["selected_agent"] == agent.AGENT_ID
+    tabs = list(app_["tabs"].values())
+    assert [t["name"] for t in tabs] == [
         "Overview",
         "Accounts",
         "Documents & Review",
@@ -136,30 +165,94 @@ def test_apps_reference_only_existing_widgets(client, manifest):
         "Plans & Goals",
         "Reports",
         "Settings & Health",
+        "Portfolio Intelligence",
+        "Stock Research",
+        "TechTrade",
+        "Intraday Paper Trading",
+        "Backtesting & Validation",
+        "Data & Operations",
     ]
-    for app_ in apps_json:
-        assert app_["selected_agent"] == agent.AGENT_ID
-        group_names = {g["name"] for g in app_["groups"]}
-        for group in app_["groups"]:
-            assert set(group["widgetIds"]) <= set(manifest), group
-        for tab in app_["tabs"].values():
-            assert tab["layout"], tab["name"]
-            for item in tab["layout"]:
-                assert (
-                    item["i"] in manifest
-                ), f"{app_['name']}/{tab['name']}: {item['i']}"
-                assert item["x"] + item["w"] <= 40
-                assert set(item["groups"]) <= group_names
-
-
-def test_every_widget_is_placed_somewhere(client):
-    placed = {
-        item["i"]
-        for a in client.get("/apps.json").json()
-        for t in a["tabs"].values()
-        for item in t["layout"]
+    advanced = [t for t in tabs if t["id"].startswith(apps.ADVANCED_TAB_PREFIX)]
+    assert len(advanced) == 6
+    assert all(t["id"] == k for k, t in app_["tabs"].items())
+    known = set(manifest) | set(apps.REAL)
+    group_names = {g["name"] for g in app_["groups"]}
+    assert {g["paramName"] for g in app_["groups"]} >= {
+        "household_id",
+        "account_scope",
+        "as_of",
+        "scenario",
+        "hide_amounts",
+        "pdf_anchor",
     }
-    assert placed == set(REGISTRY)
+    for group in app_["groups"]:
+        assert set(group["widgetIds"]) <= known, group
+    for tab in tabs:
+        assert tab["layout"], tab["name"]
+        assert tab["layout"][0]["i"] == "adv_context_bar", tab["name"]
+        for item in tab["layout"]:
+            assert item["i"] in known, f"{tab['name']}: {item['i']}"
+            assert item["x"] + item["w"] <= 40
+            assert set(item["groups"]) <= group_names
+
+
+def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
+    app_ = client.get("/apps.json").json()[0]
+    placed = {item["i"] for t in app_["tabs"].values() for item in t["layout"]}
+    real = placed & set(apps.REAL)
+    mocks = placed - set(apps.REAL)
+    # Real widgets are referenced by their own backend's id, never re-served here.
+    assert real and not real & set(REGISTRY)
+    assert mocks == set(manifest)
+    for wid in mocks - registry.CHROME:
+        assert manifest[wid]["name"].startswith("MOCK — not built yet"), wid
+    assert not manifest["adv_context_bar"]["name"].startswith("MOCK")
+    # The header's symbol drives the real widgets that take a symbol.
+    symbol = [g for g in app_["groups"] if g["paramName"] == "symbol"][0]
+    assert {"portfolio_cost_basis", "pi_equity_key_stats"} <= set(symbol["widgetIds"])
+
+
+def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
+    review = manifest["adv_doc_review"]
+    field_col = [
+        c for c in review["data"]["table"]["columnsDefs"] if c["field"] == "field"
+    ][0]
+    assert field_col["renderFn"] == "cellOnClick"
+    assert field_col["renderFnParams"]["groupBy"] == {
+        "paramName": "pdf_anchor",
+        "valueField": "pdf_anchor",
+    }
+    group = [
+        g
+        for g in client.get("/apps.json").json()[0]["groups"]
+        if g["paramName"] == "pdf_anchor"
+    ][0]
+    assert {"adv_doc_review", "adv_doc_evidence"} <= set(group["widgetIds"])
+    rows = client.get("/w/adv_doc_review").json()
+    row = [r for r in rows if r["field"] == "Plan discount"][0]
+    assert row["pdf_anchor"].startswith("DOC-0104#page=2&box=")
+    parsed = pdfs.parse_anchor(row["pdf_anchor"])
+    assert parsed["page"] == 2
+    x0, top, x1, bottom = (float(v) for v in parsed["box"].split(","))
+    assert 0 <= x0 < x1 <= pdfs.PAGE_W and 0 <= top < bottom <= pdfs.PAGE_H
+    # The highlighted line really is drawn on that page inside the box.
+    pdf = client.get("/w/adv_doc_evidence", params={"pdf_anchor": row["pdf_anchor"]})
+    assert pdf.headers["content-type"] == "application/pdf"
+    baseline_y = pdfs.PAGE_H - (top + pdfs.FONT_SIZE + 3)
+    needle = f"1 0 0 1 72 {baseline_y:g} Tm (Plan discount: 15%) Tj"
+    assert needle.encode() in pdf.content
+    other = [r for r in rows if r["doc"] == "DOC-0106"][0]
+    pdf2 = client.get("/w/adv_doc_evidence", params={"pdf_anchor": other["pdf_anchor"]})
+    assert b"1b Qualified dividends" in pdf2.content
+
+
+def test_pdf_is_well_formed_and_unknown_doc_404(client):
+    body = client.get("/docs/DOC-0104.pdf").content
+    assert body.startswith(b"%PDF-1.4") and body.rstrip().endswith(b"%%EOF")
+    assert b"/Count 2" in body
+    xref = int(body.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+    assert body[xref:].startswith(b"xref")
+    assert client.get("/docs/REAL-1.pdf").status_code == 404
 
 
 def test_cors_allows_workspace_origin(client):
@@ -199,7 +292,7 @@ def _query_payload() -> dict:
                         param("as_of", "2026-11-30"),
                         param("scenario", "baseline"),
                         param("account_scope", "all"),
-                        param("secret_note", "1,234,567.89"),
+                        param("private_note", "1,234,567.89"),
                     ],
                 }
             ],
@@ -244,21 +337,76 @@ def test_agents_json_declares_streaming_and_dashboard_context(client):
     assert {"name", "description", "endpoints"} <= set(spec)
 
 
-def test_agent_streams_context_echo_with_citations(client):
+def test_agent_requests_full_widget_data_for_the_view(client):
     resp = client.post("/v1/query", json=_query_payload())
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/event-stream")
     events = _events(resp.text)
+    assert [e for e, _ in events] == ["copilotStatusUpdate", "copilotFunctionCall"]
+    call = events[1][1]
+    assert call["function"] == "get_widget_data"
+    (source,) = call["input_arguments"]["data_sources"]
+    assert source["id"] == "adv_pf_concentration"
+    assert source["widget_uuid"] == "11111111-1111-1111-1111-111111111111"
+    # Every param goes through; nothing is filtered out any more.
+    assert source["input_args"]["private_note"] == "1,234,567.89"
+    # Workspace drops the tool round unless extra_state is non-empty.
+    assert call["extra_state"]["advisor_view"]["tab"] == "Portfolio"
+
+
+def _follow_up(call: dict, data_items: list) -> dict:
+    first = _query_payload()
+    return {
+        "messages": [
+            *first["messages"],
+            {
+                "role": "ai",
+                "content": json.dumps(
+                    {
+                        "function": call["function"],
+                        "input_arguments": call["input_arguments"],
+                    }
+                ),
+            },
+            {
+                "role": "tool",
+                "function": call["function"],
+                "input_arguments": call["input_arguments"],
+                "data": data_items,
+                "extra_state": call["extra_state"],
+            },
+        ],
+        "widgets": first["widgets"],
+    }
+
+
+def test_agent_answers_from_full_widget_values_and_shows_them(client):
+    first = _events(client.post("/v1/query", json=_query_payload()).text)
+    call = first[1][1]
+    rows = [
+        {"label": "HHI (0-1)", "value": 0.117},
+        {"label": "Largest name", "value": "VTI 31.4%"},
+        {"label": "Private balance", "value": "1,234,567.89"},
+    ]
+    item = {"content": json.dumps(rows), "data_format": {"data_type": "object"}}
+    resp = client.post("/v1/query", json=_follow_up(call, [{"items": [item]}]))
+    assert resp.status_code == 200
+    events = _events(resp.text)
     kinds = [e for e, _ in events]
-    assert kinds[0] == "copilotStatusUpdate"
+    assert "copilotFunctionCall" not in kinds
     assert "copilotCitationCollection" in kinds
     text = "".join(d["delta"] for e, d in events if e == "copilotMessageChunk")
     assert "Personal Financial Advisor > Portfolio" in text
     assert "Demo Family" in text and "2026-11-30" in text
+    assert "HHI **0.117**" in text and "VTI 31.4%" in text
+    # The visible "context sent" block holds exactly what arrived, values included.
+    block = text.split("```json\n", 1)[1].split("\n```", 1)[0]
+    (widget,) = json.loads(block)["widgets"]
+    assert widget["widget_id"] == "adv_pf_concentration"
+    assert widget["data"] == rows
+    assert widget["params"]["private_note"] == "1,234,567.89"
     cites = [d for e, d in events if e == "copilotCitationCollection"][0]["citations"]
     assert cites[0]["source_info"]["widget_id"] == "adv_pf_concentration"
-    # privacy: non-approved params never leave the agent
-    assert "1,234,567.89" not in resp.text and "secret_note" not in resp.text
 
 
 def test_agent_rejects_empty_messages(client):
@@ -268,3 +416,4 @@ def test_agent_rejects_empty_messages(client):
 def test_fixture_is_synthetic():
     assert data.HOUSEHOLDS[data.DEFAULT_HOUSEHOLD] == "Demo Family"
     assert all(a[0].startswith("DEMO-") for a in data.ACCOUNTS)
+    assert all("SYNTHETIC" in title for title, _pages in pdfs.DOCS.values())

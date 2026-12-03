@@ -12,9 +12,9 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import agent, apps, widgets
+from . import agent, apps, pdfs, widgets
 
 app = FastAPI(title="Advisor UX demo (synthetic)", docs_url=None, redoc_url=None)
 
@@ -47,13 +47,15 @@ def health() -> dict[str, Any]:
 
 @app.get("/widgets.json")
 def widgets_json() -> JSONResponse:
-    """Widget catalogue."""
-    return JSONResponse(widgets.widgets_manifest())
+    """Widget catalogue: the mocks the app places (real widgets live elsewhere)."""
+    placed = apps.placed_mock_ids()
+    manifest = widgets.widgets_manifest()
+    return JSONResponse({k: v for k, v in manifest.items() if k in placed})
 
 
 @app.get("/apps.json")
 def apps_json() -> JSONResponse:
-    """App templates (curated app plus advanced apps)."""
+    """App template (one app; Advanced tabs behind the header switch)."""
     return JSONResponse(apps.build_apps())
 
 
@@ -75,6 +77,18 @@ async def query(request: Request) -> StreamingResponse:
     return StreamingResponse(agent.stream_answer(body), media_type="text/event-stream")
 
 
+@app.get("/docs/{doc_id}.pdf")
+def doc_pdf(doc_id: str) -> Response:
+    """Serve a synthetic sample PDF (generated, never a real document)."""
+    if doc_id not in pdfs.DOCS:
+        raise HTTPException(status_code=404, detail="unknown document")
+    return Response(
+        pdfs.build_pdf(doc_id),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{doc_id}.pdf"'},
+    )
+
+
 @app.get("/w/{widget_id}")
 def widget_data(widget_id: str, request: Request):
     """Serve one widget's synthetic data."""
@@ -82,4 +96,7 @@ def widget_data(widget_id: str, request: Request):
     if spec is None:
         raise HTTPException(status_code=404, detail="unknown widget")
     params = dict(request.query_params)
-    return JSONResponse(spec.render(params))
+    result = spec.render(params)
+    if isinstance(result, bytes):  # pdf widgets: raw application/pdf bytes
+        return Response(result, media_type="application/pdf")
+    return JSONResponse(result)

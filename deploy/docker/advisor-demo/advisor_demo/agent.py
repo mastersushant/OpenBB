@@ -1,10 +1,22 @@
-"""Mock advisor agent: canned, context-echo answers. It never calls an LLM.
+"""Mock advisor agent: canned answers over the FULL view context. No LLM call.
 
 Workspace POSTs a QueryRequest (openbb-ai shape) to ``/v1/query`` and reads
-Server-Sent Events back. This module reduces that request to the *approved
-context* (explicit IDs and parameter values only), then streams an answer that
-echoes that context, cites the widgets it was given and proposes read-only
-follow-ups. Widget data values are never requested from the client.
+Server-Sent Events back. The owner decided the assistant sees everything the
+user sees, so the agent uses Workspace's native widget-data mechanism:
+
+1. First round (last message is the human question): the agent reads the
+   current app, tab and every widget in view (all params, current values) and
+   emits ``copilotFunctionCall`` ``get_widget_data`` for those widgets. The
+   view summary rides along in ``extra_state``; Workspace drops the tool round
+   from the follow-up when ``extra_state`` is empty, and it does not resend
+   ``workspace_state`` on follow-ups.
+2. Second round (last message is the ``tool`` result): Workspace sends back
+   each widget's data, values included. The agent answers from it and echoes
+   exactly what it received in the "Context sent to assistant" block.
+
+Privacy note: because the full data reaches the agent, the real model route
+must be local or explicitly approved by the owner, with no hosted fallback for
+private data. This demo never calls a model.
 """
 
 from __future__ import annotations
@@ -17,20 +29,8 @@ from typing import Any
 from . import data
 
 AGENT_ID = "advisor_demo_agent"
-
-# Parameters the real agent would be allowed to receive. Anything else in a
-# widget's params (free text, amounts) is dropped before it is echoed.
-APPROVED_PARAMS = (
-    "household_id",
-    "account_scope",
-    "as_of",
-    "scenario",
-    "symbol",
-    "doc_id",
-    "report_id",
-    "view",
-    "hide_amounts",
-)
+WIDGET_DATA_FUNCTIONS = ("get_widget_data", "get_extra_widget_data")
+SHARED_KEYS = ("household_id", "account_scope", "as_of", "scenario", "symbol")
 
 
 def agents_manifest() -> dict[str, Any]:
@@ -40,10 +40,10 @@ def agents_manifest() -> dict[str, Any]:
             "name": "Advisor Assistant (demo)",
             "description": (
                 "Mock assistant for the Personal Financial Advisor demo. It "
-                "receives the current app, tab, shared context and the widget "
-                "IDs in view, and answers with canned context-aware text and "
-                "citations. It never calls a language model and never receives "
-                "widget values."
+                "receives the current app, tab and the full data and values of "
+                "every widget in view (Workspace widget-data protocol), and "
+                "answers with canned text and citations. It never calls a "
+                "language model."
             ),
             "endpoints": {"query": "/v1/query"},
             "features": {
@@ -58,10 +58,11 @@ def agents_manifest() -> dict[str, Any]:
 
 
 def _widget_params(widget: dict[str, Any]) -> dict[str, Any]:
+    """Every param of a widget with its current (else default) value."""
     out: dict[str, Any] = {}
     for param in widget.get("params") or []:
         name = param.get("name")
-        if name not in APPROVED_PARAMS:
+        if not name:
             continue
         value = param.get("current_value")
         if value is None:
@@ -70,8 +71,8 @@ def _widget_params(widget: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def approved_context(request: dict[str, Any]) -> dict[str, Any]:
-    """Reduce a QueryRequest to the approved, ID-only context."""
+def view_context(request: dict[str, Any]) -> dict[str, Any]:
+    """Summarise the app, tab, shared context and widgets in view."""
     state = request.get("workspace_state") or {}
     dash = state.get("current_dashboard_info") or {}
     widgets = request.get("widgets") or {}
@@ -102,7 +103,7 @@ def approved_context(request: dict[str, Any]) -> dict[str, Any]:
 
     shared: dict[str, Any] = {}
     for widget in primary_b + in_view + secondary_b:
-        for key in ("household_id", "account_scope", "as_of", "scenario", "symbol"):
+        for key in SHARED_KEYS:
             if key not in shared and widget["params"].get(key) not in (None, ""):
                 shared[key] = widget["params"][key]
     shared.setdefault("household_id", data.DEFAULT_HOUSEHOLD)
@@ -154,98 +155,169 @@ def _citation(widget: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _canned_answer(ctx: dict[str, Any], question: str) -> list[str]:
-    shared = ctx["shared_context"]
-    household = data.HOUSEHOLDS.get(shared["household_id"], shared["household_id"])
-    scenario = data.SCENARIOS.get(shared["scenario"], shared["scenario"])
-    focus = ctx["primary_widgets"] or ctx["widgets_in_view"]
-    names = ", ".join(f"`{w['widget_id']}`" for w in focus[:6]) or "none"
+def _targets(ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Widgets whose data the agent asks for: explicit selection, else the tab."""
+    seen: set[str] = set()
+    out = []
+    for widget in ctx["primary_widgets"] + ctx["widgets_in_view"]:
+        key = widget["uuid"] or str(widget["widget_id"])
+        if key in seen or not widget.get("widget_id") or not widget.get("origin"):
+            continue
+        seen.add(key)
+        out.append(widget)
+    return out
+
+
+def _function_call(ctx: dict[str, Any], question: str) -> dict[str, Any]:
+    targets = _targets(ctx)
+    return {
+        "function": "get_widget_data",
+        "input_arguments": {
+            "data_sources": [
+                {
+                    "widget_uuid": w["uuid"] or None,
+                    "origin": w["origin"],
+                    "id": w["widget_id"],
+                    "input_args": w["params"],
+                }
+                for w in targets
+            ]
+        },
+        # Non-empty extra_state keeps the tool round in the follow-up request
+        # and carries the view summary (workspace_state is not resent).
+        "extra_state": {
+            "advisor_view": {
+                "app": ctx["app"],
+                "tab": ctx["tab"],
+                "shared_context": ctx["shared_context"],
+                "widgets": targets,
+                "question": question,
+            }
+        },
+    }
+
+
+def _decode(content: Any) -> Any:
+    """Parse JSON widget content where possible; keep text verbatim otherwise."""
+    if isinstance(content, str):
+        try:
+            return json.loads(content)
+        except ValueError:
+            return content
+    return content
+
+
+def _received(tool_message: dict[str, Any]) -> list[dict[str, Any]]:
+    """Pair each requested widget with the data Workspace returned for it."""
+    view = (tool_message.get("extra_state") or {}).get("advisor_view") or {}
+    sources = (tool_message.get("input_arguments") or {}).get("data_sources") or []
+    widgets = {
+        (w.get("uuid") or w.get("widget_id")): w for w in view.get("widgets") or []
+    }
+    out = []
+    for i, raw in enumerate(tool_message.get("data") or []):
+        source = sources[i] if i < len(sources) else {}
+        meta = widgets.get(source.get("widget_uuid") or source.get("id")) or {}
+        result = raw if isinstance(raw, dict) else {"content": raw}
+        if "items" in result:
+            values = [
+                _decode(item.get("content", item.get("url")))
+                for item in result["items"] or []
+            ]
+            payload: Any = values[0] if len(values) == 1 else values
+        else:
+            payload = {
+                "error": result.get("error_type"),
+                "detail": result.get("content"),
+            }
+        out.append(
+            {
+                "widget_id": source.get("id") or meta.get("widget_id"),
+                "name": meta.get("name"),
+                "uuid": source.get("widget_uuid") or meta.get("uuid") or "",
+                "origin": source.get("origin") or meta.get("origin"),
+                "params": source.get("input_args") or meta.get("params") or {},
+                "data": payload,
+            }
+        )
+    return out
+
+
+def _find_metric(received: list[dict[str, Any]], label_part: str) -> str | None:
+    for widget in received:
+        rows = widget["data"] if isinstance(widget["data"], list) else []
+        for row in rows:
+            if (
+                isinstance(row, dict)
+                and label_part.lower() in str(row.get("label", "")).lower()
+            ):
+                return str(row.get("value"))
+    return None
+
+
+def _canned_answer(
+    view: dict[str, Any], received: list[dict[str, Any]], question: str
+) -> list[str]:
+    shared = view.get("shared_context") or {}
+    household_id = shared.get("household_id", data.DEFAULT_HOUSEHOLD)
+    household = data.HOUSEHOLDS.get(household_id, household_id)
+    scenario = data.SCENARIOS.get(shared.get("scenario"), shared.get("scenario"))
+    names = ", ".join(f"`{w['widget_id']}`" for w in received[:8]) or "none"
     lines = [
-        f"You're on **{ctx['app']} > {ctx['tab']}** for Household: **{household}**, "
-        f"as of **{shared['as_of']}** (scope: {shared['account_scope']}, "
-        f"scenario: {scenario}).\n\n",
-        f"{len(ctx['widgets_in_view'])} widgets in view; "
-        f"{len(ctx['primary_widgets'])} explicitly selected. Focus: {names}.\n\n",
+        f"You're on **{view.get('app')} > {view.get('tab')}** for Household: "
+        f"**{household}**, as of **{shared.get('as_of')}** (scope: "
+        f"{shared.get('account_scope')}, scenario: {scenario}).\n\n",
+        f"I received the full data of {len(received)} widgets: {names}.\n\n",
     ]
     q = question.lower()
-    if "concentration" in q or "hhi" in q or "risk" in q:
-        values = {h[0]: h[3] * h[5] for h in data.HOLDINGS}
-        total = sum(values.values())
-        hhi = sum((v / total) ** 2 for v in values.values())
-        top = max(values, key=values.__getitem__)
+    if "concentrat" in q or "hhi" in q or "risk" in q:
+        hhi = _find_metric(received, "HHI")
+        top = _find_metric(received, "largest")
         lines.append(
-            f"Demo answer: the synthetic book's HHI is {hhi:.3f}. The largest line is "
-            f"{top} at {values[top] / total:.1%} (a diversified fund); the largest "
-            f"single stock is EXMP (employer) at {values['EXMP'] / total:.1%}. "
-            "Technology is 41% against a 35% soft limit. Check the EXMP tax lots before "
-            "any sale: 2 lots are missing basis. (Canned text built from the demo "
-            "server's own fixture, not from values sent by the browser.)\n\n"
+            "Demo answer, read from the widget values I was sent: "
+            f"HHI **{hhi or 'not in view'}**, largest position **{top or 'not in view'}**. "
+            "Check the EXMP tax lots before any sale: 2 lots are missing basis.\n\n"
+        )
+    elif "net worth" in q or "changed" in q:
+        net = _find_metric(received, "Net worth")
+        lines.append(
+            f"Demo answer: reconciled net worth in view is **{net or 'not in view'}** "
+            "(value taken from the Household KPIs widget data I received).\n\n"
         )
     elif "tax" in q:
         lines.append(
-            "Demo answer: the 2026 estimate is a bounded range, not a filing-ready figure. "
-            "Two inputs are missing (HSA statement, RSU vest basis), so the estimate is "
-            "marked incomplete.\n\n"
+            "Demo answer: the 2026 estimate is a bounded range, not a filing-ready "
+            "figure. Two inputs are missing (HSA statement, RSU vest basis), so the "
+            "estimate is marked incomplete.\n\n"
         )
     else:
         lines.append(
-            "Demo answer: this is a canned response. In the real assistant I would answer "
-            "from reviewed facts only, cite each number back to its widget, report or "
-            "evidence page, and say what is missing or stale.\n\n"
+            "Demo answer: this is a canned response. The real assistant answers from "
+            "the values below, cites each number back to its widget and says what is "
+            "missing or stale.\n\n"
         )
+    sent = {
+        "app": view.get("app"),
+        "tab": view.get("tab"),
+        "shared_context": shared,
+        "widgets": received,
+    }
     lines.append(
-        "**Context sent to assistant** (IDs and approved parameters only, no values):\n\n"
-        f"```json\n{json.dumps(_redacted_summary(ctx), indent=2)}\n```\n\n"
+        "**Context sent to assistant** (exactly what Workspace sent, values "
+        "included):\n\n"
+        f"```json\n{json.dumps(sent, indent=1, default=str)}\n```\n\n"
     )
     lines.append(
-        "Read-only actions I could take: open a cited widget, open the evidence page, "
-        "compare scenarios, draft a report preview. I cannot approve, export, trade or "
-        "change settings."
+        "Model route: a real model must be local or owner-approved; there is no "
+        "hosted fallback for private data. Read-only actions I could take: open a "
+        "cited widget, open the evidence page, compare scenarios, draft a report "
+        "preview. I cannot approve, export, trade or change settings."
     )
     return lines
 
 
-def _redacted_summary(ctx: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "app": ctx["app"],
-        "tab": ctx["tab"],
-        "shared_context": ctx["shared_context"],
-        "widgets_in_view": [w["widget_id"] for w in ctx["widgets_in_view"]],
-        "primary_widgets": [
-            {"widget_id": w["widget_id"], "params": w["params"]}
-            for w in ctx["primary_widgets"]
-        ],
-    }
-
-
-def stream_answer(request: dict[str, Any]) -> Iterator[str]:
-    """Yield SSE frames for one query."""
-    ctx = approved_context(request)
-    yield _sse(
-        "copilotStatusUpdate",
-        {
-            "eventType": "INFO",
-            "message": "Received approved context (no widget values, no LLM call)",
-            "group": "reasoning",
-            "details": [
-                {
-                    "app": ctx["app"],
-                    "tab": ctx["tab"],
-                    **{k: str(v) for k, v in ctx["shared_context"].items()},
-                    "widgets_in_view": str(len(ctx["widgets_in_view"])),
-                }
-            ],
-        },
-    )
-    for chunk in _canned_answer(ctx, _last_human_text(request)):
-        yield _sse("copilotMessageChunk", {"delta": chunk})
-    cited = (ctx["primary_widgets"] or ctx["widgets_in_view"])[:5]
-    if cited:
-        yield _sse(
-            "copilotCitationCollection",
-            {"citations": [_citation(w) for w in cited]},
-        )
-    yield _sse(
+def _suggestions() -> str:
+    return _sse(
         "copilotPromptSuggestions",
         {
             "suggestions": [
@@ -255,3 +327,51 @@ def stream_answer(request: dict[str, Any]) -> Iterator[str]:
             ]
         },
     )
+
+
+def _answer(tool_message: dict[str, Any], request: dict[str, Any]) -> Iterator[str]:
+    view = (tool_message.get("extra_state") or {}).get("advisor_view") or {}
+    received = _received(tool_message)
+    question = view.get("question") or _last_human_text(request)
+    yield _sse(
+        "copilotStatusUpdate",
+        {
+            "eventType": "INFO",
+            "message": f"Received full data for {len(received)} widgets (no LLM call)",
+            "group": "reasoning",
+        },
+    )
+    for chunk in _canned_answer(view, received, question):
+        yield _sse("copilotMessageChunk", {"delta": chunk})
+    if received:
+        yield _sse(
+            "copilotCitationCollection",
+            {"citations": [_citation(w) for w in received[:5]]},
+        )
+    yield _suggestions()
+
+
+def stream_answer(request: dict[str, Any]) -> Iterator[str]:
+    """Yield SSE frames for one query (request data, then answer)."""
+    messages = request.get("messages") or []
+    last = messages[-1] if messages else {}
+    if last.get("role") == "tool" and last.get("function") in WIDGET_DATA_FUNCTIONS:
+        yield from _answer(last, request)
+        return
+    ctx = view_context(request)
+    question = _last_human_text(request)
+    call = _function_call(ctx, question)
+    n = len(call["input_arguments"]["data_sources"])
+    yield _sse(
+        "copilotStatusUpdate",
+        {
+            "eventType": "INFO",
+            "message": f"Requesting full data for {n} widgets on {ctx['tab']}",
+            "group": "reasoning",
+        },
+    )
+    if n:
+        yield _sse("copilotFunctionCall", call)
+        return
+    empty = {"extra_state": call["extra_state"], "data": []}
+    yield from _answer(empty, request)

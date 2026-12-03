@@ -1,0 +1,4 @@
+00340f7422d04bff3d2b226c5ebf887f30f5606b806982217c4932d231506137  src/routes/tab.tsx
+df1be912d5fcff18d1bac05d80c640f693c6a3b050b37998daa976ca9ef57f8d  src/components/Widgets/ui/NavigationBar.tsx
+01a999cfde42b041f7d07076c1b8cf13e2637b34700038771f6094f0ae4ee43a  src/components/Widgets/PdfViewer.tsx
+6e90dc731bb2cfb8b0f0fb35ffb07f03fbff54ee1ab2736b6806dbb89546456f  src/lib/utils/createTemplates.ts

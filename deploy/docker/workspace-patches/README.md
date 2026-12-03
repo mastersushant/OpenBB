@@ -1,0 +1,52 @@
+# Workspace overlay patches (advisor demo)
+
+Build-time overlay for the self-hosted OpenBB Workspace frontend. It is applied
+by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
+`third_party/workspace` is never edited.
+
+- **Pinned to** `third_party/workspace` `c373557b4b7ba6620f516085cdf675bb6a21921c`.
+  `PINNED.sha256` holds the LF sha256 of every file the patch touches.
+  `apply.sh` checks them, then runs `git apply --check` (no fuzz). If either
+  check fails, the image build fails. When the submodule pin moves, rebuild the
+  patch against the new sources and refresh `PINNED.sha256`.
+- `0001-advisor-overlay.patch` touches four upstream files with one import plus
+  a few lines each:
+
+  | File | Change |
+  |---|---|
+  | `src/routes/tab.tsx` | Mounts `<AdvisorContextHeader>` above the dashboard grid. |
+  | `src/components/Widgets/ui/NavigationBar.tsx` | Hides tabs whose id starts with `pfa-adv-` until the Advanced switch is on. |
+  | `src/components/Widgets/PdfViewer.tsx` | Reads a `pdf_anchor` param (`DOC#page=N&box=x0,top,x1,bottom`), opens that page and highlights the box. |
+  | `src/lib/utils/createTemplates.ts` | Lets a gallery app place widgets that another connected backend serves (`resolveCrossBackendSource`). |
+
+- `overlay/src/advisor/` holds new files that are copied into `src/advisor/`:
+  - `AdvisorContextHeader.tsx`: the context header. It renders only on
+    dashboards whose groups include `household_id`. It sets household, scope,
+    as-of, scenario and symbol once by writing the app's linked parameter
+    groups (the same `updateGroup` action a widget's own param control uses).
+    While it is shown, it hides the per-widget numbered group badges
+    (`._group-dropdown-trigger`). It holds the Advanced switch and the privacy
+    display controls:
+    - hide-amounts is ON by default below 1024 px, unless the user chose
+      otherwise this session;
+    - an inactivity lock blurs the screen, with a configurable timeout
+      (default 15 minutes) and a "Lock now" button.
+
+    Both privacy controls are labelled as display controls, not authorization.
+  - `store.ts`: the persisted UI state (`advisor-ui` in localStorage).
+  - `pdfAnchor.ts`: the `pdf_anchor` parser.
+  - `crossBackend.ts`: the cross-backend widget resolver.
+
+## Why patches
+
+The pinned Workspace has none of these seams natively:
+- no dashboard-level or global params;
+- no app-level way to hide group badges (only the user's "Hide grouping" theme
+  setting);
+- no conditional tabs or app variants;
+- no PDF page or highlight from params (page and highlight come only from AI
+  citations);
+- no multi-backend gallery apps (only AI app artifacts).
+
+The PDF anchor is set natively: the Field Review table uses `cellOnClick`
+`groupBy` to write `pdf_anchor` into the linked group.

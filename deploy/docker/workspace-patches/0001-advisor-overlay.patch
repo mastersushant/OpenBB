@@ -1,0 +1,127 @@
+diff --git a/src/routes/tab.tsx b/src/routes/tab.tsx
+--- a/src/routes/tab.tsx
++++ b/src/routes/tab.tsx
+@@ -14,6 +14,8 @@
+ import { resolveInnerTabParams } from "~/lib/utils";
+ 
+ import AuthedAppNotFound from "./AuthedAppNotFound";
++// advisor-demo overlay (deploy/docker/workspace-patches)
++import AdvisorContextHeader from "~/advisor/AdvisorContextHeader";
+ 
+ function useTabWidgets() {
+   const { id } = useParams();
+@@ -162,6 +164,7 @@
+           layouts={currentGrid}
+           isShared={isShared}
+         >
++          <AdvisorContextHeader dashboardId={id} />
+           {gridLayoutRootMemo}
+         </TabProvider>
+       ),
+diff --git a/src/components/Widgets/ui/NavigationBar.tsx b/src/components/Widgets/ui/NavigationBar.tsx
+--- a/src/components/Widgets/ui/NavigationBar.tsx
++++ b/src/components/Widgets/ui/NavigationBar.tsx
+@@ -25,6 +25,8 @@
+ } from "~/lib/utils/toast";
+ import Icon from "../../Icon";
+ import Tooltip from "../../Tooltip";
++// advisor-demo overlay (deploy/docker/workspace-patches)
++import { isAdvancedTab, useAdvisorUi } from "~/advisor/store";
+ 
+ const countWidgetsPerTab = (widgets: any[]) => {
+   const count = {};
+@@ -55,6 +57,7 @@
+   const { widget, widgetRef, activeDashboardId, updateWidget, isShared } =
+     useWidgetContext();
+   const [searchParams, setSearchParams] = useSearchParams();
++  const showAdvanced = useAdvisorUi((s) => s.advanced);
+ 
+   const { lastInnerTab, widgetCount, ...appStore } = useShallowAppStore((state) => ({
+     lastInnerTab: state.getLastInnerTab(activeDashboardId),
+@@ -452,7 +455,9 @@
+         </DialogFooter>
+       </BaseDialog>
+       <div className="group/widget flex overflow-auto h-full relative dark:bg-[#151518] bg-white shadow-xs rounded gap-3 text-sm p-2.5">
+-        {widget?.storage?.tabs.map((tab) => {
++        {widget?.storage?.tabs
++          .filter((tab) => showAdvanced || !isAdvancedTab(tab.id))
++          .map((tab) => {
+           const isCurrentTab = currentTab === tab.id;
+           const isHighlighted = hoveredWidgetTabId === tab.id;
+ 
+diff --git a/src/components/Widgets/PdfViewer.tsx b/src/components/Widgets/PdfViewer.tsx
+--- a/src/components/Widgets/PdfViewer.tsx
++++ b/src/components/Widgets/PdfViewer.tsx
+@@ -6,6 +6,8 @@
+ import { type FileResponse, handleFileResponse } from "~/lib/utils";
+ import { useWidgetParamsPositions } from "../General/Table/NavBar/QueryParams";
+ import { useWidgetContext } from "../Widget.context";
++// advisor-demo overlay (deploy/docker/workspace-patches)
++import { parsePdfAnchor } from "~/advisor/pdfAnchor";
+ import {
+   type Highlight,
+   PdfViewerCore,
+@@ -29,6 +31,9 @@
+     | null;
+ 
+   const currentChat = useShallowCopilotStore((state) => state.currentChat);
++  // advisor overlay: a `pdf_anchor` param ("DOC#page=N&box=x0,top,x1,bottom")
++  // opens the cited page and highlights the field's region.
++  const anchor = parsePdfAnchor(widget.storage?.params?.pdf_anchor);
+ 
+   const [state, dispatch] = useStateReducer<PdfViewerState>({
+     numPages: 0,
+@@ -84,12 +89,21 @@
+ 
+   // Clear highlights when selected chat changes
+   useEffect(clearQuoteBoundingBoxes, [currentChat]);
++  useEffect(() => {
++    if (!anchor || !widgetData?.objectUrl) return;
++    updateWidget((prev) => ({
++      ...prev,
++      storage: { ...prev.storage, page: anchor.page },
++    }));
++  }, [anchor?.key, widgetData?.objectUrl]);
+   const { renderRow0Params, renderBelowNavbarRows } = useWidgetParamsPositions();
+ 
+   useEffect(() => {
+     const { pageScale } = state;
+-    const quoteBoundingBoxes = (currentQuoteBoundingBoxes ??
+-      []) as QuoteBoundingBox[][];
++    const quoteBoundingBoxes = [
++      ...((currentQuoteBoundingBoxes ?? []) as QuoteBoundingBox[][]),
++      ...(anchor ? [anchor.boxes] : []),
++    ];
+     const newHighlights = quoteBoundingBoxes
+       .flatMap((quoteGroup) => {
+         return quoteGroup.map((quote): Highlight | null => {
+@@ -104,7 +118,7 @@
+       })
+       .filter(Boolean) as Highlight[];
+     dispatch({ highlights: newHighlights });
+-  }, [state.pageScale, currentQuoteBoundingBoxes, currentPage]);
++  }, [state.pageScale, currentQuoteBoundingBoxes, currentPage, anchor?.key]);
+ 
+   return (
+     <DraggableCard
+diff --git a/src/lib/utils/createTemplates.ts b/src/lib/utils/createTemplates.ts
+--- a/src/lib/utils/createTemplates.ts
++++ b/src/lib/utils/createTemplates.ts
+@@ -37,6 +37,8 @@
+ } from "./app";
+ import { COLORS, slugify, uuidv4 } from "./utils";
+ import { getJsonWidget } from "./widget";
++// advisor-demo overlay (deploy/docker/workspace-patches)
++import { resolveCrossBackendSource } from "~/advisor/crossBackend";
+ import { currentDateModifier } from "./widgetParams";
+ 
+ export const ONBOARDING_STORED_FILES = {
+@@ -268,7 +270,7 @@
+         const { i: widgetId, state, groups, ...restGridData } = layout;
+         const widgetSource = resolveWidgetSource
+           ? resolveWidgetSource(widgetId)
+-          : source;
++          : resolveCrossBackendSource(source, widgetId);
+         const sourceWidget = widgetSource?.widgets?.[widgetId];
+ 
+         if (widgetId === "navigation_bar") {

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import data
+from . import data, pdfs
 
 Params = dict[str, str]
 Renderer = Callable[[Params], Any]
@@ -69,19 +69,25 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
             for s in ("NVDA", "EXMP", "MSFT", "VTI", "JPM", "XOM", "JNJ")
         ],
     },
-    "view": {
-        "paramName": "view",
-        "label": "View",
+    "pdf_anchor": {
+        "paramName": "pdf_anchor",
+        "label": "Evidence anchor",
         "type": "text",
-        "value": "Overview",
-        "description": "App > tab this context card describes.",
+        "value": pdfs.anchor(pdfs.DEFAULT_DOC, pdfs.FIELD_LINES[0][1]),
+        "description": "Document, page and highlight box of the selected review "
+        "field (set by clicking a field in Field Review).",
         "show": False,
     },
 }
 
-# Widgets that show the shared-context params; on every other widget they are
-# hidden (show=false) but still linked through the app's parameter groups.
-CONTEXT_EDITORS = {"adv_context_bar"}
+# Shared context (household, scope, as-of, scenario, amounts) is set once in
+# the app's context header (deploy/docker/workspace-patches), never in a widget
+# header: every widget declares the params hidden and the app's parameter
+# groups link them to the header.
+# Every widget served here is a synthetic placeholder for a view that has no
+# real widget yet, except the chrome (the context & trust bar).
+MOCK_TITLE = "MOCK — not built yet"
+CHROME = {"adv_context_bar"}
 
 CTX = ("household_id", "account_scope", "as_of", "scenario", "hide_amounts")
 CTX_SYM = (*CTX, "symbol")
@@ -105,7 +111,7 @@ class Widget:
     def manifest(self) -> dict[str, Any]:
         """Return this widget's widgets.json entry."""
         entry: dict[str, Any] = {
-            "name": self.name,
+            "name": self.name if self.id in CHROME else f"{MOCK_TITLE} · {self.name}",
             "description": self.description,
             "category": CATEGORY,
             "subCategory": self.sub_category,
@@ -121,9 +127,9 @@ class Widget:
         return entry
 
     def _param(self, name: str) -> dict[str, Any]:
-        """Param spec; shared context is edited only on the context bar."""
+        """Param spec; shared context is edited only in the context header."""
         spec = dict(PARAM_SPECS[name])
-        if name in CTX and self.id not in CONTEXT_EDITORS:
+        if name in CTX:
             spec["show"] = False
         return spec
 
@@ -148,6 +154,11 @@ class Widget:
 
 REGISTRY: dict[str, Widget] = {}
 
+# Metric tiles wrap onto a second row when more than three cards share a
+# widget (and at tablet widths), so they need room for two rows of label +
+# value + delta; at h=5 the second row showed labels without values.
+METRIC_MIN_H = 9
+
 
 def widget(
     wid: str,
@@ -170,7 +181,8 @@ def widget(
         more = dict(extra or {})
         if columns is not None:
             more["data"] = {"table": {"showAll": True, "columnsDefs": columns}}
-        REGISTRY[wid] = Widget(wid, name, wtype, desc, w, h, fn, params, sub, more)
+        height = max(h, METRIC_MIN_H) if wtype == "metric" else h
+        REGISTRY[wid] = Widget(wid, name, wtype, desc, w, height, fn, params, sub, more)
         return fn
 
     return deco

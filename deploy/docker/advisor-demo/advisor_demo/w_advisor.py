@@ -4,10 +4,9 @@
 # pylint: disable=missing-function-docstring
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from . import data
+from . import data, pdfs
 from .registry import (
     CTX,
     CTX_SYM,
@@ -65,8 +64,8 @@ def _holdings(p: Params) -> list[dict[str, Any]]:
     3,
     sub="Chrome",
     desc="Always-visible household, account scope, as-of date, scenario, coverage, "
-    "freshness and reviewed-state badges. Change them with the linked "
-    "parameters; every widget on the tab follows.",
+    "freshness and reviewed-state badges. Set the context once in the app's "
+    "context header; every linked widget follows.",
 )
 def context_bar(p: Params) -> str:
     scen = data.SCENARIOS.get(p["scenario"], p["scenario"])
@@ -79,35 +78,6 @@ def context_bar(p: Params) -> str:
         f"Coverage: {cov} · Freshness: 🟢 6 fresh 🟠 1 stale ⚪ 1 unknown · "
         "Reviewed: ✅ 7 reviewed, 🔶 2 unreviewed · Route: 🔒 local/private · "
         "`SYNTHETIC DEMO DATA`"
-    )
-
-
-@widget(
-    "adv_ai_context",
-    "Context Sent to Assistant",
-    "markdown",
-    12,
-    9,
-    sub="Chrome",
-    params=(*CTX, "view"),
-    desc="Shows exactly what the right-side assistant receives for this view: "
-    "explicit IDs and approved parameters only, never raw values.",
-)
-def ai_context(p: Params) -> str:
-    payload = {
-        "view": p.get("view"),
-        "household_id": p["household_id"],
-        "account_scope": p["account_scope"],
-        "as_of": p["as_of"],
-        "scenario": p["scenario"],
-        "widgets_in_view": "[widget IDs + their params]",
-    }
-    return (
-        "#### 🔒 Context sent to assistant\n"
-        f"```json\n{json.dumps(payload, indent=1)}\n```\n"
-        "**Never sent:** balances, holdings values, document text, account numbers, "
-        "tax figures. The assistant asks for a cited widget instead.\n\n"
-        "Open the assistant on the right (✨) and ask about this view."
     )
 
 
@@ -627,14 +597,24 @@ def doc_dups(_: Params) -> list[dict[str, Any]]:
     sub="Documents & Review",
     desc="Extracted vs currently accepted value per field, with page anchor and "
     "confidence. Low-confidence fields are never accepted silently.",
+    params=(*CTX, "pdf_anchor"),
     columns=[
         col("doc", "Doc"),
-        col("field", "Field"),
+        col(
+            "field",
+            "Field (click: open page)",
+            renderFn="cellOnClick",
+            renderFnParams={
+                "actionType": "groupBy",
+                "groupBy": {"paramName": "pdf_anchor", "valueField": "pdf_anchor"},
+            },
+        ),
         col("extracted", "Extracted"),
         col("accepted", "Accepted now"),
         col("anchor", "Evidence anchor"),
         col("confidence", "Confidence", "pct"),
         col("state", "State"),
+        col("pdf_anchor", "PDF anchor", hide=True),
     ],
 )
 def doc_review(_: Params) -> list[dict[str, Any]]:
@@ -647,6 +627,7 @@ def doc_review(_: Params) -> list[dict[str, Any]]:
             "anchor": e,
             "confidence": f,
             "state": g,
+            "pdf_anchor": pdfs.anchor(a, b),
         }
         for a, b, c, d, e, f, g in data.REVIEW_FIELDS
     ]
@@ -654,26 +635,17 @@ def doc_review(_: Params) -> list[dict[str, Any]]:
 
 @widget(
     "adv_doc_evidence",
-    "Evidence Viewer (placeholder)",
-    "markdown",
+    "Evidence Viewer (source PDF)",
+    "pdf",
     16,
-    10,
+    14,
     sub="Documents & Review",
-    desc="Placeholder for the source page beside the proposed fact. The real "
-    "viewer opens the authorized original at the cited page.",
+    params=(*CTX, "pdf_anchor"),
+    desc="The synthetic source document at the cited page, with the extracted "
+    "field's region highlighted. Click a field in Field Review to jump to it.",
 )
-def doc_evidence(_: Params) -> str:
-    return (
-        "#### 📄 DOC-0104 · ESPP purchase confirmation · page 1\n"
-        "> _Synthetic rendering of the source page_\n\n"
-        "| Line | Source text | Proposed field |\n|---|---|---|\n"
-        "| L12 | Purchase date: 05/31/2023 | Purchase date ✅ |\n"
-        "| L14 | Shares purchased: 160.0000 | Shares ✅ |\n"
-        "| L15 | Purchase price: $52.36 | Purchase price 🆕 |\n"
-        "| L17 | FMV at grant: $61.6? (smudged) | FMV at grant ⚠️ 62% |\n\n"
-        "**Actions (preview only):** Accept selected · Edit value · Reject · "
-        "Open original ↗  \nAcceptance writes an immutable receipt; retry is safe."
-    )
+def doc_evidence(p: Params) -> bytes:
+    return pdfs.build_pdf(pdfs.parse_anchor(p.get("pdf_anchor", ""))["doc"])
 
 
 @widget(

@@ -1,0 +1,293 @@
+// advisor-demo overlay (deploy/docker/workspace-patches). Not upstream code.
+//
+// Context header for the Personal Financial Advisor app. It renders only on
+// dashboards whose parameter groups include `household_id`, and:
+//   * sets household, account scope, as-of date, scenario and symbol ONCE for
+//     the whole app by writing the app's linked parameter groups (the same
+//     store action a widget's own param control uses);
+//   * hides the numbered parameter-group badges in every widget header;
+//   * holds the Advanced switch that shows or hides tabs whose id starts with
+//     ADVANCED_TAB_PREFIX;
+//   * holds the privacy display controls: hide-amounts (ON by default at
+//     tablet and phone widths) and an inactivity lock (default 15 minutes)
+//     that blurs the screen until unlocked.
+// Hide-amounts and the lock are display controls, not authorization.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useAppStore } from "~/lib/state/app";
+import { ADVANCED_TAB_PREFIX, isAdvancedTab, useAdvisorUi } from "./store";
+
+const MARKER_PARAM = "household_id";
+const CONTROLS: { param: string; label: string }[] = [
+  { param: "household_id", label: "Household" },
+  { param: "account_scope", label: "Accounts" },
+  { param: "as_of", label: "As of" },
+  { param: "scenario", label: "Scenario" },
+  { param: "symbol", label: "Symbol" },
+];
+const HIDE_PARAM = "hide_amounts";
+const NARROW_MAX_WIDTH = 1024; // tablet and phone
+const AMOUNTS_CHOICE_KEY = "advisor-amounts-user-choice";
+const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"];
+const BADGE_CSS =
+  "#workarea ._group-dropdown-trigger{display:none!important}" +
+  "#workarea .advisor-context-header ._group-dropdown-trigger{display:flex!important}";
+
+type Option = { label: string; value: string };
+type ParamGroup = { id: string; type: string; groupById: string; value: unknown };
+
+function sessionGet(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function sessionSet(key: string, value: string) {
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    /* private mode: the default simply re-applies */
+  }
+}
+
+export default function AdvisorContextHeader({ dashboardId }: { dashboardId: string }) {
+  const data = useAppStore((s) => s.items?.[dashboardId]?.data) as any;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { advanced, setAdvanced, lockMinutes, setLockMinutes, locked, setLocked } =
+    useAdvisorUi();
+
+  const groups = useMemo(
+    () =>
+      ((data?.groups ?? []) as ParamGroup[]).filter((g) => g?.type === "param"),
+    [data?.groups],
+  );
+  const groupOf = useCallback(
+    (param: string) => groups.find((g) => g.groupById === param),
+    [groups],
+  );
+  const active = Boolean(groupOf(MARKER_PARAM));
+
+  const paramDefs = useMemo(() => {
+    const defs: Record<string, any> = {};
+    for (const widget of (data?.widgets ?? []) as any[]) {
+      for (const p of widget?.params ?? []) {
+        const name = p?.paramName;
+        if (!name || (defs[name] && defs[name].options?.length)) continue;
+        defs[name] = p;
+      }
+    }
+    return defs;
+  }, [data?.widgets]);
+
+  const setParam = useCallback(
+    (param: string, value: string) => {
+      const group = groupOf(param);
+      if (!group || group.value === value) return;
+      useAppStore.getState().updateGroup(dashboardId, group.id, { ...group, value } as any);
+    },
+    [dashboardId, groupOf],
+  );
+
+  // Hide the per-widget numbered group badges while the header is shown.
+  useEffect(() => {
+    if (!active) return;
+    const style = document.createElement("style");
+    style.dataset.advisorOverlay = "badges";
+    style.textContent = BADGE_CSS;
+    document.head.appendChild(style);
+    return () => style.remove();
+  }, [active]);
+
+  // Hide amounts by default at tablet and phone widths, unless the user chose.
+  const hideValue = String(groupOf(HIDE_PARAM)?.value ?? "show");
+  useEffect(() => {
+    if (!active) return;
+    const apply = () => {
+      if (sessionGet(AMOUNTS_CHOICE_KEY)) return;
+      if (window.innerWidth < NARROW_MAX_WIDTH) setParam(HIDE_PARAM, "hide");
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    return () => window.removeEventListener("resize", apply);
+  }, [active, setParam]);
+
+  // Leave an Advanced tab when the switch is turned off.
+  const tabs = useMemo(() => {
+    const nav = ((data?.widgets ?? []) as any[]).find(
+      (w) => w?.widgetId === "navigation_bar",
+    );
+    return (nav?.storage?.tabs ?? []) as { id: string; name: string }[];
+  }, [data?.widgets]);
+  const currentTab = searchParams.get("tab");
+  useEffect(() => {
+    if (!active || advanced || !isAdvancedTab(currentTab)) return;
+    const first = tabs.find((t) => !isAdvancedTab(t.id));
+    if (first) setSearchParams({ tab: first.id });
+  }, [active, advanced, currentTab, tabs, setSearchParams]);
+
+  // Inactivity lock.
+  const lastActivity = useRef(Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const touch = () => {
+      lastActivity.current = Date.now();
+    };
+    for (const e of ACTIVITY_EVENTS) window.addEventListener(e, touch, { passive: true });
+    const timer = window.setInterval(() => {
+      const idleMs = Date.now() - lastActivity.current;
+      if (!useAdvisorUi.getState().locked && idleMs >= lockMinutes * 60_000) {
+        setLocked(true);
+      }
+    }, 5_000);
+    return () => {
+      for (const e of ACTIVITY_EVENTS) window.removeEventListener(e, touch);
+      window.clearInterval(timer);
+    };
+  }, [active, lockMinutes, setLocked]);
+
+  const [minutesDraft, setMinutesDraft] = useState(String(lockMinutes));
+  useEffect(() => setMinutesDraft(String(lockMinutes)), [lockMinutes]);
+
+  if (!active) return null;
+
+  const scenario = String(groupOf("scenario")?.value ?? "baseline");
+  const select = (param: string, label: string) => {
+    const group = groupOf(param);
+    if (!group) return null;
+    const def = paramDefs[param] ?? {};
+    const value = String(group.value ?? "");
+    const options = (def.options ?? []) as Option[];
+    const common =
+      "h-7 rounded border border-light-300 dark:border-dark-500 bg-white dark:bg-[#212126] px-1.5 text-sm";
+    return (
+      <label key={param} className="flex items-center gap-1.5 text-xs">
+        <span className="text-light-600 dark:text-light-400">{label}</span>
+        {def.type === "date" ? (
+          <input
+            type="date"
+            aria-label={label}
+            className={common}
+            value={value}
+            onChange={(e) => setParam(param, e.target.value)}
+          />
+        ) : options.length ? (
+          <select
+            aria-label={label}
+            className={common}
+            value={value}
+            onChange={(e) => setParam(param, e.target.value)}
+          >
+            {options.map((o) => (
+              <option key={String(o.value)} value={String(o.value)}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            aria-label={label}
+            className={`${common} w-24`}
+            defaultValue={value}
+            onBlur={(e) => setParam(param, e.target.value)}
+          />
+        )}
+      </label>
+    );
+  };
+
+  const toggleAmounts = () => {
+    sessionSet(AMOUNTS_CHOICE_KEY, "1");
+    setParam(HIDE_PARAM, hideValue === "hide" ? "show" : "hide");
+  };
+
+  return (
+    <>
+      <div
+        className="advisor-context-header lg:mx-3 mb-2 mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 rounded dark:bg-[#151518] bg-white shadow-xs px-3 py-2"
+        data-advisor-overlay="context-header"
+      >
+        <span className="text-sm font-semibold">Context</span>
+        {CONTROLS.map((c) => select(c.param, c.label))}
+        {scenario !== "baseline" && (
+          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs font-semibold text-amber-600">
+            HYPOTHETICAL
+          </span>
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-3 text-xs">
+          <button
+            type="button"
+            className="h-7 rounded border border-light-300 dark:border-dark-500 px-2"
+            aria-pressed={hideValue === "hide"}
+            onClick={toggleAmounts}
+          >
+            {hideValue === "hide" ? "Amounts hidden" : "Amounts shown"}
+          </button>
+          <label className="flex items-center gap-1">
+            Lock after
+            <input
+              aria-label="Inactivity lock minutes"
+              className="h-7 w-12 rounded border border-light-300 dark:border-dark-500 bg-transparent px-1"
+              value={minutesDraft}
+              onChange={(e) => setMinutesDraft(e.target.value)}
+              onBlur={() => setLockMinutes(Number(minutesDraft))}
+            />
+            min
+          </label>
+          <button
+            type="button"
+            className="h-7 rounded border border-light-300 dark:border-dark-500 px-2"
+            onClick={() => setLocked(true)}
+          >
+            Lock now
+          </button>
+          <label className="flex items-center gap-1.5 font-medium">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Advanced"
+              checked={advanced}
+              onChange={(e) => setAdvanced(e.target.checked)}
+            />
+            Advanced
+          </label>
+          <span
+            className="text-light-600 dark:text-light-400"
+            title={`Tabs with id prefix ${ADVANCED_TAB_PREFIX} are hidden until Advanced is on.`}
+          >
+            Hide-amounts and lock are display controls, not authorization.
+          </span>
+        </div>
+      </div>
+      {locked && (
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 backdrop-blur-xl"
+          data-advisor-overlay="lock"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Screen locked"
+        >
+          <div className="max-w-sm rounded-lg bg-white dark:bg-[#212126] p-6 text-center shadow-lg">
+            <div className="mb-2 text-lg font-semibold">Locked</div>
+            <p className="mb-4 text-sm text-light-600 dark:text-light-400">
+              Amounts are blurred after {lockMinutes} min of inactivity. This is a
+              display control, not authorization: anyone with this session can
+              unlock it. Sign out to end the session.
+            </p>
+            <button
+              type="button"
+              className="rounded bg-brand-main px-4 py-1.5 text-sm font-medium text-white"
+              onClick={() => {
+                lastActivity.current = Date.now();
+                setLocked(false);
+              }}
+            >
+              Unlock
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

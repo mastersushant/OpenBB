@@ -1,5 +1,6 @@
 # OpenBB Workspace frontend, built from the pinned third_party/workspace
-# submodule exactly as checked in (no source edits). Mirrors the upstream
+# submodule as checked in plus the workspace-patches overlay (applied in the
+# build stage; the submodule itself is never edited). Mirrors the upstream
 # terminalpro/Dockerfile (bun build + nginx) and the VITE_* settings that
 # scripts/setup_self_hosted_workspace.ps1 writes for local development
 # (#1261), but uses the on-prem "runtime" build so the backend URL is set in
@@ -17,6 +18,14 @@ WORKDIR /app
 COPY --from=terminalpro package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY --from=terminalpro . .
+
+# Advisor-demo overlay: a small, pinned build-time patch (context header,
+# Advanced tab switch, privacy display controls, PDF page/highlight anchor,
+# cross-backend widgets in apps). See workspace-patches/README.md. The
+# submodule itself is never edited; apply.sh fails the build if the pinned
+# files differ or the patch does not apply cleanly.
+COPY workspace-patches /patches
+RUN sh /patches/apply.sh /app
 
 # Same feature flags as setup_self_hosted_workspace.ps1. The backend URL is
 # a placeholder that 40-openbb-config.sh replaces at container start.

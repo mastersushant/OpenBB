@@ -1,21 +1,38 @@
-"""apps.json: the curated Personal Financial Advisor app plus advanced apps.
+"""apps.json: one Personal Financial Advisor app, real widgets first.
 
-Layouts use Workspace's 40-column grid. Widgets are shelf-packed left to right
-in the order listed; each tab starts with the context bar so household, scope,
-as-of date and scenario are always visible. Shared context is linked with
-parameter groups, so changing it on one widget changes it on every widget of
-the app.
+Owner direction (2026-12-03): place the REAL widget wherever one exists on the
+stack's other backends (OpenBB Platform :6900, Portfolio :6902, Portfolio
+Intelligence :6120) and mock only what is missing. Mocked widgets are titled
+"MOCK — not built yet" so the two are distinguishable at a glance.
+
+Workspace only resolves a gallery app's widgets against the app's own backend;
+the build-time overlay (deploy/docker/workspace-patches, crossBackend.ts) lets
+this backend's app place widgets served by the other connected backends, each
+with its own URL and auth headers.
+
+Layouts use Workspace's 40-column grid and are shelf-packed in list order.
+Shared context (household, scope, as-of, scenario, amounts, symbol) is linked
+with parameter groups and set once in the overlay's context header. The six
+former Advanced apps are tabs with id prefix ``pfa-adv-`` that the header's
+Advanced switch shows or hides.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NamedTuple
 
 from .agent import AGENT_ID
 from .registry import PARAM_SPECS
 from .widgets import REGISTRY
 
 GRID_COLS = 40
+APP_NAME = "Personal Financial Advisor"
+APP_DESCRIPTION = (
+    "Daily advisor view. Real widgets from the Portfolio, Portfolio Intelligence "
+    "and OpenBB Platform backends where they exist; widgets titled 'MOCK — not "
+    "built yet' are synthetic placeholders for views nobody has built. Set the "
+    "context once in the header; Advanced tabs sit behind the Advanced switch."
+)
 
 PROMPTS = [
     "Explain what changed in net worth this month",
@@ -24,273 +41,286 @@ PROMPTS = [
     "What needs my review today?",
 ]
 
-# app name -> (description, [(tab id, tab name, [widget ids])])
-APPS: list[tuple[str, str, list[tuple[str, str, list[str]]]]] = [
+# Advanced tabs carry this id prefix. The overlay patch hides them until the
+# Advanced switch is on; Workspace itself has no conditional tabs or variants.
+ADVANCED_TAB_PREFIX = "pfa-adv-"
+
+
+class Real(NamedTuple):
+    """A real widget on another backend (id, size and linkable params)."""
+
+    backend: str
+    w: int
+    h: int
+    params: tuple[str, ...] = ()
+
+
+PORTFOLIO, PI = "Portfolio", "Portfolio Intelligence"
+SYM = ("symbol",)
+
+# Real widgets placed in the app. Sizes come from each backend's widgets.json.
+# Only `symbol` is linked to the header: the real widgets take real account
+# ids / owners (`account`, `owner`, `account_id`) and their own dates, which
+# the synthetic household, scope and as-of values cannot drive.
+REAL: dict[str, Real] = {
+    "portfolio_positions": Real(PORTFOLIO, 40, 18),
+    "portfolio_summary": Real(PORTFOLIO, 40, 15),
+    "portfolio_allocation": Real(PORTFOLIO, 20, 12),
+    "portfolio_cost_basis": Real(PORTFOLIO, 40, 18, SYM),
+    "portfolio_tax_summary": Real(PORTFOLIO, 40, 12),
+    "portfolio_performance": Real(PORTFOLIO, 20, 15),
+    "portfolio_snapshots": Real(PORTFOLIO, 40, 12),
+    "espp_purchases": Real(PORTFOLIO, 40, 15),
+    "stock_fundamentals": Real(PORTFOLIO, 20, 14, SYM),
+    "stock_valuation": Real(PORTFOLIO, 20, 14, SYM),
+    "stock_technicals": Real(PORTFOLIO, 20, 10, SYM),
+    "stock_decision": Real(PORTFOLIO, 20, 10, SYM),
+    "stock_relative": Real(PORTFOLIO, 40, 16, SYM),
+    "pi_alerts_panel": Real(PI, 30, 10),
+    "pi_event_calendar": Real(PI, 30, 12),
+    "pi_news_ribbon": Real(PI, 30, 10),
+    "pi_xray_sector": Real(PI, 20, 9),
+    "pi_xray_country": Real(PI, 20, 9),
+    "pi_lookthrough_top25": Real(PI, 24, 12),
+    "pi_concentration_gauge": Real(PI, 8, 6),
+    "pi_risk_dashboard": Real(PI, 12, 6),
+    "pi_brinson_attribution": Real(PI, 40, 9),
+    "pi_whatif_card": Real(PI, 20, 10, SYM),
+    "pi_institutional_ownership": Real(PI, 30, 10, SYM),
+    "pi_insider_trading": Real(PI, 40, 10, SYM),
+    "pi_equity_profile_header": Real(PI, 40, 4, SYM),
+    "pi_equity_key_stats": Real(PI, 20, 10, SYM),
+    "pi_equity_financial_charts": Real(PI, 40, 10, SYM),
+    "pi_peer_multiples": Real(PI, 30, 10, SYM),
+    "tt_engine_status": Real(PI, 20, 8),
+    "tt_scan_table": Real(PI, 30, 12),
+    "tt_segment_movers": Real(PI, 20, 8),
+    "tt_signal_card": Real(PI, 15, 8, SYM),
+    "tt_plan_card": Real(PI, 15, 8, SYM),
+    "tt_order_legs": Real(PI, 30, 8, SYM),
+    "pi_paper_blotter": Real(PI, 32, 10),
+    "pi_paper_perf_kpis": Real(PI, 12, 6),
+    "pi_paper_performance": Real(PI, 32, 10),
+    "pi_paper_ticket": Real(PI, 16, 8, SYM),
+    "tt_audit_journal": Real(PI, 30, 10, SYM),
+    "tt_validation_verdict": Real(PI, 20, 8, SYM),
+    "tt_simulate_result": Real(PI, 30, 10, SYM),
+    "tt_tuning_report": Real(PI, 30, 10, SYM),
+    "pi_backtest_button": Real(PI, 16, 6),
+    "pi_provider_health": Real(PI, 40, 7),
+    "pi_data_provenance": Real(PI, 40, 3),
+}
+
+CTX_BAR = "adv_context_bar"
+
+# (tab id, tab name, [widget ids]); ids in REAL are real, the rest are mocks.
+TABS: list[tuple[str, str, list[str]]] = [
     (
-        "Personal Financial Advisor",
-        "Curated daily view of a FICTIONAL demo household: reconciled totals, accounts, "
-        "document review, portfolio, tax, plans, reports and health. Synthetic data; "
-        "the right-side assistant is a mock that echoes the context it receives.",
+        "overview",
+        "Overview",
         [
-            (
-                "overview",
-                "Overview",
-                [
-                    "adv_context_bar",
-                    "adv_ov_kpis",
-                    "adv_ov_coverage",
-                    "adv_ov_networth",
-                    "adv_ov_cashflow",
-                    "adv_ov_allocation",
-                    "adv_ov_obligations",
-                    "adv_ov_attention",
-                    "adv_ai_context",
-                ],
-            ),
-            (
-                "accounts",
-                "Accounts",
-                [
-                    "adv_context_bar",
-                    "adv_acct_kpis",
-                    "adv_ai_context",
-                    "adv_acct_table",
-                    "adv_acct_recon",
-                    "adv_acct_refresh_log",
-                    "adv_acct_history",
-                ],
-            ),
-            (
-                "documents",
-                "Documents & Review",
-                [
-                    "adv_context_bar",
-                    "adv_doc_kpis",
-                    "adv_ai_context",
-                    "adv_doc_review",
-                    "adv_doc_evidence",
-                    "adv_doc_queue",
-                    "adv_doc_missing",
-                    "adv_doc_duplicates",
-                    "adv_doc_lineage",
-                ],
-            ),
-            (
-                "portfolio",
-                "Portfolio",
-                [
-                    "adv_context_bar",
-                    "adv_pf_kpis",
-                    "adv_ai_context",
-                    "adv_pf_holdings",
-                    "adv_pf_sector",
-                    "adv_pf_concentration",
-                    "adv_pf_performance",
-                    "adv_pf_brinson",
-                    "adv_pf_whatif",
-                    "adv_pf_taxlots",
-                ],
-            ),
-            (
-                "tax",
-                "Tax & Retirement",
-                [
-                    "adv_context_bar",
-                    "adv_tax_kpis",
-                    "adv_ai_context",
-                    "adv_tax_compare",
-                    "adv_tax_missing",
-                    "adv_tax_brackets",
-                    "adv_tax_payments",
-                    "adv_tax_contrib",
-                ],
-            ),
-            (
-                "plans",
-                "Plans & Goals",
-                [
-                    "adv_context_bar",
-                    "adv_plan_goals",
-                    "adv_plan_goal_chart",
-                    "adv_plan_retirement",
-                    "adv_plan_drift",
-                    "adv_plan_espp",
-                    "adv_plan_vesting",
-                    "adv_ai_context",
-                ],
-            ),
-            (
-                "reports",
-                "Reports",
-                [
-                    "adv_context_bar",
-                    "adv_rep_list",
-                    "adv_rep_manifest",
-                    "adv_rep_preview",
-                    "adv_rep_approvals",
-                    "adv_ai_context",
-                ],
-            ),
-            (
-                "settings",
-                "Settings & Health",
-                [
-                    "adv_context_bar",
-                    "adv_set_cache",
-                    "adv_set_sources",
-                    "adv_set_access",
-                    "adv_set_models",
-                    "adv_set_backup",
-                    "adv_ai_context",
-                ],
-            ),
+            CTX_BAR,
+            "adv_ov_kpis",
+            "adv_ov_coverage",
+            "adv_ov_networth",
+            "adv_ov_cashflow",
+            "portfolio_allocation",
+            "adv_ov_obligations",
+            "pi_alerts_panel",
         ],
     ),
     (
-        "Advanced - Portfolio Intelligence",
-        "Alerts, ownership, ETF X-ray and index membership for the demo book (synthetic).",
+        "accounts",
+        "Accounts",
         [
-            (
-                "alerts",
-                "Alerts",
-                ["adv_context_bar", "pi_alerts", "pi_alert_rules", "adv_ai_context"],
-            ),
-            (
-                "ownership",
-                "Ownership",
-                [
-                    "adv_context_bar",
-                    "pi_institutional",
-                    "pi_insider",
-                    "pi_congress",
-                    "pi_nport",
-                    "pi_plan_blocked",
-                ],
-            ),
-            (
-                "xray",
-                "ETF X-ray & Index",
-                [
-                    "adv_context_bar",
-                    "pi_etf_xray",
-                    "pi_etf_overlap",
-                    "pi_index_constituents",
-                ],
-            ),
+            CTX_BAR,
+            "adv_acct_kpis",
+            "portfolio_summary",
+            "adv_acct_recon",
+            "adv_acct_refresh_log",
+            "portfolio_snapshots",
         ],
     ),
     (
-        "Advanced - Stock Research",
-        "Deep dive on one ticker: profile, fundamentals, valuation, technicals and the "
-        "P7 verdict, plus ticker comparison (synthetic).",
+        "documents",
+        "Documents & Review",
         [
-            (
-                "profile",
-                "Profile & Fundamentals",
-                [
-                    "adv_context_bar",
-                    "sr_profile",
-                    "sr_kpis",
-                    "sr_financials",
-                    "sr_quality",
-                ],
-            ),
-            (
-                "valuation",
-                "Valuation & Technicals",
-                [
-                    "adv_context_bar",
-                    "sr_peers",
-                    "sr_valuation",
-                    "sr_technicals",
-                    "adv_ai_context",
-                ],
-            ),
-            (
-                "verdict",
-                "Verdict & Compare",
-                ["adv_context_bar", "sr_verdict", "tt_votes", "sr_compare"],
-            ),
+            CTX_BAR,
+            "adv_doc_kpis",
+            "adv_doc_review",
+            "adv_doc_evidence",
+            "adv_doc_queue",
+            "adv_doc_missing",
+            "adv_doc_duplicates",
+            "adv_doc_lineage",
         ],
     ),
     (
-        "Advanced - TechTrade",
-        "Segment screener, movers, confluence signals and paper trade plans with approval "
-        "gates. Demo only; live routing out of scope.",
+        "portfolio",
+        "Portfolio",
         [
-            (
-                "screener",
-                "Screener & Movers",
-                ["tt_banner", "adv_context_bar", "tt_screener", "tt_movers"],
-            ),
-            (
-                "confluence",
-                "Confluence",
-                ["tt_banner", "adv_context_bar", "tt_confluence", "tt_votes"],
-            ),
-            (
-                "plans",
-                "Trade Plans & Batches",
-                ["tt_banner", "adv_context_bar", "tt_plans", "tt_batches"],
-            ),
+            CTX_BAR,
+            "pi_risk_dashboard",
+            "pi_concentration_gauge",
+            "portfolio_performance",
+            "portfolio_positions",
+            "pi_xray_sector",
+            "pi_whatif_card",
+            "pi_brinson_attribution",
+            "portfolio_cost_basis",
         ],
     ),
     (
-        "Advanced - Intraday Paper Trading",
-        "Paper session status, positions with bracket exits, risk gates G1-G8, journal, "
-        "EOD report and validate verdict (synthetic).",
+        "tax",
+        "Tax & Retirement",
         [
-            (
-                "session",
-                "Session",
-                ["tt_banner", "id_session", "id_snapshot", "id_alerts_mgr"],
-            ),
-            (
-                "positions",
-                "Positions & Risk",
-                ["tt_banner", "id_positions", "id_risk_gates", "id_sector_counts"],
-            ),
-            (
-                "journal",
-                "Journal & EOD",
-                ["tt_banner", "id_journal", "id_replay", "id_eod", "id_validate"],
-            ),
+            CTX_BAR,
+            "adv_tax_kpis",
+            "portfolio_tax_summary",
+            "adv_tax_compare",
+            "adv_tax_missing",
+            "adv_tax_brackets",
+            "adv_tax_payments",
+            "adv_tax_contrib",
         ],
     ),
     (
-        "Advanced - Backtesting & Validation",
-        "Reviewed-strategy backtests, walk-forward/CPCV, PBO/DSR verdicts, regimes and the "
-        "analysis-to-Nautilus input placeholder (synthetic).",
+        "plans",
+        "Plans & Goals",
         [
-            (
-                "backtests",
-                "Backtests",
-                ["adv_context_bar", "bt_verdicts", "bt_runs", "bt_equity"],
-            ),
-            (
-                "validation",
-                "Walk-forward & CPCV",
-                ["adv_context_bar", "bt_walkforward", "bt_cpcv"],
-            ),
-            (
-                "regimes",
-                "Regimes & Nautilus",
-                ["adv_context_bar", "bt_regime", "bt_nautilus"],
-            ),
+            CTX_BAR,
+            "adv_plan_goals",
+            "adv_plan_goal_chart",
+            "adv_plan_retirement",
+            "adv_plan_drift",
+            "espp_purchases",
+            "adv_plan_vesting",
         ],
     ),
     (
-        "Advanced - Data & Operations",
-        "Admin view: cache coverage and freshness, warming jobs, jobs worker, readiness "
-        "audit, MCP health and the feedback inbox (synthetic).",
+        "reports",
+        "Reports",
         [
-            (
-                "cache",
-                "Cache",
-                ["ops_cache_kpis", "ops_coverage", "ops_freshness", "ops_warming"],
-            ),
-            ("ops", "Jobs & Readiness", ["ops_jobs", "ops_readiness", "ops_mcp"]),
-            ("feedback", "Feedback", ["ops_feedback", "adv_ai_context"]),
+            CTX_BAR,
+            "adv_rep_list",
+            "adv_rep_manifest",
+            "adv_rep_preview",
+            "adv_rep_approvals",
+        ],
+    ),
+    (
+        "settings",
+        "Settings & Health",
+        [
+            CTX_BAR,
+            "adv_set_cache",
+            "pi_provider_health",
+            "adv_set_access",
+            "adv_set_models",
+            "adv_set_backup",
+        ],
+    ),
+    (
+        ADVANCED_TAB_PREFIX + "portfolio-intelligence",
+        "Portfolio Intelligence",
+        [
+            CTX_BAR,
+            "pi_alerts_panel",
+            "pi_event_calendar",
+            "pi_news_ribbon",
+            "pi_alert_rules",
+            "pi_institutional_ownership",
+            "pi_insider_trading",
+            "pi_congress",
+            "pi_nport",
+            "pi_plan_blocked",
+            "pi_lookthrough_top25",
+            "pi_xray_country",
+            "pi_etf_overlap",
+            "pi_index_constituents",
+        ],
+    ),
+    (
+        ADVANCED_TAB_PREFIX + "stock-research",
+        "Stock Research",
+        [
+            CTX_BAR,
+            "pi_equity_profile_header",
+            "pi_equity_key_stats",
+            "stock_decision",
+            "pi_equity_financial_charts",
+            "stock_fundamentals",
+            "stock_valuation",
+            "stock_technicals",
+            "tt_votes",
+            "pi_peer_multiples",
+            "stock_relative",
+        ],
+    ),
+    (
+        ADVANCED_TAB_PREFIX + "techtrade",
+        "TechTrade",
+        [
+            CTX_BAR,
+            "tt_engine_status",
+            "tt_segment_movers",
+            "tt_scan_table",
+            "tt_signal_card",
+            "tt_plan_card",
+            "tt_votes",
+            "tt_order_legs",
+            "tt_batches",
+        ],
+    ),
+    (
+        ADVANCED_TAB_PREFIX + "intraday-paper-trading",
+        "Intraday Paper Trading",
+        [
+            CTX_BAR,
+            "pi_paper_perf_kpis",
+            "id_snapshot",
+            "pi_paper_blotter",
+            "pi_paper_ticket",
+            "pi_paper_performance",
+            "id_alerts_mgr",
+            "id_risk_gates",
+            "id_sector_counts",
+            "tt_audit_journal",
+            "tt_validation_verdict",
+            "id_eod",
+        ],
+    ),
+    (
+        ADVANCED_TAB_PREFIX + "backtesting-validation",
+        "Backtesting & Validation",
+        [
+            CTX_BAR,
+            "bt_verdicts",
+            "pi_backtest_button",
+            "bt_runs",
+            "tt_simulate_result",
+            "tt_tuning_report",
+            "bt_walkforward",
+            "bt_cpcv",
+            "bt_regime",
+            "bt_nautilus",
+        ],
+    ),
+    (
+        ADVANCED_TAB_PREFIX + "data-operations",
+        "Data & Operations",
+        [
+            CTX_BAR,
+            "ops_cache_kpis",
+            "pi_provider_health",
+            "pi_data_provenance",
+            "ops_coverage",
+            "ops_freshness",
+            "ops_warming",
+            "ops_jobs",
+            "ops_readiness",
+            "ops_mcp",
+            "ops_feedback",
         ],
     ),
 ]
@@ -302,7 +332,28 @@ SHARED_PARAMS = (
     "scenario",
     "hide_amounts",
     "symbol",
+    "pdf_anchor",
 )
+
+
+def _size(wid: str) -> tuple[int, int]:
+    if wid in REAL:
+        return REAL[wid].w, REAL[wid].h
+    return REGISTRY[wid].w, REGISTRY[wid].h
+
+
+def _params(wid: str) -> tuple[str, ...]:
+    return REAL[wid].params if wid in REAL else REGISTRY[wid].params
+
+
+def placed_ids() -> set[str]:
+    """Return every widget id placed in some tab (real and mocked)."""
+    return {wid for _tid, _tn, ids in TABS for wid in ids}
+
+
+def placed_mock_ids() -> set[str]:
+    """Return the mocked widgets placed in some tab (all widgets.json serves)."""
+    return {wid for wid in placed_ids() if wid not in REAL}
 
 
 def _pack(widget_ids: list[str]) -> list[dict[str, Any]]:
@@ -310,61 +361,56 @@ def _pack(widget_ids: list[str]) -> list[dict[str, Any]]:
     layout = []
     x = y = row_h = 0
     for wid in widget_ids:
-        spec = REGISTRY[wid]
-        w = min(spec.w, GRID_COLS)
+        w, h = _size(wid)
+        w = min(w, GRID_COLS)
         if x + w > GRID_COLS:
             x, y, row_h = 0, y + row_h, 0
-        layout.append({"i": wid, "x": x, "y": y, "w": w, "h": spec.h})
+        layout.append({"i": wid, "x": x, "y": y, "w": w, "h": h})
         x += w
-        row_h = max(row_h, spec.h)
+        row_h = max(row_h, h)
     return layout
 
 
 def build_apps() -> list[dict[str, Any]]:
-    """Return apps.json."""
-    apps = []
-    for name, desc, tabs in APPS:
-        used = {wid for _tid, _tn, ids in tabs for wid in ids}
-        groups = []
-        group_of: dict[str, str] = {}
-        for n, param in enumerate(SHARED_PARAMS, start=1):
-            members = sorted(w for w in used if param in REGISTRY[w].params)
-            if not members:
-                continue
-            gname = f"Group {n}"
-            group_of[param] = gname
-            groups.append(
-                {
-                    "name": gname,
-                    "type": "param",
-                    "paramName": param,
-                    "defaultValue": PARAM_SPECS[param]["value"],
-                    "widgetIds": members,
-                }
-            )
-        tab_objs: dict[str, Any] = {}
-        for tid, tname, ids in tabs:
-            layout = _pack(ids)
-            for item in layout:
-                params = REGISTRY[item["i"]].params
-                item["groups"] = [
-                    group_of[p] for p in SHARED_PARAMS if p in params and p in group_of
-                ]
-                if "view" in params:
-                    item["state"] = {"params": {"view": f"{name} > {tname}"}}
-            tab_objs[tid] = {"id": tid, "name": tname, "layout": layout}
-        apps.append(
+    """Return apps.json: one app; Advanced tabs sit behind the header switch."""
+    used = placed_ids()
+    groups = []
+    group_of: dict[str, str] = {}
+    for n, param in enumerate(SHARED_PARAMS, start=1):
+        members = sorted(w for w in used if param in _params(w))
+        if not members:
+            continue
+        gname = f"Group {n}"
+        group_of[param] = gname
+        groups.append(
             {
-                "name": name,
-                "img": "",
-                "img_dark": "",
-                "img_light": "",
-                "description": desc,
-                "allowCustomization": True,
-                "selected_agent": AGENT_ID,
-                "prompts": PROMPTS,
-                "tabs": tab_objs,
-                "groups": groups,
+                "name": gname,
+                "type": "param",
+                "paramName": param,
+                "defaultValue": PARAM_SPECS[param]["value"],
+                "widgetIds": members,
             }
         )
-    return apps
+    tab_objs: dict[str, Any] = {}
+    for tid, tname, ids in TABS:
+        layout = _pack(ids)
+        for item in layout:
+            params = _params(item["i"])
+            item["groups"] = [
+                group_of[p] for p in SHARED_PARAMS if p in params and p in group_of
+            ]
+        tab_objs[tid] = {"id": tid, "name": tname, "layout": layout}
+    return [
+        {
+            "name": APP_NAME,
+            "img": "",
+            "img_dark": "",
+            "img_light": "",
+            "description": APP_DESCRIPTION,
+            "allowCustomization": True,
+            "selected_agent": AGENT_ID,
+            "prompts": PROMPTS,
+            "tabs": tab_objs,
+            "groups": groups,
+        }
+    ]
