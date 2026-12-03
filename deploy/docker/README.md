@@ -91,11 +91,11 @@ the LAN can reach it directly:
 
 ```text
 openbb containers --> <gateway>:14000 (openbb-llm-relay, host network, socat)
-  --> masterslab 127.0.0.1:14000 (tunnel end) --ssh -R--> PC 127.0.0.1:4000
+  --> <docker-host> 127.0.0.1:14000 (tunnel end) --ssh -R--> PC 127.0.0.1:4000
 ```
 
 - The PC keeps `ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30
-  -o ServerAliveCountMax=3 -R 127.0.0.1:14000:127.0.0.1:4000 masterslab` open.
+  -o ServerAliveCountMax=3 -R 127.0.0.1:14000:127.0.0.1:4000 <docker-host>` open.
   `windows/install-llm-tunnel.ps1` (PowerShell 7, no admin) registers the
   per-user Scheduled Task "OpenBB LLM tunnel": hidden, at logon and every 5
   minutes, never two instances, reconnect loop with backoff
@@ -206,7 +206,7 @@ Docker-in-Docker report NOT-REPRODUCIBLE there.
 3. LiteLLM: stays on loopback. Run
    `pwsh -File deploy/docker/windows/install-llm-tunnel.ps1` (see "LLM
    access"). Cleanup: you may remove the Windows firewall rule "OpenBB
-   masterslab - LiteLLM 4000"; it is no longer needed.
+   <docker-host> - LiteLLM 4000"; it is no longer needed.
 4. Fill in `~/openbb-env/secrets.env` on the Docker host, then `remote.sh up`.
 5. Before the first write-enabled start, back up `openbb_fmp_cache_test`.
 

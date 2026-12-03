@@ -12,7 +12,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$SshHost = 'masterslab',
+    [string]$SshHost = $(if ($env:OPENBB_DEPLOY_HOST) { $env:OPENBB_DEPLOY_HOST } else { 'openbb-host' }),
     [int]$RemotePort = 14000,
     [int]$LocalPort = 4000,
     [int]$MinBackoffSeconds = 5,

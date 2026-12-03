@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   The Docker host reaches LiteLLM (loopback-only on this PC) through a reverse
-  ssh tunnel: masterslab 127.0.0.1:<RemotePort> -> this PC 127.0.0.1:<LocalPort>.
+  ssh tunnel: <docker-host> 127.0.0.1:<RemotePort> -> this PC 127.0.0.1:<LocalPort>.
   This script registers a per-user Scheduled Task that runs run-llm-tunnel.ps1
   hidden at logon and every 5 minutes (never starting a second instance while
   one runs). No admin rights are needed. It never starts, stops or restarts
@@ -18,7 +18,7 @@
 #>
 [CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
-    [Parameter(ParameterSetName = 'Install')][string]$SshHost = 'masterslab',
+    [Parameter(ParameterSetName = 'Install')][string]$SshHost = $(if ($env:OPENBB_DEPLOY_HOST) { $env:OPENBB_DEPLOY_HOST } else { 'openbb-host' }),
     [Parameter(ParameterSetName = 'Install')][int]$RemotePort = 14000,
     [Parameter(ParameterSetName = 'Install')][int]$LocalPort = 4000,
     [Parameter(ParameterSetName = 'Uninstall')][switch]$Uninstall,
