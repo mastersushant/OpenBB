@@ -320,3 +320,90 @@ def test_entrypoint_maps_db_to_mysql_only_when_opted_in(tmp_path):
         check=True,
     )
     assert off.stdout == "|9|||"
+
+
+# --- #1486 F2: no access logs carrying owner/account query values ------------
+def test_api_services_run_without_access_log():
+    compose = (DOCKER_DIR / "compose.yaml").read_text()
+    for name in ("openbb-api", "portfolio-api"):
+        block = _service_block(compose, name)
+        flat = " ".join(
+            block.replace('"', " ").replace(",", " ").replace("- ", " ").split()
+        )
+        assert "--access_log false" in flat, name
+    for name in ("portfolio-intel-ux", "workspace-backend"):
+        assert "--no-access-log" in _service_block(compose, name), name
+    caddyfile = (DOCKER_DIR / "gateway" / "Caddyfile").read_text()
+    directives = [
+        ln.strip() for ln in caddyfile.splitlines() if not ln.strip().startswith("#")
+    ]
+    assert not any(d == "log" or d.startswith("log ") for d in directives)
+
+
+# --- #1486 F1: HTTPS gateway is the only LAN entry point ---------------------
+def test_gateway_is_only_lan_listener():
+    compose = (DOCKER_DIR / "compose.yaml").read_text()
+    gateway = _service_block(compose, "gateway")
+    assert "image: caddy:2." in gateway and "restart: unless-stopped" in gateway
+    assert "healthcheck:" in gateway and '"0.0.0.0:443:443"' in gateway
+    published = [
+        ln.strip()
+        for ln in compose.splitlines()
+        if ln.strip().startswith('- "') and ln.count(":") >= 2
+    ]
+    lan = [p for p in published if "0.0.0.0" in p]  # noqa: S104
+    assert lan == ['- "0.0.0.0:443:443"', '- "0.0.0.0:80:80"']
+    for port in ("6900", "6902", "6120", "6130", "8001", "1420", "1421"):
+        assert f'- "${{OPENBB_HTTP_BIND:-127.0.0.1}}:{port}:' in compose, port
+    sh = (DOCKER_DIR / "compose.sh").read_text()
+    assert "OPENBB_HTTP_BIND=127.0.0.1" in sh and 'OPENBB_EXPOSE_HTTP:-}" = "1"' in sh
+
+
+def test_caddyfile_routes_every_backend_with_internal_tls():
+    caddyfile = (DOCKER_DIR / "gateway" / "Caddyfile").read_text()
+    assert "tls internal" in caddyfile
+    for prefix, upstream in (
+        ("/api/workspace/*", "workspace-backend:8000"),
+        ("/portfolio-api/*", "portfolio-api:6902"),
+        ("/intel/*", "portfolio-intel-ux:6120"),
+        ("/openbb/*", "openbb-api:6900"),
+        ("/advisor-demo/*", "advisor-demo:6130"),
+    ):
+        block = caddyfile.split(f"handle_path {prefix} {{", 1)[1].split("}", 1)[0]
+        assert f"reverse_proxy {upstream}" in block, prefix
+    assert "reverse_proxy mcp-server:8001" in caddyfile
+    assert "reverse_proxy workspace:80" in caddyfile
+
+
+def test_backend_env_urls_use_gateway_and_resync_in_place(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENBB_PUBLIC_IP", "192.0.2.10")
+    urls = init_secrets.backend_urls("lan.example", "1420")
+    assert urls["FRONTENDURL"] == "https://lan.example"
+    assert urls["SELFURL"] == "https://lan.example/api/workspace"
+    assert urls["BACKEND_CORS_ORIGINS"].split(",")[0] == "https://lan.example"
+    path = tmp_path / "backend.env"
+    path.write_text(
+        "JWT_SECRET=keep-me\nFRONTENDURL=http://lan.example:1420\n"
+        "BACKEND_CORS_ORIGINS=http://lan.example:1420\n# FRONTENDURL=comment\n",
+        encoding="utf-8",
+    )
+    assert init_secrets.sync_backend_urls(path, urls) is True
+    text = path.read_text(encoding="utf-8")
+    assert "JWT_SECRET=keep-me\n" in text and "# FRONTENDURL=comment\n" in text
+    assert "FRONTENDURL=https://lan.example\n" in text
+    assert "SELFURL=https://lan.example/api/workspace\n" in text
+    assert (
+        "http://lan.example:1420\n" not in text.split("BACKEND_CORS_ORIGINS=")[1][:30]
+    )
+    assert init_secrets.sync_backend_urls(path, urls) is False  # idempotent
+    assert init_secrets.sync_backend_urls(tmp_path / "missing.env", urls) is False
+
+
+def test_remote_exports_only_the_public_ca_certificate():
+    body = (DOCKER_DIR / "remote.sh").read_text()
+    fn = body[body.index("export_gateway_ca() {") : body.index("start_stack() {")]
+    assert "/data/caddy/pki/authorities/local/root.crt" in fn
+    assert ".key" not in fn
+    start = body[body.index("start_stack() {") : body.index("# ERR trap")]
+    assert "export_gateway_ca" in start
+    assert "openbb-gateway-data" in (DOCKER_DIR / "backup.sh").read_text()

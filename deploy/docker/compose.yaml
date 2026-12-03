@@ -65,9 +65,12 @@ services:
       dockerfile: deploy/docker/Dockerfile
       args:
         OPENBB_REVISION: ${OPENBB_RELEASE}
-    command: ["openbb-api", "--host", "0.0.0.0", "--port", "6900"]
+    # No uvicorn access log: request query strings may carry owner/account
+    # values (#1486 F2). Errors are still logged.
+    command:
+      ["openbb-api", "--host", "0.0.0.0", "--port", "6900", "--access_log", "false"]
     ports:
-      - "0.0.0.0:6900:6900"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6900:6900"
     healthcheck:
       test: ["CMD", "openbb-healthcheck", "--url", "http://127.0.0.1:6900/widgets.json"]
       interval: 30s
@@ -120,8 +123,12 @@ services:
       - 0.0.0.0
       - --port
       - "6902"
+      # No uvicorn access log: the gated routes take owner/account as query
+      # params, which would land in the json-file log (#1486 F2).
+      - --access_log
+      - "false"
     ports:
-      - "0.0.0.0:6902:6902"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6902:6902"
     healthcheck:
       test:
         - CMD
@@ -153,7 +160,7 @@ services:
       HOME: /data
       OPENBB_AUTO_BUILD: "false"
       OPENBB_INSTALLED_SERVICE: "true"
-      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
     volumes: *openbb-volumes
     networks: *openbb-networks
     logging: *logging
@@ -167,8 +174,9 @@ services:
       - 0.0.0.0
       - --port
       - "6120"
+      - --no-access-log
     ports:
-      - "0.0.0.0:6120:6120"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6120:6120"
     healthcheck:
       test:
         - CMD
@@ -242,7 +250,7 @@ services:
     command:
       ["openbb-mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8001"]
     ports:
-      - "0.0.0.0:8001:8001"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:8001:8001"
     healthcheck:
       test:
         - CMD
@@ -271,9 +279,9 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      ADVISOR_DEMO_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+      ADVISOR_DEMO_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
     ports:
-      - "0.0.0.0:6130:6130"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6130:6130"
     networks:
       - openbb-net
     logging: *logging
@@ -328,9 +336,9 @@ services:
         chown 1000:1000 /opt/code/local_storage &&
         exec setpriv --reuid=1000 --regid=1000 --init-groups
         sh -c 'python -m alembic upgrade head &&
-        exec python -m uvicorn main:app --host 0.0.0.0 --port 8000'
+        exec python -m uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log'
     ports:
-      - "0.0.0.0:1421:8000"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:1421:8000"
     volumes:
       - openbb-workspace-data:/opt/code/local_storage
       - ${OPENBB_ENV_DIR}/workspace/admin-config.toml:/opt/code/scripts/cfgs/config.toml:ro
@@ -396,9 +404,10 @@ services:
     pull_policy: build
     restart: unless-stopped
     environment:
-      WORKSPACE_BACKEND_URL: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1421
+      # The browser reaches the backend through the HTTPS gateway (same origin).
+      WORKSPACE_BACKEND_URL: https://${OPENBB_PUBLIC_HOST:-docker-host.example}/api/workspace
     ports:
-      - "0.0.0.0:1420:80"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:1420:80"
     networks:
       - openbb-net
     logging: *logging
@@ -406,6 +415,39 @@ services:
       - workspace-backend
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # --- HTTPS gateway (#1486 F1) ------------------------------------------
+  # The only LAN entry point: https://$OPENBB_PUBLIC_HOST (443; port 80 only
+  # redirects to it). Every other service publishes its port on 127.0.0.1
+  # unless OPENBB_EXPOSE_HTTP=1 (see compose.sh). TLS uses Caddy's private
+  # local CA ("tls internal"); the CA key stays in the openbb-gateway-data
+  # volume and remote.sh exports only the public root certificate to
+  # ~/openbb-env/gateway/openbb-local-ca.crt. Routes: see gateway/Caddyfile.
+  gateway:
+    image: caddy:2.10.2-alpine
+    container_name: openbb-gateway
+    restart: unless-stopped
+    environment:
+      OPENBB_PUBLIC_HOST: ${OPENBB_PUBLIC_HOST:-docker-host.example}
+    ports:
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:80:80"
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - openbb-gateway-data:/data
+      - openbb-gateway-config:/config
+    networks:
+      - openbb-net
+    logging: *logging
+    depends_on:
+      - workspace
+      - workspace-backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -491,6 +533,10 @@ volumes:
     name: openbb-workspace-data
   openbb-workspace-redis:
     name: openbb-workspace-redis
+  openbb-gateway-data:
+    name: openbb-gateway-data
+  openbb-gateway-config:
+    name: openbb-gateway-config
 
 networks:
   openbb-net:

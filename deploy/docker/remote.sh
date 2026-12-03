@@ -165,6 +165,26 @@ build_release() {
   OPENBB_RELEASE=$sha "$compose" build
 }
 
+# Copy the gateway's PUBLIC root certificate (never its key) to
+# ~/openbb-env/gateway/openbb-local-ca.crt so the owner can install it on
+# devices (#1486 F1). Caddy creates its local CA shortly after start.
+export_gateway_ca() {
+  local out="$ENV_DIR/gateway/openbb-local-ca.crt"
+  local src=/data/caddy/pki/authorities/local/root.crt
+  mkdir -p "$ENV_DIR/gateway"
+  for _ in $(seq 1 30); do
+    if docker exec openbb-gateway test -s "$src" 2>/dev/null; then
+      docker cp "openbb-gateway:$src" "$out.tmp" >/dev/null
+      chmod 644 "$out.tmp"
+      mv -f "$out.tmp" "$out"
+      log "gateway CA root certificate: $out"
+      return
+    fi
+    sleep 2
+  done
+  log "WARNING: gateway CA not found yet; rerun: remote.sh up"
+}
+
 start_stack() {
   local sha=$1 compose
   compose=$(release_tool "$sha" compose.sh)
@@ -178,6 +198,7 @@ start_stack() {
   OPENBB_RELEASE=$sha "$compose" up -d $others
   OPENBB_RELEASE=$sha "$compose" up -d --no-deps jobs-worker
   workspace_init_users "$compose"
+  export_gateway_ca
 }
 
 # ERR trap: say what state we are in and how to get back.

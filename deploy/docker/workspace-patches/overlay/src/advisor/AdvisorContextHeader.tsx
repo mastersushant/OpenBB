@@ -16,7 +16,11 @@
 //     owner, account scope -> account, as-of -> snapshot_date, symbol ->
 //     symbol. Owner and account options come from the real backend's options
 //     endpoints at runtime (never stored in the app); the default owner is the
-//     first one that endpoint returns.
+//     first one that endpoint returns;
+//   * defaults the as-of date to the latest position snapshot
+//     (/portfolio/get_snapshot_dates) when the current as-of has none.
+// Requests to a real backend carry the headers of the connection whose URL is
+// the longest prefix of the request URL (gateway backends share one origin).
 // Hide-amounts and the lock are display controls, not authorization.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -58,6 +62,8 @@ const SCOPE_WORDS: Record<string, RegExp> = {
   cash: /cash|checking|savings|money market/i,
 };
 const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"];
+// Portfolio backend route listing position snapshot dates, newest first.
+const SNAPSHOT_DATES_ENDPOINT = "/portfolio/get_snapshot_dates";
 const BADGE_CSS =
   "#workarea ._group-dropdown-trigger{display:none!important}" +
   "#workarea .advisor-context-header ._group-dropdown-trigger{display:flex!important}";
@@ -76,8 +82,59 @@ function toOptions(body: unknown): Option[] {
     .filter((o) => o.value !== "");
 }
 
-/** Fetch a real endpoint param's options from the backend that serves it. */
-async function fetchRealOptions(paramName: string): Promise<Option[]> {
+/**
+ * Resolve an endpoint against a connection URL the way the Workspace does
+ * (createURLString): absolute URLs stay, anything else is appended to the
+ * connection URL, keeping its path prefix (the HTTPS gateway serves every
+ * backend under a path such as /portfolio-api, #1486 F1).
+ */
+export function resolveEndpoint(endpoint: string, sourceUrl: string): URL {
+  if (/^https?:\/\//i.test(endpoint)) return new URL(endpoint);
+  const base = String(sourceUrl ?? "").replace(/\/+$/, "");
+  return new URL(`${base}/${String(endpoint).replace(/^\/+/, "")}`);
+}
+
+/**
+ * The connection that serves `url`: the one whose URL is the longest prefix
+ * of it. All gateway backends share one origin, so matching by origin would
+ * send one backend's bearer token to another (#1486 F1).
+ */
+export function sourceServing<T extends { url?: string }>(url: URL, sources: T[]): T | undefined {
+  const target = url.href.replace(/\/+$/, "");
+  let best: T | undefined;
+  let bestLen = -1;
+  for (const s of sources) {
+    const prefix = String(s?.url ?? "").replace(/\/+$/, "");
+    if (!prefix) continue;
+    const hit = target === prefix || target.startsWith(`${prefix}/`) || target.startsWith(`${prefix}?`);
+    if (hit && prefix.length > bestLen) {
+      best = s;
+      bestLen = prefix.length;
+    }
+  }
+  return best;
+}
+
+/** GET `url` with the headers of the connection that serves it. */
+async function fetchWithSourceAuth(url: URL, fallback: any): Promise<unknown> {
+  const sources = useBackendConnectorStore.getState().apiSources ?? [];
+  // A widget placed from another backend keeps its own backend's auth.
+  const server: any = sourceServing(url, sources as any[]) ?? fallback;
+  const headers: Record<string, string> = {};
+  for (const h of server?.endpointHeaders ?? []) {
+    if (h?.location === "query") url.searchParams.set(h.key, h.value);
+    else if (h?.key) headers[h.key] = h.value;
+  }
+  try {
+    const resp = await fetch(url.toString(), { headers });
+    return resp.ok ? await resp.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The connection whose widgets declare `paramName` as an endpoint param. */
+function findRealParam(paramName: string): { source: any; def: any } | null {
   const sources = useBackendConnectorStore.getState().apiSources ?? [];
   for (const source of sources) {
     for (const widget of Object.values(source?.widgets ?? {}) as any[]) {
@@ -85,35 +142,38 @@ async function fetchRealOptions(paramName: string): Promise<Option[]> {
       const def = flat.find(
         (p: any) => p?.paramName === paramName && p?.type === "endpoint" && p?.optionsEndpoint,
       );
-      if (!def) continue;
-      const base = String(source.url ?? "").replace(/\/+$/, "");
-      // The Workspace stores optionsEndpoint as an absolute URL once the
-      // backend is loaded; a relative one resolves against the source URL.
-      const url = new URL(String(def.optionsEndpoint), `${base}/`);
-      // Send the headers of the connection that serves that URL (a widget
-      // placed from another backend keeps its own backend's auth).
-      const server =
-        sources.find((s: any) => {
-          try {
-            return new URL(String(s?.url ?? "")).origin === url.origin;
-          } catch {
-            return false;
-          }
-        }) ?? source;
-      const headers: Record<string, string> = {};
-      for (const h of server.endpointHeaders ?? []) {
-        if (h?.location === "query") url.searchParams.set(h.key, h.value);
-        else if (h?.key) headers[h.key] = h.value;
-      }
-      try {
-        const resp = await fetch(url.toString(), { headers });
-        return resp.ok ? toOptions(await resp.json()) : [];
-      } catch {
-        return [];
-      }
+      if (def) return { source, def };
     }
   }
-  return [];
+  return null;
+}
+
+/** Fetch a real endpoint param's options from the backend that serves it. */
+async function fetchRealOptions(paramName: string): Promise<Option[]> {
+  const found = findRealParam(paramName);
+  if (!found) return [];
+  // The Workspace stores optionsEndpoint as an absolute URL once the backend
+  // is loaded; a relative one resolves against the source URL.
+  const url = resolveEndpoint(String(found.def.optionsEndpoint), String(found.source.url ?? ""));
+  return toOptions(await fetchWithSourceAuth(url, found.source));
+}
+
+/**
+ * Position snapshot dates (newest first) from the connection that serves the
+ * real owner param, i.e. the Portfolio backend (#1486).
+ */
+async function fetchSnapshotDates(): Promise<string[]> {
+  const found = findRealParam("owner");
+  if (!found) return [];
+  const url = resolveEndpoint(SNAPSHOT_DATES_ENDPOINT, String(found.source.url ?? ""));
+  return toOptions(await fetchWithSourceAuth(url, found.source)).map((o) => o.value);
+}
+
+/** Latest snapshot when the current as-of has none (else null: keep it). */
+export function defaultAsOf(current: string, snapshots: string[]): string | null {
+  if (!snapshots.length) return null;
+  if (current && snapshots.includes(current)) return null;
+  return snapshots[0] ?? null;
 }
 
 /** The real value a header value maps to (owners/accounts loaded at runtime). */
@@ -203,6 +263,26 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
     };
   }, [active, realOptionsReady, wantsOwners, wantsAccounts]);
 
+  // Default the as-of date to the latest position snapshot when the current
+  // one has no snapshot (the app's shipped default usually has none, so
+  // Positions showed 0 rows). Checked once per dashboard open; a date the
+  // user picks that has a snapshot is kept (#1486).
+  const asOfChecked = useRef<string | null>(null);
+  const hasAsOf = Boolean(groupOf("as_of"));
+  useEffect(() => {
+    if (!active || !realOptionsReady || !hasAsOf || asOfChecked.current === dashboardId) return;
+    asOfChecked.current = dashboardId;
+    void fetchSnapshotDates().then((dates) => {
+      if (asOfChecked.current !== dashboardId) return;
+      const groups = (useAppStore.getState().items?.[dashboardId]?.data as any)?.groups ?? [];
+      const group = (groups as ParamGroup[]).find(
+        (g) => g?.type === "param" && g.groupById === "as_of",
+      );
+      const next = defaultAsOf(String(group?.value ?? ""), dates);
+      if (next) setParamRef.current("as_of", next);
+    });
+  }, [active, realOptionsReady, hasAsOf, dashboardId]);
+
   // Write the header value onto the real widgets' own params (REAL_TARGETS).
   const syncReal = useCallback(
     (param: string, value: string) => {
@@ -248,6 +328,8 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
     },
     [dashboardId, groupOf, data?.groups, syncReal],
   );
+  const setParamRef = useRef(setParam);
+  setParamRef.current = setParam;
 
   // Align the real widgets with the header once the dashboard (and the real
   // owner/account options) load: the default owner is the first available.

@@ -14,7 +14,7 @@ set -euo pipefail
 label=${1:-nightly}
 backup_root=${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}
 env_dir=${OPENBB_ENV_DIR:-$HOME/openbb-env}
-volumes=(openbb-data openbb-workspace-data openbb-workspace-redis)
+volumes=(openbb-data openbb-workspace-data openbb-workspace-redis openbb-gateway-data)
 helper_image=${OPENBB_BACKUP_IMAGE:-python:3.12-slim}
 
 case "$label" in

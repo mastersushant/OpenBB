@@ -14,12 +14,15 @@ saved its widgets and app templates appear in the Apps page for that user.
 For every backend this stack serves, the script:
 
 * checks that its ``widgets.json`` loads (from this host);
-* saves it under the URL the BROWSER uses
-  (``http://$OPENBB_PUBLIC_HOST:<port>``), with any header it needs (the
+* saves it under the URL the BROWSER uses, the HTTPS gateway path
+  (``https://$OPENBB_PUBLIC_HOST/<prefix>``, #1486 F1), with any header it
+  needs (the
   Portfolio Intelligence and Portfolio API bearer tokens; the latter is read
   from ``$OPENBB_ENV_DIR/secrets/portfolio_api_token``, #1486);
 * leaves a connection that already has the same URL, name and headers alone,
-  updates it in place when they differ, and otherwise creates it with a
+  updates it in place when they differ, moves a connection still saved under
+  the backend's old plain-HTTP URL (``http://$OPENBB_PUBLIC_HOST:<port>``) to
+  the gateway URL in place (same UUID), and otherwise creates it with a
   stable UUID derived from the URL. Connections it does not manage are never
   touched.
 
@@ -49,24 +52,32 @@ from typing import Any
 
 SEED_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "openbb-docker/workspace-seed")
 
-# name, port env var, default port, header-token env var (or None)
-BACKENDS: tuple[tuple[str, str, str, str | None], ...] = (
-    ("OpenBB Platform", "OPENBB_API_PORT", "6900", None),
-    ("Portfolio", "PORTFOLIO_API_PORT", "6902", "PORTFOLIO_API_TOKEN"),
+# name, port env var, default port, header-token env var (or None), gateway
+# path prefix (deploy/docker/gateway/Caddyfile)
+BACKENDS: tuple[tuple[str, str, str, str | None, str], ...] = (
+    ("OpenBB Platform", "OPENBB_API_PORT", "6900", None, "openbb"),
+    (
+        "Portfolio",
+        "PORTFOLIO_API_PORT",
+        "6902",
+        "PORTFOLIO_API_TOKEN",
+        "portfolio-api",
+    ),
     (
         "Portfolio Intelligence",
         "PI_WIDGET_BACKEND_PORT",
         "6120",
         "PI_WIDGET_BACKEND_TOKEN",
+        "intel",
     ),
-    ("Advisor Demo (synthetic)", "ADVISOR_DEMO_PORT", "6130", None),
+    ("Advisor Demo (synthetic)", "ADVISOR_DEMO_PORT", "6130", None, "advisor-demo"),
 )
 
-# Custom agents (Workspace "custom copilots"): name, port env var, default port.
-# The browser fetches each holder's agents.json itself and refreshes the
-# stored agent list on every load, so only the URL is registered here.
-AGENTS: tuple[tuple[str, str, str], ...] = (
-    ("Advisor Demo agent", "ADVISOR_DEMO_PORT", "6130"),
+# Custom agents (Workspace "custom copilots"): name, port env var, default port,
+# gateway path prefix. The browser fetches each holder's agents.json itself and
+# refreshes the stored agent list on every load, so only the URL is registered.
+AGENTS: tuple[tuple[str, str, str, str], ...] = (
+    ("Advisor Demo agent", "ADVISOR_DEMO_PORT", "6130", "advisor-demo"),
 )
 
 TIMEOUT = 30
@@ -119,8 +130,18 @@ def settings_from_env(env: dict[str, str], generated: dict[str, str]) -> dict[st
 
 
 def frontend_origin(settings: dict[str, str]) -> str:
-    """Return the Workspace origin the browser uses."""
-    return f"http://{settings['public_host']}:{settings['frontend_port']}"
+    """Return the Workspace origin the browser uses (the HTTPS gateway)."""
+    return gateway_url(settings["public_host"])
+
+
+def gateway_url(host: str, prefix: str = "") -> str:
+    """Browser URL of a route on the HTTPS gateway (#1486 F1)."""
+    return f"https://{host}/{prefix}" if prefix else f"https://{host}"
+
+
+def legacy_url(host: str, port: str) -> str:
+    """The plain-HTTP LAN URL a connection used before the gateway."""
+    return f"http://{host}:{port}"
 
 
 def build_backends(
@@ -129,7 +150,7 @@ def build_backends(
     """Return the desired connections, with browser-reachable URLs."""
     host = settings_from_env(env, generated)["public_host"]
     desired = []
-    for name, port_var, default_port, token_var in BACKENDS:
+    for name, port_var, default_port, token_var, prefix in BACKENDS:
         port = env.get(port_var) or generated.get(port_var) or default_port
         headers: list[dict[str, str]] = []
         if token_var:
@@ -146,7 +167,8 @@ def build_backends(
         desired.append(
             {
                 "name": name,
-                "url": f"http://{host}:{port}",
+                "url": gateway_url(host, prefix),
+                "legacy_url": legacy_url(host, port),
                 "local_url": f"http://127.0.0.1:{port}",
                 "endpointHeaders": headers,
             }
@@ -182,6 +204,8 @@ def plan_changes(
 
     ``action`` is ``create``, ``update`` or ``unchanged``. An existing
     connection with the same URL is reused (its UUID kept), whoever created it.
+    One saved under the backend's ``legacy_url`` (plain HTTP) is updated in
+    place to the new URL, so dashboards that reference its UUID keep working.
     """
     by_url: dict[str, dict[str, Any]] = {}
     for source in existing:
@@ -195,6 +219,11 @@ def plan_changes(
             "endpointHeaders": backend["endpointHeaders"],
         }
         current = by_url.get(normalize_url(backend["url"]))
+        legacy = by_url.get(normalize_url(backend.get("legacy_url", "")))
+        if current is None and legacy is not None:
+            legacy_id = str(legacy.get("id") or legacy.get("uuid"))
+            plan.append(("update", legacy_id, payload))
+            continue
         if current is None:
             plan.append(("create", source_uuid(backend["url"]), payload))
             continue
@@ -289,12 +318,13 @@ def build_agents(
     """Return the desired custom-agent holders, with browser-reachable URLs."""
     host = settings_from_env(env, generated)["public_host"]
     out = []
-    for name, port_var, default_port in AGENTS:
+    for name, port_var, default_port, prefix in AGENTS:
         port = env.get(port_var) or generated.get(port_var) or default_port
         out.append(
             {
                 "name": name,
-                "url": f"http://{host}:{port}",
+                "url": gateway_url(host, prefix),
+                "legacy_url": legacy_url(host, port),
                 "local_url": f"http://127.0.0.1:{port}",
             }
         )
@@ -307,7 +337,9 @@ def plan_agents(
     """Return (action, uuid, payload) per desired agent holder.
 
     An existing holder with the same URL is left alone (the browser keeps its
-    agent list current); otherwise one is created with a stable UUID.
+    agent list current); one saved under the agent's ``legacy_url`` is moved
+    to the new URL in place (same UUID); otherwise one is created with a
+    stable UUID.
     """
     known = {normalize_url(str(c.get("url", ""))): c for c in existing}
     plan = []
@@ -315,6 +347,17 @@ def plan_agents(
         current = known.get(normalize_url(agent["url"]))
         if current is not None:
             plan.append(("unchanged", str(current.get("uuid")), {"url": agent["url"]}))
+            continue
+        legacy = known.get(normalize_url(agent.get("legacy_url", "")))
+        if legacy is not None:
+            sid = str(legacy.get("uuid"))
+            payload = {
+                "uuid": sid,
+                "url": agent["url"],
+                "headers": legacy.get("headers") or {},
+                "copilots": [],
+            }
+            plan.append(("update", sid, payload))
             continue
         sid = source_uuid(agent["url"] + "#agent")
         payload = {"uuid": sid, "url": agent["url"], "headers": {}, "copilots": []}
@@ -340,7 +383,7 @@ def seed_agents(
     url = f"{settings['backend_url']}/pro/custom-copilot"
     existing = _request("GET", url, api) or []
     for action, _sid, payload in plan_agents(existing, reachable):
-        if action == "create":
+        if action in ("create", "update"):
             _request("PUT", url, api, payload)
         print(f"seed: {action:9} agent {payload['url']}")
     return failures

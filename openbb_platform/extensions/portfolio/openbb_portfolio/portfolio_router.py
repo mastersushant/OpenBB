@@ -11,6 +11,8 @@ Routes registered:
     /portfolio/get_symbols      option-list helper
     /portfolio/get_accounts     option-list helper (token-gated; else [])
     /portfolio/get_owners       option-list helper (token-gated; else [])
+    /portfolio/get_snapshot_dates  position snapshot dates, newest first
+                                (token-gated; else [])
     /portfolio/positions        lot-level positions (token-gated; else 403)
     /portfolio/summary          sanitised basket summary
     /portfolio/allocation       per-account allocation (token-gated; else 403)
@@ -75,6 +77,7 @@ from openbb_portfolio.data import (
     get_owner_options,
     get_portfolio_basket_df,
     get_positions_df,
+    get_snapshot_date_options,
 )
 from openbb_portfolio.db import DBConfig
 from openbb_portfolio.stock_analysis import (
@@ -322,6 +325,18 @@ async def get_owners(request: Request):
     if authorized(request):
         return get_owner_options()
     return get_distinct_owners()
+
+
+@router.get(
+    "/portfolio/get_snapshot_dates",
+    include_in_schema=False,
+    openapi_extra={"mcp_config": {"tags": ["portfolio"]}},
+)
+async def get_snapshot_dates(request: Request):
+    """Position snapshot dates (newest first) for an authorized connection; [] otherwise."""
+    if authorized(request):
+        return get_snapshot_date_options()
+    return []
 
 
 # --------------------------------------------------------------------------- #

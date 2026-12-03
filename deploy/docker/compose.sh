@@ -12,6 +12,15 @@ export OPENBB_PUBLIC_HOST=${OPENBB_PUBLIC_HOST:-$(_envval OPENBB_PUBLIC_HOST)}
 export OPENBB_PUBLIC_HOST=${OPENBB_PUBLIC_HOST:-docker-host.example}
 export OPENBB_PUBLIC_IP=${OPENBB_PUBLIC_IP:-$(_envval OPENBB_PUBLIC_IP)}
 export OPENBB_PUBLIC_IP=${OPENBB_PUBLIC_IP:-127.0.0.1}
+# Plain-HTTP service ports bind 127.0.0.1; the HTTPS gateway is the only LAN
+# entry point (#1486 F1). OPENBB_EXPOSE_HTTP=1 (env or generated.env) is the
+# escape hatch that publishes them on the LAN again.
+export OPENBB_EXPOSE_HTTP=${OPENBB_EXPOSE_HTTP:-$(_envval OPENBB_EXPOSE_HTTP)}
+if [ "${OPENBB_EXPOSE_HTTP:-}" = "1" ]; then
+  export OPENBB_HTTP_BIND=0.0.0.0
+else
+  export OPENBB_HTTP_BIND=127.0.0.1
+fi
 if [ -z "${OPENBB_RELEASE:-}" ]; then
   OPENBB_RELEASE=$(cat "$release_dir/REVISION")
   export OPENBB_RELEASE

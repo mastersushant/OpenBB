@@ -39,11 +39,13 @@ def _generated(**extra: str) -> dict[str, str]:
 def test_urls_use_public_host_from_generated_env():
     backends = seed_workspace.build_backends({}, _generated())
     assert [b["url"] for b in backends] == [
-        "http://lanhost.example:6900",
-        "http://lanhost.example:6902",
-        "http://lanhost.example:6120",
-        "http://lanhost.example:6130",
+        "https://lanhost.example/openbb",
+        "https://lanhost.example/portfolio-api",
+        "https://lanhost.example/intel",
+        "https://lanhost.example/advisor-demo",
     ]
+    # the plain-HTTP URL each backend used before the gateway (#1486 F1)
+    assert backends[1]["legacy_url"] == "http://lanhost.example:6902"
     # probes go to this host, never to the public name
     assert all(b["local_url"].startswith("http://127.0.0.1:") for b in backends)
 
@@ -51,7 +53,10 @@ def test_urls_use_public_host_from_generated_env():
 def test_process_env_overrides_generated_env_and_ports():
     env = {"OPENBB_PUBLIC_HOST": "other.lan", "PORTFOLIO_API_PORT": "7000"}
     urls = [b["url"] for b in seed_workspace.build_backends(env, _generated())]
-    assert "http://other.lan:7000" in urls
+    assert "https://other.lan/portfolio-api" in urls
+    backends = seed_workspace.build_backends(env, _generated())
+    assert backends[1]["local_url"] == "http://127.0.0.1:7000"
+    assert backends[1]["legacy_url"] == "http://other.lan:7000"
     assert not any("lanhost.example" in u for u in urls)
 
 
@@ -59,12 +64,12 @@ def test_missing_public_host_falls_back_to_placeholder():
     gen = _generated()
     del gen["OPENBB_PUBLIC_HOST"]
     urls = [b["url"] for b in seed_workspace.build_backends({}, gen)]
-    assert urls[0] == "http://docker-host.example:6900"
+    assert urls[0] == "https://docker-host.example/openbb"
 
 
 def test_frontend_origin_from_env():
     settings = seed_workspace.settings_from_env({}, _generated(WORKSPACE_PORT="1500"))
-    assert seed_workspace.frontend_origin(settings) == "http://lanhost.example:1500"
+    assert seed_workspace.frontend_origin(settings) == "https://lanhost.example"
 
 
 def test_pi_and_portfolio_backends_get_bearer_header_others_none():
@@ -134,19 +139,19 @@ def test_plan_reuses_existing_url_and_detects_changes():
         {
             "id": "u-1",
             "name": "OpenBB Platform",
-            "url": "http://LANHOST.example:6900/",
+            "url": "https://LANHOST.example/openbb/",
             "endpointHeaders": [],
         },
         {
             "id": "u-2",
             "name": "My portfolio",
-            "url": "http://lanhost.example:6902",
+            "url": "https://lanhost.example/portfolio-api",
             "endpointHeaders": [],
         },
         {
             "id": "u-3",
             "name": "Portfolio Intelligence",
-            "url": "http://lanhost.example:6120",
+            "url": "https://lanhost.example/intel",
             "endpointHeaders": [{"key": "Authorization", "value": "Bearer stale"}],
         },
         {
@@ -161,8 +166,26 @@ def test_plan_reuses_existing_url_and_detects_changes():
         ("unchanged", "u-1"),
         ("update", "u-2"),
         ("update", "u-3"),
-        ("create", seed_workspace.source_uuid("http://lanhost.example:6130")),
+        ("create", seed_workspace.source_uuid("https://lanhost.example/advisor-demo")),
     ]
+
+
+def test_plan_moves_legacy_http_connection_to_gateway_url_in_place():
+    desired = seed_workspace.build_backends({}, _generated())
+    existing = [
+        {
+            "id": "u-2",
+            "name": "Portfolio",
+            "url": "http://lanhost.example:6902",
+            "endpointHeaders": desired[1]["endpointHeaders"],
+        },
+        {"id": "u-9", "name": "other", "url": "http://elsewhere:6902"},
+    ]
+    plan = seed_workspace.plan_changes(existing, desired)
+    assert plan[1][:2] == ("update", "u-2")
+    assert plan[1][2]["url"] == "https://lanhost.example/portfolio-api"
+    # an unrelated connection on another host is never adopted
+    assert [a for a, _, _ in plan].count("update") == 1
 
 
 class FakeWorkspace:
@@ -191,6 +214,8 @@ class FakeWorkspace:
                 return list(self.copilots)
             assert method == "PUT" and body["copilots"] == [] and body["headers"] == {}
             self.posts += 1
+            # upsert by uuid, like insert_or_update_custom_copilot
+            self.copilots = [c for c in self.copilots if c["uuid"] != body["uuid"]]
             self.copilots.append(body)
             return {"success": True}
         if method == "GET":
@@ -224,8 +249,8 @@ def test_seed_twice_is_idempotent(env_dir, monkeypatch, capsys):
     monkeypatch.setattr(seed_workspace, "_request", fake)
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
     assert fake.posts == 5 and len(fake.sources) == 4
-    assert [c["url"] for c in fake.copilots] == ["http://lanhost.example:6130"]
-    assert fake.logins == ["http://lanhost.example:1420"]
+    assert [c["url"] for c in fake.copilots] == ["https://lanhost.example/advisor-demo"]
+    assert fake.logins == ["https://lanhost.example"]
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
     assert fake.posts == 5, "second run must not write"
     out = capsys.readouterr().out
@@ -247,9 +272,9 @@ def test_unreachable_backend_is_skipped_and_reported(env_dir, monkeypatch):
     monkeypatch.setattr(seed_workspace, "_request", flaky)
     assert seed_workspace.seed({}, env_dir, wait=0) == 1
     assert {s["url"] for s in fake.sources.values()} == {
-        "http://lanhost.example:6900",
-        "http://lanhost.example:6120",
-        "http://lanhost.example:6130",
+        "https://lanhost.example/openbb",
+        "https://lanhost.example/intel",
+        "https://lanhost.example/advisor-demo",
     }
 
 
@@ -272,12 +297,24 @@ def test_remote_seeds_after_health_in_install_up_and_rollback():
 
 def test_agent_plan_reuses_existing_holder_and_creates_stable_uuid():
     desired = seed_workspace.build_agents({}, _generated())
-    assert [a["url"] for a in desired] == ["http://lanhost.example:6130"]
+    assert [a["url"] for a in desired] == ["https://lanhost.example/advisor-demo"]
     plan = seed_workspace.plan_agents([], desired)
     assert plan[0][0] == "create"
     assert plan == seed_workspace.plan_agents([], desired), "uuid must be stable"
-    existing = [{"uuid": "c-1", "url": "http://LANHOST.example:6130/"}]
+    existing = [{"uuid": "c-1", "url": "https://LANHOST.example/advisor-demo/"}]
     assert seed_workspace.plan_agents(existing, desired)[0][:2] == ("unchanged", "c-1")
+
+
+def test_seed_moves_legacy_agent_holder_to_gateway_url(env_dir, monkeypatch):
+    fake = FakeWorkspace()
+    fake.copilots = [
+        {"uuid": "c-1", "url": "http://lanhost.example:6130", "headers": {}}
+    ]
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert [(c["uuid"], c["url"]) for c in fake.copilots] == [
+        ("c-1", "https://lanhost.example/advisor-demo")
+    ]
 
 
 def test_unreachable_agent_is_skipped_and_counted(env_dir, monkeypatch):

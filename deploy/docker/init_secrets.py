@@ -17,7 +17,8 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
   headers. It is not derived from ``secrets.env``.
 * ``workspace/backend.env``: Workspace backend settings with the same
   overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
-  LAN origins, with freshly generated JWT/AES/storage secrets.
+  the HTTPS gateway origin, with freshly generated JWT/AES/storage secrets.
+  Its browser-facing URL keys are re-synced on every run (#1486 F1).
 * ``workspace/admin-config.toml`` and ``workspace/admin-credentials.json``:
   the local Workspace admin login (read it on the Docker host; never copy it).
 
@@ -171,21 +172,18 @@ def ensure_portfolio_api_token(env_dir: Path) -> bool:
     return True
 
 
-def _backend_env(
-    template: Path, public_host: str, frontend_port: str, backend_port: str
-) -> str:
-    values: dict[str, str] = {}
-    for line in template.read_text(encoding="utf-8-sig").splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#") and "=" in stripped:
-            key, value = stripped.split("=", 1)
-            values[key.strip()] = value
-    jwt_secret = _token(64)
-    frontend = f"http://{public_host}:{frontend_port}"
+def backend_urls(public_host: str, frontend_port: str) -> dict[str, str]:
+    """Browser-facing Workspace URLs: the HTTPS gateway origin (#1486 F1).
+
+    The plain-HTTP frontend origins stay in the CORS list for the
+    ``OPENBB_EXPOSE_HTTP=1`` escape hatch.
+    """
+    frontend = f"https://{public_host}"
     origins = ",".join(
         dict.fromkeys(
             [
                 frontend,
+                f"http://{public_host}:{frontend_port}",
                 *(
                     f"http://{host}:{frontend_port}"
                     for host in (os.environ.get("OPENBB_PUBLIC_IP"),)
@@ -194,6 +192,53 @@ def _backend_env(
             ]
         )
     )
+    return {
+        "FRONTENDURL": frontend,
+        "SELFURL": f"{frontend}/api/workspace",
+        "PROURL": frontend,
+        "BACKEND_CORS_ORIGINS": origins,
+    }
+
+
+def sync_backend_urls(path: Path, urls: dict[str, str]) -> bool:
+    """Rewrite only the URL keys of an existing ``backend.env``.
+
+    ``backend.env`` is created once (it holds the JWT/AES secrets), so a
+    change of the browser-facing origin must be applied in place. Every other
+    line is kept verbatim. Returns True when the file changed.
+    """
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    seen: set[str] = set()
+    lines = []
+    for line in text.splitlines():
+        key = line.split("=", 1)[0].strip() if "=" in line else ""
+        if key in urls and not line.lstrip().startswith("#"):
+            lines.append(f"{key}={urls[key]}")
+            seen.add(key)
+        else:
+            lines.append(line)
+    lines.extend(f"{key}={value}" for key, value in urls.items() if key not in seen)
+    new = "\n".join(lines) + "\n"
+    if new == text:
+        return False
+    _replace_private(path, new)
+    return True
+
+
+def _backend_env(
+    template: Path, public_host: str, frontend_port: str, backend_port: str
+) -> str:
+    del backend_port  # the browser reaches the backend through the gateway
+    values: dict[str, str] = {}
+    for line in template.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            values[key.strip()] = value
+    jwt_secret = _token(64)
+    urls = backend_urls(public_host, frontend_port)
     values.update(
         {
             "DATABASE_TYPE": "sqlite",
@@ -204,9 +249,9 @@ def _backend_env(
             "JWT_SECRET": jwt_secret,
             "OPENBB_AUTH_TOKEN": _service_token(jwt_secret),
             "OPENBB_AES_KEY": _token(32),
-            "FRONTENDURL": frontend,
-            "SELFURL": f"http://{public_host}:{backend_port}",
-            "PROURL": frontend,
+            "FRONTENDURL": urls["FRONTENDURL"],
+            "SELFURL": urls["SELFURL"],
+            "PROURL": urls["PROURL"],
             "OPENBB_FRONTEND_USER_AGENT": "workspace-docker-host",
             "OPENBB_AI_USER_AGENT": "workspace-docker-host",
             "STORAGE_PROVIDER": "folder",
@@ -214,7 +259,7 @@ def _backend_env(
             "LOCAL_STORAGE_SECRET_KEY": _token(48),
             "DISABLE_REGISTRATION": "1",
             "DISABLE_CORS": "0",
-            "BACKEND_CORS_ORIGINS": origins,
+            "BACKEND_CORS_ORIGINS": urls["BACKEND_CORS_ORIGINS"],
             "HUBSPOT": "0",
             "PROMETHEUS": "0",
             "WORKERS": "1",
@@ -254,6 +299,10 @@ def main() -> int:
         _backend_env(template, public_host, frontend_port, backend_port),
     ):
         created.append("workspace/backend.env")
+    elif sync_backend_urls(
+        ws_dir / "backend.env", backend_urls(public_host, frontend_port)
+    ):
+        created.append("workspace/backend.env URLs (updated)")
 
     config = ws_dir / "admin-config.toml"
     if not config.exists():

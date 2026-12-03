@@ -1,0 +1,55 @@
+# OpenBB HTTPS gateway (#1486 F1). The only LAN entry point of the stack.
+#
+#   https://{$OPENBB_PUBLIC_HOST}/                 -> Workspace frontend
+#   https://{$OPENBB_PUBLIC_HOST}/api/workspace/*  -> Workspace backend
+#   https://{$OPENBB_PUBLIC_HOST}/portfolio-api/*  -> portfolio-api (6902)
+#   https://{$OPENBB_PUBLIC_HOST}/intel/*          -> portfolio-intel-ux (6120)
+#   https://{$OPENBB_PUBLIC_HOST}/openbb/*         -> openbb-api (6900)
+#   https://{$OPENBB_PUBLIC_HOST}/advisor-demo/*   -> advisor-demo (6130)
+#   https://{$OPENBB_PUBLIC_HOST}/mcp              -> mcp-server (8001, path kept)
+#
+# The prefix is stripped before proxying, so each backend sees the same
+# paths as on its own port. reverse_proxy passes WebSocket upgrades through
+# and flushes text/event-stream (agent SSE) responses immediately.
+#
+# No `log` directive: Caddy writes no access log, so request query strings
+# (owner/account values) never reach `docker logs` (#1486 F2).
+
+{
+	# The container has no system trust store worth touching; the owner
+	# installs the exported root certificate on each device instead.
+	skip_install_trust
+	pki {
+		ca local {
+			name "OpenBB Local CA"
+			root_cn "OpenBB Local CA Root"
+			intermediate_cn "OpenBB Local CA Intermediate"
+		}
+	}
+}
+
+{$OPENBB_PUBLIC_HOST} {
+	tls internal
+
+	handle_path /api/workspace/* {
+		reverse_proxy workspace-backend:8000
+	}
+	handle_path /portfolio-api/* {
+		reverse_proxy portfolio-api:6902
+	}
+	handle_path /intel/* {
+		reverse_proxy portfolio-intel-ux:6120
+	}
+	handle_path /openbb/* {
+		reverse_proxy openbb-api:6900
+	}
+	handle_path /advisor-demo/* {
+		reverse_proxy advisor-demo:6130
+	}
+	handle /mcp* {
+		reverse_proxy mcp-server:8001
+	}
+	handle {
+		reverse_proxy workspace:80
+	}
+}

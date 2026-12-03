@@ -45,6 +45,13 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
     fetched at runtime from the backend's options endpoints with that
     backend's own headers; the default owner is the first one returned.
     Real values are never written into `apps.json`.
+    The as-of date defaults to the latest position snapshot
+    (`/portfolio/get_snapshot_dates`, token-gated) whenever the current as-of
+    has no snapshot, checked once per dashboard open (#1486). Requests to a
+    real backend send the headers of the connection whose URL is the longest
+    prefix of the request URL: behind the HTTPS gateway every backend shares
+    one origin, so matching by origin would hand one backend's token to
+    another.
   - `amounts.ts`: the per-device hide-amounts preference.
   - `store.ts`: the persisted UI state (`advisor-ui` in localStorage).
   - `pdfAnchor.ts`: the `pdf_anchor` parser.

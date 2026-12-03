@@ -11,23 +11,73 @@ ours. Never run `docker system|volume|network prune` on the Docker host.
 
 ## Services
 
-| Service | Container | LAN port | Needs | Health |
-|---|---|---|---|---|
-| OpenBB REST API | `openbb-api` | 6900 | - | `GET /widgets.json` |
-| Portfolio API | `openbb-portfolio-api` | 6902 | DB, LLM | `GET /widgets.json` + DB login + LiteLLM `/v1/models` |
-| Portfolio Intelligence UX | `openbb-portfolio-intel-ux` | 6120 | DB | `GET /health` + DB login |
-| Jobs worker | `openbb-jobs-worker` | - | DB | worker process + DB login |
-| MCP server (streamable HTTP) | `openbb-mcp-server` | 8001 (`/mcp`) | DB | `/mcp` answers + DB login |
-| Advisor UX demo (synthetic) | `openbb-advisor-demo` | 6130 | - | `GET /health` |
-| Workspace frontend | `openbb-workspace` | 1420 | - | nginx `/health` |
-| Workspace backend | `openbb-workspace-backend` | 1421 | - | `GET /health` |
-| Workspace RQ worker | `openbb-workspace-worker` | - | - | worker process |
-| Workspace Redis | `openbb-workspace-redis` | - (internal) | - | `redis-cli ping` |
-| LLM relay | `openbb-llm-relay` | - (gateway only) | PC tunnel | `nc -z <gateway> 14000` |
-| Local CI runner (profile `ci`) | `openbb-ci-runner` | - | - | git, uv, `/ci` writable |
+| Service | Container | Host port | Gateway route | Needs | Health |
+|---|---|---|---|---|---|
+| HTTPS gateway (Caddy) | `openbb-gateway` | **443, 80 (LAN)** | - | - | admin API `/config/` |
+| OpenBB REST API | `openbb-api` | 6900 | `/openbb` | - | `GET /widgets.json` |
+| Portfolio API | `openbb-portfolio-api` | 6902 | `/portfolio-api` | DB, LLM | `GET /widgets.json` + DB login + LiteLLM `/v1/models` |
+| Portfolio Intelligence UX | `openbb-portfolio-intel-ux` | 6120 | `/intel` | DB | `GET /health` + DB login |
+| Jobs worker | `openbb-jobs-worker` | - | - | DB | worker process + DB login |
+| MCP server (streamable HTTP) | `openbb-mcp-server` | 8001 | `/mcp` | DB | `/mcp` answers + DB login |
+| Advisor UX demo (synthetic) | `openbb-advisor-demo` | 6130 | `/advisor-demo` | - | `GET /health` |
+| Workspace frontend | `openbb-workspace` | 1420 | `/` | - | nginx `/health` |
+| Workspace backend | `openbb-workspace-backend` | 1421 | `/api/workspace` | - | `GET /health` |
+| Workspace RQ worker | `openbb-workspace-worker` | - | - | - | worker process |
+| Workspace Redis | `openbb-workspace-redis` | - (internal) | - | - | `redis-cli ping` |
+| LLM relay | `openbb-llm-relay` | - (gateway only) | - | PC tunnel | `nc -z <gateway> 14000` |
+| Local CI runner (profile `ci`) | `openbb-ci-runner` | - | - | - | git, uv, `/ci` writable |
 
-All ports bind `0.0.0.0` on the Docker host (LAN-visible). Every service has
+Only the gateway listens on the LAN (443, plus 80 which only redirects to
+HTTPS). Every other host port binds `127.0.0.1` on the Docker host (for the
+seed script and on-host debugging). Escape hatch: `OPENBB_EXPOSE_HTTP=1` (in
+the environment or `generated.env`) makes `compose.sh` publish them on
+`0.0.0.0` again; then run `remote.sh up`. Every service has
 `restart: unless-stopped` and a healthcheck.
+
+No service writes an access log: uvicorn runs with `--access_log false` /
+`--no-access-log` (openbb-api, portfolio-api, portfolio-intel-ux,
+workspace-backend) and the Caddyfile has no `log` directive, because the
+gated portfolio routes take `owner` / `account` as query parameters (#1486).
+Errors are still logged.
+
+## HTTPS gateway and the local CA (#1486)
+
+`https://$OPENBB_PUBLIC_HOST/` is the single entry point
+(`gateway/Caddyfile`). Routes are path-based; each prefix is stripped before
+proxying, so the backends are unchanged. WebSocket and SSE (agent
+streaming) pass through. The Workspace frontend gets
+`WORKSPACE_BACKEND_URL=https://$OPENBB_PUBLIC_HOST/api/workspace`, and
+`init_secrets.py` re-syncs `FRONTENDURL`, `SELFURL`, `PROURL` and
+`BACKEND_CORS_ORIGINS` in `workspace/backend.env` to the HTTPS origin on
+every run (the secrets in that file are left alone).
+
+TLS comes from Caddy's private local CA (`tls internal`). Its key lives only
+in the `openbb-gateway-data` volume (backed up with the other volumes, never
+in the repo). After every start `remote.sh` copies the PUBLIC root
+certificate to `~/openbb-env/gateway/openbb-local-ca.crt`. Copy it to each
+device (`scp openbb-host:openbb-env/gateway/openbb-local-ca.crt .`) and trust
+it:
+
+- **Windows**: double-click the file > Install Certificate > Current User >
+  "Place all certificates in the following store" > *Trusted Root
+  Certification Authorities*. Or in PowerShell:
+  `Import-Certificate -FilePath openbb-local-ca.crt -CertStoreLocation Cert:\CurrentUser\Root`.
+  Chrome and Edge use this store; Firefox needs
+  `security.enterprise_roots.enabled=true` or its own import (Settings >
+  Certificates > Authorities > Import).
+- **macOS**: open the file in Keychain Access (login keychain), double-click
+  "OpenBB Local CA Root", Trust > *Always Trust*. Or:
+  `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db openbb-local-ca.crt`.
+- **iOS / iPadOS**: AirDrop or mail the file, then Settings > *Profile
+  Downloaded* > Install; then Settings > General > About > Certificate Trust
+  Settings > turn on full trust for "OpenBB Local CA Root".
+- **Android**: Settings > Security > Encryption & credentials > Install a
+  certificate > *CA certificate*, then pick the file. Chrome trusts user CAs;
+  some other apps do not.
+
+Each device must resolve `$OPENBB_PUBLIC_HOST` to the Docker host (LAN DNS).
+Check from the PC:
+`curl --cacert openbb-local-ca.crt https://$OPENBB_PUBLIC_HOST/api/workspace/health`.
 
 A service whose DB or LLM is not reachable yet keeps running and reports
 **unhealthy** with a `WAITING ...` reason (secrets not filled in, host
@@ -164,10 +214,10 @@ the `excel` login source (so the browser session survives), and saves:
 
 | Connection | URL (as the browser sees it) | Header |
 |---|---|---|
-| OpenBB Platform | `http://$OPENBB_PUBLIC_HOST:6900` | - |
-| Portfolio | `http://$OPENBB_PUBLIC_HOST:6902` | `Authorization: Bearer <secrets/portfolio_api_token>` |
-| Portfolio Intelligence | `http://$OPENBB_PUBLIC_HOST:6120` | `Authorization: Bearer $PI_WIDGET_BACKEND_TOKEN` |
-| Advisor Demo (synthetic) | `http://$OPENBB_PUBLIC_HOST:6130` | - |
+| OpenBB Platform | `https://$OPENBB_PUBLIC_HOST/openbb` | - |
+| Portfolio | `https://$OPENBB_PUBLIC_HOST/portfolio-api` | `Authorization: Bearer <secrets/portfolio_api_token>` |
+| Portfolio Intelligence | `https://$OPENBB_PUBLIC_HOST/intel` | `Authorization: Bearer $PI_WIDGET_BACKEND_TOKEN` |
+| Advisor Demo (synthetic) | `https://$OPENBB_PUBLIC_HOST/advisor-demo` | - |
 
 It also registers the advisor demo's mock agent (`agents.json` at the same
 URL) as a custom agent with `PUT /pro/custom-copilot`, once per URL. The
@@ -175,11 +225,15 @@ browser refreshes the agent list from `agents.json` on every load.
 
 A backend whose `widgets.json` does not load within 120 s is skipped and
 reported. A connection with the same URL is reused; one that it did not
-create is updated in place only if its name or header differs. Other
-connections are never touched. No credential or token is printed.
+create is updated in place only if its name or header differs. A
+connection or agent still saved under the old plain-HTTP URL
+(`http://$OPENBB_PUBLIC_HOST:<port>`) is moved to the gateway URL in place
+(same UUID). Other connections are never touched. No credential or token is printed.
 
-CORS: openbb-api and portfolio-api allow any origin (no credentials);
-portfolio-intel-ux allows exactly `http://$OPENBB_PUBLIC_HOST:1420` and
+CORS: behind the gateway the browser calls every backend same-origin.
+openbb-api and portfolio-api allow any origin (no credentials);
+portfolio-intel-ux allows exactly `https://$OPENBB_PUBLIC_HOST` plus the
+escape-hatch origins `http://$OPENBB_PUBLIC_HOST:1420` and
 `http://$OPENBB_PUBLIC_IP:1420` (`PI_WIDGET_BACKEND_ALLOWED_ORIGINS`), and so
 does advisor-demo (`ADVISOR_DEMO_ALLOWED_ORIGINS`).
 
@@ -230,8 +284,9 @@ ssh openbb-host ~/openbb-env/current/deploy/docker/compose.sh logs -f portfolio-
 ssh openbb-host ~/openbb-env/current/deploy/docker/remote.sh rollback <sha>
 ```
 
-Health from the PC: `curl http://<docker-host>:6900/widgets.json`,
-`curl http://<docker-host>:6120/health`, `http://<docker-host>:1420`.
+Health from the PC (with the CA from above):
+`curl --cacert openbb-local-ca.crt https://<docker-host>/openbb/widgets.json`,
+`.../intel/health`, `https://<docker-host>/`.
 
 ## Backups
 

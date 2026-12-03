@@ -382,3 +382,18 @@ def get_account_options() -> list[dict]:
         " WHERE account_name IS NOT NULL AND account_name <> '' ORDER BY account_name"
     )
     return [{"value": r["account_name"], "label": r["account_name"]} for r in rows]
+
+
+def get_snapshot_date_options() -> list[dict]:
+    """Distinct position snapshot dates, newest first (token-gated callers only).
+
+    Lets a client default its as-of date to a date that has positions
+    (#1486); no position values are returned.
+    """
+    rows = query(
+        "SELECT DISTINCT DATE(snapshot_date) AS snapshot_date"
+        " FROM Portfolio_Positions WHERE snapshot_date IS NOT NULL"
+        " ORDER BY snapshot_date DESC"
+    )
+    dates = [str(r["snapshot_date"])[:10] for r in rows if r.get("snapshot_date")]
+    return [{"value": d, "label": d} for d in dates]

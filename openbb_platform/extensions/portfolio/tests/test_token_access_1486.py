@@ -66,7 +66,12 @@ GATED_DATA_ROUTES = (
     "/portfolio/cost_basis",
     "/portfolio/tax_summary",
 )
-OPTION_ROUTES = ("/portfolio/get_owners", "/portfolio/get_accounts")
+OPTION_ROUTES = (
+    "/portfolio/get_owners",
+    "/portfolio/get_accounts",
+    "/portfolio/get_snapshot_dates",
+)
+SNAPSHOT_DATES = ["2026-01-01", "2025-12-31"]
 
 
 def _fake_query(sql: str, params: tuple = ()) -> list[dict]:
@@ -74,6 +79,9 @@ def _fake_query(sql: str, params: tuple = ()) -> list[dict]:
         return [{"owner": o} for o in OWNERS]
     if "DISTINCT account_name" in sql:
         return [{"account_name": a} for a in ACCOUNTS]
+    if "DISTINCT DATE(snapshot_date)" in sql:
+        assert "DESC" in sql  # newest first
+        return [{"snapshot_date": d} for d in SNAPSHOT_DATES]
     if "FROM Portfolio_Positions" in sql:
         return [dict(r) for r in POSITION_ROWS]
     raise AssertionError("unexpected query in token-gate test")
@@ -158,6 +166,15 @@ def test_correct_token_serves_owner_and_account_options(client, monkeypatch):
     assert [o["value"] for o in owners.json()] == OWNERS
     assert accounts.status_code == 200
     assert [a["value"] for a in accounts.json()] == ACCOUNTS
+
+
+def test_correct_token_serves_snapshot_dates_newest_first(client, monkeypatch):
+    monkeypatch.setenv(access.TOKEN_ENV, TOKEN)
+    resp = client.get("/portfolio/get_snapshot_dates", headers=_bearer(TOKEN))
+    assert resp.status_code == 200
+    assert resp.json() == [{"value": d, "label": d} for d in SNAPSHOT_DATES]
+    # dates only: no position value or identifier leaves through this route
+    assert "ACCT-SYN" not in resp.text and "Owner" not in resp.text
 
 
 def test_correct_token_serves_positions_with_filters(client, monkeypatch):
