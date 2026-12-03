@@ -87,9 +87,21 @@ async function fetchRealOptions(paramName: string): Promise<Option[]> {
       );
       if (!def) continue;
       const base = String(source.url ?? "").replace(/\/+$/, "");
-      const url = new URL(`${base}/${String(def.optionsEndpoint).replace(/^\/+/, "")}`);
+      // The Workspace stores optionsEndpoint as an absolute URL once the
+      // backend is loaded; a relative one resolves against the source URL.
+      const url = new URL(String(def.optionsEndpoint), `${base}/`);
+      // Send the headers of the connection that serves that URL (a widget
+      // placed from another backend keeps its own backend's auth).
+      const server =
+        sources.find((s: any) => {
+          try {
+            return new URL(String(s?.url ?? "")).origin === url.origin;
+          } catch {
+            return false;
+          }
+        }) ?? source;
       const headers: Record<string, string> = {};
-      for (const h of source.endpointHeaders ?? []) {
+      for (const h of server.endpointHeaders ?? []) {
         if (h?.location === "query") url.searchParams.set(h.key, h.value);
         else if (h?.key) headers[h.key] = h.value;
       }
