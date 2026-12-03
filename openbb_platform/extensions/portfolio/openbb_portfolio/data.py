@@ -10,7 +10,10 @@ Fetches raw data from MySQL into pandas DataFrames.
 
  • **Raw portfolio tables** — ``Portfolio_Positions``, ``Account_Owner``,
      ``ESPP_Plan`` — contain sensitive lot-level data and must not be
-     exposed by API endpoints.
+     exposed by API endpoints, EXCEPT through the bearer-token gate in
+     ``openbb_portfolio.access`` (#1486): the ``*_options`` helpers and
+     ``get_positions_df`` below are called only after ``access.authorized``
+     returned True.
 
  • **Market / price data** (``equity_historical`` and any other tables
    owned by the ``openbb_fmp_cached`` provider) must **NEVER** be
@@ -361,3 +364,21 @@ def get_distinct_accounts() -> list[dict]:
 def get_distinct_owners() -> list[dict]:
     """Owner-level options are disabled in API to avoid exposing raw holdings metadata."""
     return []
+
+
+def get_owner_options() -> list[dict]:
+    """Distinct owners for widget dropdowns (token-gated callers only, #1486)."""
+    rows = query(
+        "SELECT DISTINCT owner FROM Account_Owner"
+        " WHERE owner IS NOT NULL AND owner <> '' ORDER BY owner"
+    )
+    return [{"value": r["owner"], "label": r["owner"]} for r in rows]
+
+
+def get_account_options() -> list[dict]:
+    """Distinct account names for widget dropdowns (token-gated callers only, #1486)."""
+    rows = query(
+        "SELECT DISTINCT account_name FROM Portfolio_Positions"
+        " WHERE account_name IS NOT NULL AND account_name <> '' ORDER BY account_name"
+    )
+    return [{"value": r["account_name"], "label": r["account_name"]} for r in rows]

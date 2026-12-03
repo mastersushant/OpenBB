@@ -85,6 +85,16 @@ app process (OpenBB reads them from the environment), and
 `openbb-healthcheck` reads the files itself. Note `generated.env`
 (`PI_WIDGET_BACKEND_TOKEN`) and `workspace/backend.env` still use `env_file`.
 
+portfolio-api only (#1486): `init_secrets.py` generates
+`secrets/portfolio_api_token` once (like `PI_WIDGET_BACKEND_TOKEN`) and compose
+mounts it into that one service as `PORTFOLIO_API_TOKEN_FILE`. Owners,
+accounts and raw holdings (`/portfolio/get_owners`, `get_accounts`,
+`positions`, `allocation`, `cost_basis`, `tax_summary`) answer only requests
+that carry `Authorization: Bearer <that token>`; everyone else gets 403. The
+service also sets `OPENBB_MAP_DB_TO_MYSQL=1`, so the entrypoint maps `DB_*`
+(password from the `db_password` secret) onto the `MYSQL_*` names
+`openbb_portfolio/db.py` reads.
+
 ## LLM access: reverse tunnel + relay
 
 LiteLLM stays loopback-only (127.0.0.1:4000) on the owner's PC. Nothing on
@@ -155,7 +165,7 @@ the `excel` login source (so the browser session survives), and saves:
 | Connection | URL (as the browser sees it) | Header |
 |---|---|---|
 | OpenBB Platform | `http://$OPENBB_PUBLIC_HOST:6900` | - |
-| Portfolio | `http://$OPENBB_PUBLIC_HOST:6902` | - |
+| Portfolio | `http://$OPENBB_PUBLIC_HOST:6902` | `Authorization: Bearer <secrets/portfolio_api_token>` |
 | Portfolio Intelligence | `http://$OPENBB_PUBLIC_HOST:6120` | `Authorization: Bearer $PI_WIDGET_BACKEND_TOKEN` |
 | Advisor Demo (synthetic) | `http://$OPENBB_PUBLIC_HOST:6130` | - |
 

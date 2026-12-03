@@ -23,12 +23,14 @@ sys.modules["seed_workspace"] = seed_workspace
 _spec.loader.exec_module(seed_workspace)
 
 FAKE_TOKEN = "fake-pi-token"  # noqa: S105
+FAKE_PORTFOLIO_TOKEN = "fake-portfolio-token"  # noqa: S105
 
 
 def _generated(**extra: str) -> dict[str, str]:
     return {
         "OPENBB_PUBLIC_HOST": "lanhost.example",
         "PI_WIDGET_BACKEND_TOKEN": FAKE_TOKEN,
+        "PORTFOLIO_API_TOKEN": FAKE_PORTFOLIO_TOKEN,
         **extra,
     }
 
@@ -65,13 +67,41 @@ def test_frontend_origin_from_env():
     assert seed_workspace.frontend_origin(settings) == "http://lanhost.example:1500"
 
 
-def test_pi_backend_gets_bearer_header_others_none():
+def test_pi_and_portfolio_backends_get_bearer_header_others_none():
     backends = {b["name"]: b for b in seed_workspace.build_backends({}, _generated())}
     assert backends["OpenBB Platform"]["endpointHeaders"] == []
-    assert backends["Portfolio"]["endpointHeaders"] == []
+    assert backends["Advisor Demo (synthetic)"]["endpointHeaders"] == []
+    assert backends["Portfolio"]["endpointHeaders"] == [
+        {
+            "key": "Authorization",
+            "value": f"Bearer {FAKE_PORTFOLIO_TOKEN}",
+            "location": "headers",
+        }
+    ]
     assert backends["Portfolio Intelligence"]["endpointHeaders"] == [
         {"key": "Authorization", "value": f"Bearer {FAKE_TOKEN}", "location": "headers"}
     ]
+
+
+def test_missing_portfolio_token_is_an_error_without_value():
+    gen = _generated()
+    del gen["PORTFOLIO_API_TOKEN"]
+    with pytest.raises(seed_workspace.SeedError, match="PORTFOLIO_API_TOKEN") as exc:
+        seed_workspace.build_backends({}, gen)
+    assert FAKE_TOKEN not in str(exc.value)
+
+
+def test_read_token_files(tmp_path):
+    assert not seed_workspace.read_token_files(tmp_path)
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "portfolio_api_token").write_text("", encoding="utf-8")
+    assert not seed_workspace.read_token_files(tmp_path)
+    (tmp_path / "secrets" / "portfolio_api_token").write_text(
+        FAKE_PORTFOLIO_TOKEN + "\n", encoding="utf-8"
+    )
+    assert seed_workspace.read_token_files(tmp_path) == {
+        "PORTFOLIO_API_TOKEN": FAKE_PORTFOLIO_TOKEN
+    }
 
 
 def test_missing_pi_token_is_an_error_without_value():
@@ -173,8 +203,15 @@ class FakeWorkspace:
 @pytest.fixture
 def env_dir(tmp_path):
     (tmp_path / "workspace").mkdir()
+    generated = _generated()
+    # The Portfolio API token lives in its own file, as init_secrets.py writes it.
+    portfolio_token = generated.pop("PORTFOLIO_API_TOKEN")
     (tmp_path / "generated.env").write_text(
-        "".join(f"{k}={v}\n" for k, v in _generated().items()), encoding="utf-8"
+        "".join(f"{k}={v}\n" for k, v in generated.items()), encoding="utf-8"
+    )
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "portfolio_api_token").write_text(
+        portfolio_token, encoding="utf-8"
     )
     (tmp_path / "workspace" / "admin-credentials.json").write_text(
         json.dumps({"Email": "a@example.com", "Password": "x"}), encoding="utf-8"
@@ -194,6 +231,9 @@ def test_seed_twice_is_idempotent(env_dir, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.count("unchanged") == 5
     assert FAKE_TOKEN not in out and "session" not in out
+    assert FAKE_PORTFOLIO_TOKEN not in out
+    portfolio = next(s for s in fake.sources.values() if s["name"] == "Portfolio")
+    assert portfolio["endpointHeaders"][0]["value"] == f"Bearer {FAKE_PORTFOLIO_TOKEN}"
 
 
 def test_unreachable_backend_is_skipped_and_reported(env_dir, monkeypatch):

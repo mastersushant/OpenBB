@@ -150,7 +150,7 @@ def test_compose_points_llm_at_gateway_relay():
     )  # repo validator rejects merge keys
     assert (
         text.count("LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000")
-        == 3
+        == 4
     )
     assert "OPENBB_NET_SUBNET:-192.168.48.0/20" in text
     assert "bind=${OPENBB_NET_GATEWAY:-192.168.48.1}" in text
@@ -232,3 +232,91 @@ def test_jobs_worker_stops_fast_and_is_recreated_last():
     start = body[body.index("start_stack() {") : body.index("# ERR trap")]
     last = "up -d --no-deps jobs-worker"
     assert start.index("grep -vx jobs-worker") < start.index(last)
+
+
+# --- #1486: Portfolio API token and MYSQL_* mapping ---------------------------
+def test_portfolio_api_token_generated_once_and_kept(tmp_path):
+    assert init_secrets.ensure_portfolio_api_token(tmp_path) is True
+    path = tmp_path / "secrets" / "portfolio_api_token"
+    first = path.read_text()
+    assert len(first) >= 40 and first == first.strip()
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert init_secrets.ensure_portfolio_api_token(tmp_path) is False
+    assert path.read_text() == first
+    # render_runtime rewrites secrets/* from secrets.env but never this file
+    (tmp_path / "secrets.env").write_text("DB_PASSWORD=x\n")
+    init_secrets.render_runtime(tmp_path)
+    assert path.read_text() == first
+    path.write_text("")
+    assert init_secrets.ensure_portfolio_api_token(tmp_path) is True
+    assert path.read_text() and path.read_text() != first
+
+
+def _service_block(compose: str, name: str) -> str:
+    lines = compose.splitlines()
+    start = lines.index(f"  {name}:")
+    end = start + 1
+    while end < len(lines) and (
+        not lines[end].strip() or lines[end].startswith("    ")
+    ):
+        end += 1
+    return "\n".join(lines[start:end])
+
+
+def test_portfolio_api_token_mounted_only_into_portfolio_api():
+    compose = (DOCKER_DIR / "compose.yaml").read_text()
+    assert (
+        "file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/portfolio_api_token"
+        in compose
+    )
+    block = _service_block(compose, "portfolio-api")
+    assert "- portfolio_api_token" in block
+    assert "PORTFOLIO_API_TOKEN_FILE: /run/secrets/portfolio_api_token" in block
+    assert 'OPENBB_MAP_DB_TO_MYSQL: "1"' in block
+    assert "PORTFOLIO_API_TOKEN:" not in compose  # never a plain env value
+    for other in ("openbb-api", "portfolio-intel-ux", "jobs-worker", "mcp-server"):
+        other_block = _service_block(compose, other)
+        assert other_block.strip()
+        assert "portfolio_api_token" not in other_block
+        assert "OPENBB_MAP_DB_TO_MYSQL" not in other_block
+
+
+def _posix(path: Path) -> str:
+    return path.as_posix()
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="sh not available")
+def test_entrypoint_maps_db_to_mysql_only_when_opted_in(tmp_path):
+    secret = tmp_path / "db_password"
+    secret.write_text("synthetic-pw")
+    base = {
+        "PATH": os.environ.get("PATH", ""),
+        "DB_HOST": "db.example",
+        "DB_PORT": "3306",
+        "DB_USER": "u",
+        "DB_NAME": "n",
+        "DB_PASSWORD_FILE": _posix(secret),
+        "MYSQL_PORT": "9",
+    }
+    probe = (
+        'printf "%s|%s|%s|%s|%s" "${MYSQL_HOST:-}" "${MYSQL_PORT:-}" '
+        '"${MYSQL_USER:-}" "${MYSQL_DATABASE:-}" "${MYSQL_PASSWORD:-}"'
+    )
+    entry = _posix(DOCKER_DIR / "entrypoint.sh")
+    on = subprocess.run(
+        ["sh", entry, "sh", "-c", probe],
+        env={**base, "OPENBB_MAP_DB_TO_MYSQL": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert on.stdout == "db.example|9|u|n|synthetic-pw"
+    off = subprocess.run(
+        ["sh", entry, "sh", "-c", probe],
+        env=base,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert off.stdout == "|9|||"

@@ -81,8 +81,31 @@ services:
     restart: unless-stopped
     init: true
     env_file: *openbb-env-file
-    secrets: *openbb-secrets
-    environment: *openbb-env
+    # The shared secrets plus the Portfolio API bearer token (#1486), which
+    # only this service (and seed_workspace.py on the host) can read.
+    secrets:
+      - db_password
+      - fmp_api_key
+      - fmp_cached_api_key
+      - litellm_api_key
+      - copilot_proxy_api_key
+      - portfolio_api_token
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      FMP_API_KEY_FILE: /run/secrets/fmp_api_key
+      FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
+      LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+      COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+      LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+      COPILOT_PROXY_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000/v1
+      HOME: /data
+      OPENBB_AUTO_BUILD: "false"
+      OPENBB_INSTALLED_SERVICE: "true"
+      # openbb_portfolio/db.py reads MYSQL_*; the entrypoint maps DB_* onto
+      # them (password from the db_password secret) for this service only.
+      OPENBB_MAP_DB_TO_MYSQL: "1"
+      # Read per request by openbb_portfolio.access (never in the env).
+      PORTFOLIO_API_TOKEN_FILE: /run/secrets/portfolio_api_token
     volumes: *openbb-volumes
     networks: *openbb-networks
     logging: *logging
@@ -458,6 +481,8 @@ secrets:
     file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/litellm_api_key
   copilot_proxy_api_key:
     file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/copilot_proxy_api_key
+  portfolio_api_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/portfolio_api_token
 
 volumes:
   openbb-data:

@@ -9,13 +9,13 @@ Routes registered:
     /portfolio/widgets.json     (detected & merged by openbb_platform_api)
     /portfolio/apps.json        (detected & merged by openbb_platform_api)
     /portfolio/get_symbols      option-list helper
-    /portfolio/get_accounts     option-list helper (returns [] for privacy)
-    /portfolio/get_owners       option-list helper (returns [] for privacy)
-    /portfolio/positions        blocked (privacy policy)
+    /portfolio/get_accounts     option-list helper (token-gated; else [])
+    /portfolio/get_owners       option-list helper (token-gated; else [])
+    /portfolio/positions        lot-level positions (token-gated; else 403)
     /portfolio/summary          sanitised basket summary
-    /portfolio/allocation       blocked (privacy policy)
-    /portfolio/cost_basis       blocked (privacy policy)
-    /portfolio/tax_summary      blocked (privacy policy)
+    /portfolio/allocation       per-account allocation (token-gated; else 403)
+    /portfolio/cost_basis       per-lot cost basis (token-gated; else 403)
+    /portfolio/tax_summary      short/long-term gains (token-gated; else 403)
     /portfolio/performance      performance ranking
     /portfolio/snapshots        snapshot trend history
     /espp/purchases             ESPP purchase history
@@ -31,6 +31,12 @@ Routes registered:
     /stock/relative             Phase 6 — peer relative table
     /stock/decision             Phase 7 — composite decision score
     /portfolio/health           health check
+
+Token gate (#1486): the token-gated routes serve owner, account and lot data
+only when ``PORTFOLIO_API_TOKEN`` (or ``PORTFOLIO_API_TOKEN_FILE``) is set on
+the server AND the request carries ``Authorization: Bearer <token>``; a
+missing or wrong token is a 403. With no token configured they keep the
+privacy-blocked behaviour ([] / 403). See ``openbb_portfolio.access``.
 """
 
 # FastAPI injects public handler parameters even when privacy-blocked handlers
@@ -43,24 +49,32 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+from typing import NoReturn
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from openbb_portfolio import _obb_data as od
+from openbb_portfolio import (
+    _obb_data as od,
+    holdings,
+)
 from openbb_portfolio._cache import cached
+from openbb_portfolio.access import authorized
 from openbb_portfolio.data import (
     check_db,
     df_to_records,
     filter_df,
+    get_account_options,
     get_all_basket_snapshots_df,
     get_distinct_accounts,
     get_distinct_owners,
     get_distinct_symbols,
     get_equity_historical_df,
     get_espp_df,
+    get_owner_options,
     get_portfolio_basket_df,
+    get_positions_df,
 )
 from openbb_portfolio.db import DBConfig
 from openbb_portfolio.stock_analysis import (
@@ -291,8 +305,10 @@ async def get_symbols():
     include_in_schema=False,
     openapi_extra={"mcp_config": {"tags": ["portfolio"]}},
 )
-async def get_accounts():
-    """Return no account identifiers under the API privacy policy."""
+async def get_accounts(request: Request):
+    """Account options for an authorized connection; [] otherwise."""
+    if authorized(request):
+        return get_account_options()
     return get_distinct_accounts()
 
 
@@ -301,8 +317,10 @@ async def get_accounts():
     include_in_schema=False,
     openapi_extra={"mcp_config": {"tags": ["portfolio"]}},
 )
-async def get_owners():
-    """Return no owner identifiers under the API privacy policy."""
+async def get_owners(request: Request):
+    """Owner options for an authorized connection; [] otherwise."""
+    if authorized(request):
+        return get_owner_options()
     return get_distinct_owners()
 
 
@@ -311,7 +329,7 @@ async def get_owners():
 # --------------------------------------------------------------------------- #
 
 
-def _raw_positions_blocked() -> None:
+def _raw_positions_blocked() -> NoReturn:
     """Raise an explicit policy error for raw holdings endpoints."""
     raise HTTPException(
         status_code=403,
@@ -326,14 +344,18 @@ def _raw_positions_blocked() -> None:
     "/portfolio/positions", openapi_extra={"mcp_config": {"tags": ["portfolio"]}}
 )
 async def portfolio_positions(
-    account: str | None = Query(None, description="Unused; raw endpoint disabled"),
-    owner: str | None = Query(None, description="Unused; raw endpoint disabled"),
+    request: Request,
+    account: str | None = Query(None, description="Filter by account name"),
+    owner: str | None = Query(None, description="Filter by owner"),
     snapshot_date: str | None = Query(
-        None, description="Unused; raw endpoint disabled"
+        None, description="Filter by snapshot date (YYYY-MM-DD)"
     ),
 ):
-    """Blocked: raw lot-level positions cannot be served via API."""
-    _raw_positions_blocked()
+    """Lot-level positions for an authorized connection; 403 otherwise."""
+    if not authorized(request):
+        _raw_positions_blocked()
+    df = get_positions_df(snapshot_date=snapshot_date)
+    return df_to_records(holdings.positions_detail(df, account=account, owner=owner))
 
 
 @router.get("/portfolio/summary", openapi_extra={"mcp_config": {"tags": ["portfolio"]}})
@@ -358,31 +380,43 @@ async def portfolio_summary(
     "/portfolio/allocation", openapi_extra={"mcp_config": {"tags": ["portfolio"]}}
 )
 async def portfolio_allocation(
-    owner: str | None = Query(None, description="Unused; raw endpoint disabled"),
+    request: Request,
+    owner: str | None = Query(None, description="Filter by owner"),
 ):
-    """Blocked: account allocation requires raw position metadata."""
-    _raw_positions_blocked()
+    """Per-account allocation for an authorized connection; 403 otherwise."""
+    if not authorized(request):
+        _raw_positions_blocked()
+    df = get_positions_df()
+    return df_to_records(holdings.allocation_by_account(df, owner=owner))
 
 
 @router.get(
     "/portfolio/cost_basis", openapi_extra={"mcp_config": {"tags": ["portfolio"]}}
 )
 async def portfolio_cost_basis(
-    symbol: str | None = Query(None, description="Unused; raw endpoint disabled"),
-    account: str | None = Query(None, description="Unused; raw endpoint disabled"),
+    request: Request,
+    symbol: str | None = Query(None, description="Filter by symbol"),
+    account: str | None = Query(None, description="Filter by account name"),
 ):
-    """Blocked: lot-level cost basis cannot be served via API."""
-    _raw_positions_blocked()
+    """Per-lot cost basis for an authorized connection; 403 otherwise."""
+    if not authorized(request):
+        _raw_positions_blocked()
+    df = get_positions_df()
+    return df_to_records(holdings.cost_basis_lots(df, symbol=symbol, account=account))
 
 
 @router.get(
     "/portfolio/tax_summary", openapi_extra={"mcp_config": {"tags": ["portfolio"]}}
 )
 async def portfolio_tax_summary(
-    owner: str | None = Query(None, description="Unused; raw endpoint disabled"),
+    request: Request,
+    owner: str | None = Query(None, description="Filter by owner"),
 ):
-    """Blocked: tax summary endpoint uses raw lots and is disabled."""
-    _raw_positions_blocked()
+    """Short/long-term gains for an authorized connection; 403 otherwise."""
+    if not authorized(request):
+        _raw_positions_blocked()
+    df = get_positions_df()
+    return df_to_records(holdings.tax_summary(df, owner=owner))
 
 
 @router.get(

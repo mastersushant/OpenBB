@@ -11,6 +11,10 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
   MySQL ``fmp_user`` password, LiteLLM URL and key). The owner fills it in.
 * ``generated.env``: ``PI_WIDGET_BACKEND_TOKEN`` (as the Windows installer
   does when absent).
+* ``secrets/portfolio_api_token``: the Portfolio API bearer token (#1486),
+  generated the same way when missing or empty. compose mounts it only into
+  portfolio-api; seed_workspace.py puts it in the Portfolio connection's
+  headers. It is not derived from ``secrets.env``.
 * ``workspace/backend.env``: Workspace backend settings with the same
   overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
   LAN origins, with freshly generated JWT/AES/storage secrets.
@@ -76,6 +80,9 @@ SECRET_FILES = {
     "COPILOT_PROXY_API_KEY": "copilot_proxy_api_key",
 }
 
+
+# Generated (not derived from secrets.env), so render_runtime never rewrites it.
+PORTFOLIO_API_TOKEN_FILE = "portfolio_api_token"  # noqa: S105  # nosec B105
 
 # Owned by compose.yaml (tunnel relay on the network gateway); a stale value in
 # secrets.env must not reach runtime.env.
@@ -153,6 +160,17 @@ def _write_private(path: Path, text: str) -> bool:
     return True
 
 
+def ensure_portfolio_api_token(env_dir: Path) -> bool:
+    """Create ``secrets/portfolio_api_token`` when missing or empty (#1486)."""
+    path = env_dir / "secrets" / PORTFOLIO_API_TOKEN_FILE
+    if path.is_file() and path.read_text(encoding="utf-8").strip():
+        path.chmod(0o600)
+        return False
+    # No trailing newline: the value is read verbatim.
+    _replace_private(path, _token(32))
+    return True
+
+
 def _backend_env(
     template: Path, public_host: str, frontend_port: str, backend_port: str
 ) -> str:
@@ -220,6 +238,9 @@ def main() -> int:
         env_dir / "generated.env", f"PI_WIDGET_BACKEND_TOKEN={_token(32)}\n"
     ):
         created.append("generated.env")
+
+    if ensure_portfolio_api_token(env_dir):
+        created.append("secrets/portfolio_api_token")
 
     template = (
         release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"

@@ -19,4 +19,19 @@ for name in DB_PASSWORD FMP_API_KEY FMP_CACHED_API_KEY LITELLM_API_KEY COPILOT_P
   fi
 done
 
+# openbb_portfolio/db.py (portfolio-api) reads MYSQL_*, while the stack
+# provides DB_* (#1486). compose opts that one service in; values already set
+# as MYSQL_* win. The password comes from the db_password secret loaded above.
+if [ "${OPENBB_MAP_DB_TO_MYSQL:-}" = "1" ]; then
+  for pair in HOST:DB_HOST PORT:DB_PORT USER:DB_USER PASSWORD:DB_PASSWORD DATABASE:DB_NAME; do
+    target="MYSQL_${pair%%:*}"
+    src="${pair#*:}"
+    eval "current=\${${target}:-}"
+    eval "value=\${${src}:-}"
+    if [ -z "$current" ] && [ -n "$value" ]; then
+      export "$target=$value"
+    fi
+  done
+fi
+
 exec "$@"
