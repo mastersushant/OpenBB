@@ -158,7 +158,14 @@ start_stack() {
   local sha=$1 compose
   compose=$(release_tool "$sha" compose.sh)
   log "starting the stack (release $sha)"
-  OPENBB_RELEASE=$sha "$compose" up -d
+  # jobs-worker may be mid-job and slow to stop; recreate it separately, last,
+  # so a slow stop never keeps the other services in "Created".
+  local others
+  others=$(OPENBB_RELEASE=$sha "$compose" config --services | grep -vx jobs-worker | tr '
+' ' ')
+  # shellcheck disable=SC2086
+  OPENBB_RELEASE=$sha "$compose" up -d $others
+  OPENBB_RELEASE=$sha "$compose" up -d --no-deps jobs-worker
   workspace_init_users "$compose"
 }
 

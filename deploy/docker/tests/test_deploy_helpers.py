@@ -126,15 +126,60 @@ def test_healthcheck_reads_secret_files(tmp_path, monkeypatch):
     assert healthcheck._unfilled("DB_PASSWORD") == ["DB_PASSWORD"]
 
 
-# --- F3: secrets rendering ------------------------------------------------------
-def test_render_runtime_splits_secrets(tmp_path):
+def test_llm_waiting_message_mentions_tunnel(monkeypatch):
+    monkeypatch.setenv("LITELLM_BASE_URL", "http://192.168.48.1:14000")
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-test")
+    monkeypatch.delenv("LITELLM_API_KEY_FILE", raising=False)
+
+    def refuse(*a, **k):
+        raise OSError("refused")
+
+    monkeypatch.setattr(healthcheck.urllib.request, "urlopen", refuse)
+    note = healthcheck._check_llm()
+    assert note.startswith("WAITING")
+    assert "LLM tunnel not connected (start the PC tunnel task)" in note
+    assert "firewall" not in note
+    # stack_status must still classify it as `waiting`
+    assert stack_status._row(_info(note))[2] == "waiting"
+
+
+def test_compose_points_llm_at_gateway_relay():
+    text = (DOCKER_DIR / "compose.yaml").read_text(encoding="utf-8")
+    assert not any(
+        line.strip().startswith("<<") for line in text.splitlines()
+    )  # repo validator rejects merge keys
+    assert (
+        text.count("LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000")
+        == 3
+    )
+    assert "OPENBB_NET_SUBNET:-192.168.48.0/20" in text
+    assert "bind=${OPENBB_NET_GATEWAY:-192.168.48.1}" in text
+    assert "network_mode: host" in text
+
+
+def test_render_runtime_drops_compose_owned_base_urls(tmp_path):
     (tmp_path / "secrets.env").write_text(
-        "DB_HOST=h\nDB_PASSWORD='pw1'\nFMP_API_KEY=k1\nLITELLM_API_KEY=l1\n"
-        "FMP_CACHED_API_KEY=k2\nCOPILOT_PROXY_API_KEY=l2\nLITELLM_BASE_URL=http://x\n"
+        "DB_HOST=h\nLITELLM_BASE_URL=http://lan:4000\n"
+        "COPILOT_PROXY_BASE_URL=http://lan:4000/v1\nLITELLM_API_KEY=l1\n"
     )
     init_secrets.render_runtime(tmp_path)
     runtime = (tmp_path / "runtime.env").read_text()
-    assert "DB_HOST=h" in runtime and "LITELLM_BASE_URL=http://x" in runtime
+    assert "DB_HOST=h" in runtime
+    assert "BASE_URL" not in runtime
+    assert "BASE_URL" not in init_secrets.SECRETS_TEMPLATE.replace(
+        "LITELLM_BASE_URL / COPILOT_PROXY_BASE_URL", ""
+    )
+
+
+# --- F3: secrets rendering------------------------------------------------------
+def test_render_runtime_splits_secrets(tmp_path):
+    (tmp_path / "secrets.env").write_text(
+        "DB_HOST=h\nDB_PASSWORD='pw1'\nFMP_API_KEY=k1\nLITELLM_API_KEY=l1\n"
+        "FMP_CACHED_API_KEY=k2\nCOPILOT_PROXY_API_KEY=l2\nOTHER_URL=http://x\n"
+    )
+    init_secrets.render_runtime(tmp_path)
+    runtime = (tmp_path / "runtime.env").read_text()
+    assert "DB_HOST=h" in runtime and "OTHER_URL=http://x" in runtime
     for secret in ("pw1", "k1", "l1", "k2", "l2", "PASSWORD", "API_KEY"):
         assert secret not in runtime
     assert (tmp_path / "secrets" / "db_password").read_text() == "pw1"
@@ -177,3 +222,13 @@ def test_remote_builds_before_flipping_current():
     install = body[body.index("cmd_install() {") : body.index("cmd_rollback() {")]
     assert install.index("build_release") < install.index("flip_current")
     assert "trap 'on_error" in body and "up -d --build\n" not in body
+
+
+def test_jobs_worker_stops_fast_and_is_recreated_last():
+    compose = (DOCKER_DIR / "compose.yaml").read_text()
+    block = compose[compose.index("  jobs-worker:") : compose.index("  mcp-server:")]
+    assert "stop_grace_period: 60s" in block and "init: true" in block
+    body = (DOCKER_DIR / "remote.sh").read_text()
+    start = body[body.index("start_stack() {") : body.index("# ERR trap")]
+    last = "up -d --no-deps jobs-worker"
+    assert start.index("grep -vx jobs-worker") < start.index(last)

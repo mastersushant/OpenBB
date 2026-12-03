@@ -58,11 +58,11 @@ DB_USER=fmp_user
 DB_PASSWORD=CHANGE_ME
 DB_NAME=openbb_fmp_cache_test
 
-# LiteLLM proxy on the owner's PC (LAN bind, firewall scoped to the Docker host)
-LITELLM_BASE_URL=http://CHANGE_ME_LLM_HOST:4000
+# LiteLLM proxy on the owner's PC (loopback-only there). It is reached through
+# a reverse ssh tunnel + the openbb-llm-relay container; the base URLs are set
+# by compose.yaml (LITELLM_BASE_URL / COPILOT_PROXY_BASE_URL), not here.
 LITELLM_API_KEY=CHANGE_ME
-# portfolio-api custom copilot reads these names; keep them equal to the above
-COPILOT_PROXY_BASE_URL=http://CHANGE_ME_LLM_HOST:4000/v1
+# portfolio-api custom copilot reads this name; keep it equal to the above
 COPILOT_PROXY_API_KEY=CHANGE_ME
 """
 
@@ -75,6 +75,11 @@ SECRET_FILES = {
     "LITELLM_API_KEY": "litellm_api_key",
     "COPILOT_PROXY_API_KEY": "copilot_proxy_api_key",
 }
+
+
+# Owned by compose.yaml (tunnel relay on the network gateway); a stale value in
+# secrets.env must not reach runtime.env.
+COMPOSE_OWNED = frozenset({"LITELLM_BASE_URL", "COPILOT_PROXY_BASE_URL"})
 
 
 def parse_env(text: str) -> dict[str, str]:
@@ -113,7 +118,9 @@ def render_runtime(env_dir: Path) -> None:
         # No trailing newline: the value is read verbatim.
         _replace_private(secrets_dir / name, values.get(key, ""))
     runtime = "".join(
-        f"{key}={value}\n" for key, value in values.items() if key not in SECRET_FILES
+        f"{key}={value}\n"
+        for key, value in values.items()
+        if key not in SECRET_FILES and key not in COMPOSE_OWNED
     )
     _replace_private(env_dir / "runtime.env", runtime)
 

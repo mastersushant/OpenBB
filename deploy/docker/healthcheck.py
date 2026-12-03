@@ -161,7 +161,7 @@ def _check_llm() -> str | None:
     except Exception as exc:  # pylint: disable=broad-except
         return (
             f"WAITING for LLM access: {base} unreachable ({type(exc).__name__}); "
-            "LiteLLM LAN bind/firewall not opened yet"
+            "LLM tunnel not connected (start the PC tunnel task)"
         )
 
 
