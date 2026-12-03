@@ -374,7 +374,8 @@ def test_caddyfile_routes_every_backend_with_internal_tls():
         assert f"reverse_proxy {upstream}" in block, prefix
     assert "reverse_proxy mcp-server:8001" in caddyfile
     # case-insensitive matching: a /mcp* prefix would hijack /McpTools*.js
-    assert "handle /mcp /mcp/* {" in caddyfile and "/mcp*" not in caddyfile
+    assert "@mcp path /mcp /mcp/*" in caddyfile and "handle @mcp {" in caddyfile
+    assert "/mcp*" not in caddyfile
     assert "reverse_proxy workspace:80" in caddyfile
 
 
