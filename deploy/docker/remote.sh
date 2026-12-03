@@ -6,6 +6,7 @@
 #   remote.sh rollback <sha>                 # flip `current` back and restart
 #   remote.sh up                             # (re)start after editing secrets.env
 #   remote.sh health [seconds]               # wait for settled health, print table
+#   remote.sh seed                           # register the backends in the Workspace
 #   remote.sh ci-up                          # start the ci-runner profile
 #
 # Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci} and
@@ -118,6 +119,16 @@ workspace_init_users() {
   log "WARNING: workspace-backend not healthy after 5 min; init_users skipped"
 }
 
+# Register the stack's widget backends in the Workspace for the admin user
+# (idempotent). A failure is a warning: the stack itself is up.
+seed_workspace() {
+  if python3 "$ENV_DIR/current/deploy/docker/seed_workspace.py" --wait 120; then
+    log "Workspace backends registered"
+  else
+    log "WARNING: Workspace seed failed; retry with: remote.sh seed"
+  fi
+}
+
 prune_old() {
   local current prev keep=() dir name
   current=$(basename "$(readlink "$ENV_DIR/current")")
@@ -203,6 +214,7 @@ cmd_install() {
   install_cron
   local health=0
   cmd_health 600 || health=$?
+  seed_workspace
   prune_old
   local prev
   prev=$(cat "$ENV_DIR/PREVIOUS" 2>/dev/null || true)
@@ -225,7 +237,10 @@ cmd_rollback() {
   build_release "$sha"
   flip_current "$sha"
   start_stack "$sha"
-  cmd_health 600
+  local health=0
+  cmd_health 600 || health=$?
+  seed_workspace
+  return "$health"
 }
 
 cmd_up() {
@@ -233,7 +248,10 @@ cmd_up() {
   sha=$(basename "$(readlink "$ENV_DIR/current")")
   prepare_secrets "$sha"
   start_stack "$sha"
-  cmd_health 600
+  local health=0
+  cmd_health 600 || health=$?
+  seed_workspace
+  return "$health"
 }
 
 cmd_health() {
@@ -250,6 +268,7 @@ case "${1:-}" in
   rollback) cmd_rollback "${2:?sha}" ;;
   up) cmd_up ;;
   health) cmd_health "${2:-300}" ;;
+  seed) seed_workspace ;;
   ci-up) cmd_ci_up ;;
-  *) sed -n '2,12p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null; exit 2 ;;
+  *) sed -n '2,13p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null; exit 2 ;;
 esac

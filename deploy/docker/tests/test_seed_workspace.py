@@ -1,0 +1,216 @@
+"""Self-checks for seed_workspace.py (no Docker, no network).
+
+python -m pytest deploy/docker/tests -q
+"""
+
+# ruff: noqa: S101, D102, D103
+# pylint: disable=import-error,missing-function-docstring,redefined-outer-name,protected-access
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+DOCKER_DIR = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location(
+    "seed_workspace", DOCKER_DIR / "seed_workspace.py"
+)
+seed_workspace = importlib.util.module_from_spec(_spec)
+sys.modules["seed_workspace"] = seed_workspace
+_spec.loader.exec_module(seed_workspace)
+
+FAKE_TOKEN = "fake-pi-token"  # noqa: S105
+
+
+def _generated(**extra: str) -> dict[str, str]:
+    return {
+        "OPENBB_PUBLIC_HOST": "lanhost.example",
+        "PI_WIDGET_BACKEND_TOKEN": FAKE_TOKEN,
+        **extra,
+    }
+
+
+# --- URL building from env -------------------------------------------------
+def test_urls_use_public_host_from_generated_env():
+    backends = seed_workspace.build_backends({}, _generated())
+    assert [b["url"] for b in backends] == [
+        "http://lanhost.example:6900",
+        "http://lanhost.example:6902",
+        "http://lanhost.example:6120",
+    ]
+    # probes go to this host, never to the public name
+    assert all(b["local_url"].startswith("http://127.0.0.1:") for b in backends)
+
+
+def test_process_env_overrides_generated_env_and_ports():
+    env = {"OPENBB_PUBLIC_HOST": "other.lan", "PORTFOLIO_API_PORT": "7000"}
+    urls = [b["url"] for b in seed_workspace.build_backends(env, _generated())]
+    assert "http://other.lan:7000" in urls
+    assert not any("lanhost.example" in u for u in urls)
+
+
+def test_missing_public_host_falls_back_to_placeholder():
+    gen = _generated()
+    del gen["OPENBB_PUBLIC_HOST"]
+    urls = [b["url"] for b in seed_workspace.build_backends({}, gen)]
+    assert urls[0] == "http://docker-host.example:6900"
+
+
+def test_frontend_origin_from_env():
+    settings = seed_workspace.settings_from_env({}, _generated(WORKSPACE_PORT="1500"))
+    assert seed_workspace.frontend_origin(settings) == "http://lanhost.example:1500"
+
+
+def test_pi_backend_gets_bearer_header_others_none():
+    backends = {b["name"]: b for b in seed_workspace.build_backends({}, _generated())}
+    assert backends["OpenBB Platform"]["endpointHeaders"] == []
+    assert backends["Portfolio"]["endpointHeaders"] == []
+    assert backends["Portfolio Intelligence"]["endpointHeaders"] == [
+        {"key": "Authorization", "value": f"Bearer {FAKE_TOKEN}", "location": "headers"}
+    ]
+
+
+def test_missing_pi_token_is_an_error_without_value():
+    gen = _generated()
+    del gen["PI_WIDGET_BACKEND_TOKEN"]
+    with pytest.raises(seed_workspace.SeedError, match="PI_WIDGET_BACKEND_TOKEN"):
+        seed_workspace.build_backends({}, gen)
+
+
+def test_read_env_file(tmp_path):
+    path = tmp_path / "generated.env"
+    path.write_text("# c\nA=1\nB = two=2\n\n", encoding="utf-8")
+    assert seed_workspace.read_env_file(path) == {"A": "1", "B": "two=2"}
+    assert not seed_workspace.read_env_file(tmp_path / "missing.env")
+
+
+# --- planning / idempotency -----------------------------------------------
+def test_plan_creates_with_stable_uuid():
+    desired = seed_workspace.build_backends({}, _generated())
+    first = seed_workspace.plan_changes([], desired)
+    second = seed_workspace.plan_changes([], desired)
+    assert [a for a, _, _ in first] == ["create"] * 3
+    assert [u for _, u, _ in first] == [u for _, u, _ in second]
+    assert len({u for _, u, _ in first}) == 3
+
+
+def test_plan_reuses_existing_url_and_detects_changes():
+    desired = seed_workspace.build_backends({}, _generated())
+    existing = [
+        {
+            "id": "u-1",
+            "name": "OpenBB Platform",
+            "url": "http://LANHOST.example:6900/",
+            "endpointHeaders": [],
+        },
+        {
+            "id": "u-2",
+            "name": "My portfolio",
+            "url": "http://lanhost.example:6902",
+            "endpointHeaders": [],
+        },
+        {
+            "id": "u-3",
+            "name": "Portfolio Intelligence",
+            "url": "http://lanhost.example:6120",
+            "endpointHeaders": [{"key": "Authorization", "value": "Bearer stale"}],
+        },
+        {
+            "id": "u-9",
+            "name": "Owner's own",
+            "url": "http://elsewhere:5050",
+            "endpointHeaders": [],
+        },
+    ]
+    plan = seed_workspace.plan_changes(existing, desired)
+    assert [(a, u) for a, u, _ in plan] == [
+        ("unchanged", "u-1"),
+        ("update", "u-2"),
+        ("update", "u-3"),
+    ]
+
+
+class FakeWorkspace:
+    """In-memory stand-in for the Workspace backend and the widget backends."""
+
+    def __init__(self):
+        self.sources: dict[str, dict] = {}
+        self.posts = 0
+        self.logins = []
+
+    def __call__(self, method, url, headers=None, body=None):
+        if url.endswith("/widgets.json"):
+            return {"w1": {}, "w2": {}}
+        if url.endswith("/apps.json"):
+            return [{"name": "App"}]
+        if url.endswith("/pro/login"):
+            self.logins.append((headers or {}).get("Origin"))
+            assert body["source"] == "excel"  # keeps the browser session alive
+            return {"access_token": "session"}
+        assert headers["Authorization"] == "Bearer session"
+        if method == "GET":
+            return [{"id": k, **v} for k, v in self.sources.items()]
+        self.posts += 1
+        self.sources[url.rsplit("/", 1)[1]] = body
+        return {"success": True}
+
+
+@pytest.fixture
+def env_dir(tmp_path):
+    (tmp_path / "workspace").mkdir()
+    (tmp_path / "generated.env").write_text(
+        "".join(f"{k}={v}\n" for k, v in _generated().items()), encoding="utf-8"
+    )
+    (tmp_path / "workspace" / "admin-credentials.json").write_text(
+        json.dumps({"Email": "a@example.com", "Password": "x"}), encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_seed_twice_is_idempotent(env_dir, monkeypatch, capsys):
+    fake = FakeWorkspace()
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.posts == 3 and len(fake.sources) == 3
+    assert fake.logins == ["http://lanhost.example:1420"]
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.posts == 3, "second run must not write"
+    out = capsys.readouterr().out
+    assert out.count("unchanged") == 3
+    assert FAKE_TOKEN not in out and "session" not in out
+
+
+def test_unreachable_backend_is_skipped_and_reported(env_dir, monkeypatch):
+    fake = FakeWorkspace()
+
+    def flaky(method, url, headers=None, body=None):
+        if ":6902/" in url:
+            raise seed_workspace.SeedError("GET widgets.json failed: refused")
+        return fake(method, url, headers, body)
+
+    monkeypatch.setattr(seed_workspace, "_request", flaky)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 1
+    assert {s["url"] for s in fake.sources.values()} == {
+        "http://lanhost.example:6900",
+        "http://lanhost.example:6120",
+    }
+
+
+def test_main_returns_1_on_bad_credentials(env_dir, monkeypatch):
+    (env_dir / "workspace" / "admin-credentials.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    monkeypatch.setattr(seed_workspace, "_request", FakeWorkspace())
+    monkeypatch.setenv("OPENBB_ENV_DIR", str(env_dir))
+    assert seed_workspace.main(["--wait", "0"]) == 1
+
+
+def test_remote_seeds_after_health_in_install_up_and_rollback():
+    text = (DOCKER_DIR / "remote.sh").read_text(encoding="utf-8")
+    for cmd in ("cmd_install", "cmd_rollback", "cmd_up"):
+        body = text.split(f"{cmd}() {{", 1)[1].split("\n}\n", 1)[0]
+        assert body.index("cmd_health 600") < body.index("seed_workspace"), cmd
+    assert "seed) seed_workspace ;;" in text

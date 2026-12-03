@@ -135,6 +135,37 @@ rendering; also runs `shellcheck` when installed).
 (`workspace/`). They survive redeploys. The Workspace admin login is in
 `~/openbb-env/workspace/admin-credentials.json` on the Docker host.
 
+## Workspace backends (seed)
+
+A fresh Workspace has no backend connections, so it shows no apps.
+`seed_workspace.py` fixes that. `remote.sh install`, `rollback` and `up` run
+it after the health wait; run it by hand with `remote.sh seed`. It is
+idempotent and a failure is only a warning.
+
+The pinned Workspace stores backend connections as `ApiSource` rows in its
+SQLite DB (volume `openbb-workspace-data`), written with
+`POST /pro/data-connectors/api-source/{uuid}`. The browser fetches each
+saved backend's `widgets.json` and `apps.json` itself, so the apps appear on
+the Apps page; opening one creates its dashboard.
+
+The seed logs in as the admin from `workspace/admin-credentials.json` with
+the `excel` login source (so the browser session survives), and saves:
+
+| Connection | URL (as the browser sees it) | Header |
+|---|---|---|
+| OpenBB Platform | `http://$OPENBB_PUBLIC_HOST:6900` | - |
+| Portfolio | `http://$OPENBB_PUBLIC_HOST:6902` | - |
+| Portfolio Intelligence | `http://$OPENBB_PUBLIC_HOST:6120` | `Authorization: Bearer $PI_WIDGET_BACKEND_TOKEN` |
+
+A backend whose `widgets.json` does not load within 120 s is skipped and
+reported. A connection with the same URL is reused; one that it did not
+create is updated in place only if its name or header differs. Other
+connections are never touched. No credential or token is printed.
+
+CORS: openbb-api and portfolio-api allow any origin (no credentials);
+portfolio-intel-ux allows exactly `http://$OPENBB_PUBLIC_HOST:1420` and
+`http://$OPENBB_PUBLIC_IP:1420` (`PI_WIDGET_BACKEND_ALLOWED_ORIGINS`).
+
 ## Deploy (from Git Bash on the owner's PC)
 
 ```bash
@@ -155,8 +186,8 @@ install` on the Docker host:
    runs `compose up -d`;
 5. initializes the Workspace admin and entity; installs the nightly
    backup cron entry;
-6. waits up to 10 minutes for health, prints the status table and the
-   rollback command.
+6. waits up to 10 minutes for health, registers the backends in the
+   Workspace (see above), prints the status table and the rollback command.
 
 ## Operate
 
