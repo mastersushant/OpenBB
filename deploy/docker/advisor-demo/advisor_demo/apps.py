@@ -56,26 +56,30 @@ class Real(NamedTuple):
 
 
 PORTFOLIO, PI = "Portfolio", "Portfolio Intelligence"
-SYM = ("symbol",)
+# Marker: the widget's `symbol` is a ticker-type param, linked through a
+# Workspace ticker group that the context header keeps on its symbol.
+TICKER = ("ticker",)
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
-# Only `symbol` is linked to the header: the real widgets take real account
-# ids / owners (`account`, `owner`, `account_id`) and their own dates, which
-# the synthetic household, scope and as-of values cannot drive.
+# Only the symbol of Portfolio Intelligence widgets (ticker-type) follows the
+# header. Not driven by the header: Portfolio :6902 widgets (`owner`,
+# `account`, `snapshot_date`, and an endpoint-type `symbol` that a param group
+# cannot bind) and PI `account_id`: the synthetic household, scope and as-of
+# values do not map to real owners, accounts or dates.
 REAL: dict[str, Real] = {
     "portfolio_positions": Real(PORTFOLIO, 40, 18),
     "portfolio_summary": Real(PORTFOLIO, 40, 15),
     "portfolio_allocation": Real(PORTFOLIO, 20, 12),
-    "portfolio_cost_basis": Real(PORTFOLIO, 40, 18, SYM),
+    "portfolio_cost_basis": Real(PORTFOLIO, 40, 18),
     "portfolio_tax_summary": Real(PORTFOLIO, 40, 12),
     "portfolio_performance": Real(PORTFOLIO, 20, 15),
     "portfolio_snapshots": Real(PORTFOLIO, 40, 12),
     "espp_purchases": Real(PORTFOLIO, 40, 15),
-    "stock_fundamentals": Real(PORTFOLIO, 20, 14, SYM),
-    "stock_valuation": Real(PORTFOLIO, 20, 14, SYM),
-    "stock_technicals": Real(PORTFOLIO, 20, 10, SYM),
-    "stock_decision": Real(PORTFOLIO, 20, 10, SYM),
-    "stock_relative": Real(PORTFOLIO, 40, 16, SYM),
+    "stock_fundamentals": Real(PORTFOLIO, 20, 14),
+    "stock_valuation": Real(PORTFOLIO, 20, 14),
+    "stock_technicals": Real(PORTFOLIO, 20, 10),
+    "stock_decision": Real(PORTFOLIO, 20, 10),
+    "stock_relative": Real(PORTFOLIO, 40, 16),
     "pi_alerts_panel": Real(PI, 30, 10),
     "pi_event_calendar": Real(PI, 30, 12),
     "pi_news_ribbon": Real(PI, 30, 10),
@@ -85,27 +89,27 @@ REAL: dict[str, Real] = {
     "pi_concentration_gauge": Real(PI, 8, 6),
     "pi_risk_dashboard": Real(PI, 12, 6),
     "pi_brinson_attribution": Real(PI, 40, 9),
-    "pi_whatif_card": Real(PI, 20, 10, SYM),
-    "pi_institutional_ownership": Real(PI, 30, 10, SYM),
-    "pi_insider_trading": Real(PI, 40, 10, SYM),
-    "pi_equity_profile_header": Real(PI, 40, 4, SYM),
-    "pi_equity_key_stats": Real(PI, 20, 10, SYM),
-    "pi_equity_financial_charts": Real(PI, 40, 10, SYM),
-    "pi_peer_multiples": Real(PI, 30, 10, SYM),
+    "pi_whatif_card": Real(PI, 20, 10, TICKER),
+    "pi_institutional_ownership": Real(PI, 30, 10, TICKER),
+    "pi_insider_trading": Real(PI, 40, 10, TICKER),
+    "pi_equity_profile_header": Real(PI, 40, 4, TICKER),
+    "pi_equity_key_stats": Real(PI, 20, 10, TICKER),
+    "pi_equity_financial_charts": Real(PI, 40, 10, TICKER),
+    "pi_peer_multiples": Real(PI, 30, 10, TICKER),
     "tt_engine_status": Real(PI, 20, 8),
     "tt_scan_table": Real(PI, 30, 12),
     "tt_segment_movers": Real(PI, 20, 8),
-    "tt_signal_card": Real(PI, 15, 8, SYM),
-    "tt_plan_card": Real(PI, 15, 8, SYM),
-    "tt_order_legs": Real(PI, 30, 8, SYM),
+    "tt_signal_card": Real(PI, 15, 8, TICKER),
+    "tt_plan_card": Real(PI, 15, 8, TICKER),
+    "tt_order_legs": Real(PI, 30, 8, TICKER),
     "pi_paper_blotter": Real(PI, 32, 10),
     "pi_paper_perf_kpis": Real(PI, 12, 6),
     "pi_paper_performance": Real(PI, 32, 10),
-    "pi_paper_ticket": Real(PI, 16, 8, SYM),
-    "tt_audit_journal": Real(PI, 30, 10, SYM),
-    "tt_validation_verdict": Real(PI, 20, 8, SYM),
-    "tt_simulate_result": Real(PI, 30, 10, SYM),
-    "tt_tuning_report": Real(PI, 30, 10, SYM),
+    "pi_paper_ticket": Real(PI, 16, 8, TICKER),
+    "tt_audit_journal": Real(PI, 30, 10, TICKER),
+    "tt_validation_verdict": Real(PI, 20, 8, TICKER),
+    "tt_simulate_result": Real(PI, 30, 10, TICKER),
+    "tt_tuning_report": Real(PI, 30, 10, TICKER),
     "pi_backtest_button": Real(PI, 16, 6),
     "pi_provider_health": Real(PI, 40, 7),
     "pi_data_provenance": Real(PI, 40, 3),
@@ -146,9 +150,9 @@ TABS: list[tuple[str, str, list[str]]] = [
         "Documents & Review",
         [
             CTX_BAR,
-            "adv_doc_kpis",
             "adv_doc_review",
             "adv_doc_evidence",
+            "adv_doc_kpis",
             "adv_doc_queue",
             "adv_doc_missing",
             "adv_doc_duplicates",
@@ -371,11 +375,15 @@ def _pack(widget_ids: list[str]) -> list[dict[str, Any]]:
     return layout
 
 
+TICKER_GROUP = "Ticker"
+
+
 def build_apps() -> list[dict[str, Any]]:
     """Return apps.json: one app; Advanced tabs sit behind the header switch."""
     used = placed_ids()
-    groups = []
+    groups: list[dict[str, Any]] = []
     group_of: dict[str, str] = {}
+    tickers = sorted(w for w in used if "ticker" in _params(w))
     for n, param in enumerate(SHARED_PARAMS, start=1):
         members = sorted(w for w in used if param in _params(w))
         if not members:
@@ -391,6 +399,15 @@ def build_apps() -> list[dict[str, Any]]:
                 "widgetIds": members,
             }
         )
+    if tickers:
+        groups.append(
+            {
+                "name": TICKER_GROUP,
+                "type": "ticker",
+                "defaultValue": PARAM_SPECS["symbol"]["value"],
+                "widgetIds": tickers,
+            }
+        )
     tab_objs: dict[str, Any] = {}
     for tid, tname, ids in TABS:
         layout = _pack(ids)
@@ -398,7 +415,7 @@ def build_apps() -> list[dict[str, Any]]:
             params = _params(item["i"])
             item["groups"] = [
                 group_of[p] for p in SHARED_PARAMS if p in params and p in group_of
-            ]
+            ] + ([TICKER_GROUP] if "ticker" in params else [])
         tab_objs[tid] = {"id": tid, "name": tname, "layout": layout}
     return [
         {

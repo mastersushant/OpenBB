@@ -177,7 +177,7 @@ def test_one_app_with_advanced_tabs_behind_the_switch(client, manifest):
     assert all(t["id"] == k for k, t in app_["tabs"].items())
     known = set(manifest) | set(apps.REAL)
     group_names = {g["name"] for g in app_["groups"]}
-    assert {g["paramName"] for g in app_["groups"]} >= {
+    assert {g.get("paramName") for g in app_["groups"]} >= {
         "household_id",
         "account_scope",
         "as_of",
@@ -207,9 +207,12 @@ def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
     for wid in mocks - registry.CHROME:
         assert manifest[wid]["name"].startswith("MOCK — not built yet"), wid
     assert not manifest["adv_context_bar"]["name"].startswith("MOCK")
-    # The header's symbol drives the real widgets that take a symbol.
-    symbol = [g for g in app_["groups"] if g["paramName"] == "symbol"][0]
-    assert {"portfolio_cost_basis", "pi_equity_key_stats"} <= set(symbol["widgetIds"])
+    # The header's symbol drives the real ticker-type widgets via a ticker group.
+    (ticker,) = [g for g in app_["groups"] if g["type"] == "ticker"]
+    assert {"pi_equity_key_stats", "tt_signal_card"} <= set(ticker["widgetIds"])
+    assert "portfolio_cost_basis" not in ticker["widgetIds"]
+    symbol = [g for g in app_["groups"] if g.get("paramName") == "symbol"][0]
+    assert set(symbol["widgetIds"]) <= set(manifest)
 
 
 def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
@@ -225,7 +228,7 @@ def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
     group = [
         g
         for g in client.get("/apps.json").json()[0]["groups"]
-        if g["paramName"] == "pdf_anchor"
+        if g.get("paramName") == "pdf_anchor"
     ][0]
     assert {"adv_doc_review", "adv_doc_evidence"} <= set(group["widgetIds"])
     rows = client.get("/w/adv_doc_review").json()

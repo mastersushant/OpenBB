@@ -592,8 +592,8 @@ def doc_dups(_: Params) -> list[dict[str, Any]]:
     "adv_doc_review",
     "Field Review (side-by-side)",
     "table",
-    24,
-    10,
+    22,
+    16,
     sub="Documents & Review",
     desc="Extracted vs currently accepted value per field, with page anchor and "
     "confidence. Low-confidence fields are never accepted silently.",
@@ -637,8 +637,8 @@ def doc_review(_: Params) -> list[dict[str, Any]]:
     "adv_doc_evidence",
     "Evidence Viewer (source PDF)",
     "pdf",
+    18,
     16,
-    14,
     sub="Documents & Review",
     params=(*CTX, "pdf_anchor"),
     desc="The synthetic source document at the cited page, with the extracted "

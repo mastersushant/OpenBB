@@ -83,12 +83,33 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
 
   const setParam = useCallback(
     (param: string, value: string) => {
+      const store = useAppStore.getState();
       const group = groupOf(param);
-      if (!group || group.value === value) return;
-      useAppStore.getState().updateGroup(dashboardId, group.id, { ...group, value } as any);
+      if (group && group.value !== value) {
+        store.updateGroup(dashboardId, group.id, { ...group, value } as any);
+      }
+      if (param !== "symbol") return;
+      // Real widgets with a ticker-type symbol param are linked through ticker
+      // groups (value is a ticker object); keep them on the header's symbol.
+      for (const g of (data?.groups ?? []) as any[]) {
+        if (g?.type === "ticker" && g.value?.symbol !== value) {
+          store.updateGroup(dashboardId, g.id, {
+            ...g,
+            value: { ...(g.value ?? {}), symbol: value, id: value },
+          });
+        }
+      }
     },
-    [dashboardId, groupOf],
+    [dashboardId, groupOf, data?.groups],
   );
+
+  // Align ticker groups with the header symbol once the dashboard loads.
+  const symbolValue = groupOf("symbol")?.value;
+  useEffect(() => {
+    if (active && typeof symbolValue === "string" && symbolValue) {
+      setParam("symbol", symbolValue);
+    }
+  }, [active, symbolValue, setParam]);
 
   // Hide the per-widget numbered group badges while the header is shown.
   useEffect(() => {
