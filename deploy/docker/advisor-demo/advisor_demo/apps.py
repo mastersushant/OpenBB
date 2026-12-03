@@ -59,27 +59,28 @@ PORTFOLIO, PI = "Portfolio", "Portfolio Intelligence"
 # Marker: the widget's `symbol` is a ticker-type param, linked through a
 # Workspace ticker group that the context header keeps on its symbol.
 TICKER = ("ticker",)
+# Portfolio :6902 params, by their own names in that backend's widgets.json.
+# `owner`, `account` and `symbol` are endpoint-type params (options from
+# /portfolio/get_owners, get_accounts, get_symbols); `snapshot_date` is a date.
+# The overlay header maps onto them: household -> owner, account scope ->
+# account, as-of -> snapshot_date, symbol -> symbol (see REAL_PARAM_GROUPS).
+OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_symbol"
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
-# Only the symbol of Portfolio Intelligence widgets (ticker-type) follows the
-# header. Not driven by the header: Portfolio :6902 widgets (`owner`,
-# `account`, `snapshot_date`, and an endpoint-type `symbol` that a param group
-# cannot bind) and PI `account_id`: the synthetic household, scope and as-of
-# values do not map to real owners, accounts or dates.
 REAL: dict[str, Real] = {
-    "portfolio_positions": Real(PORTFOLIO, 40, 18),
-    "portfolio_summary": Real(PORTFOLIO, 40, 15),
-    "portfolio_allocation": Real(PORTFOLIO, 20, 12),
-    "portfolio_cost_basis": Real(PORTFOLIO, 40, 18),
-    "portfolio_tax_summary": Real(PORTFOLIO, 40, 12),
-    "portfolio_performance": Real(PORTFOLIO, 20, 15),
+    "portfolio_positions": Real(PORTFOLIO, 40, 18, (OWNER, ACCOUNT, SNAPSHOT)),
+    "portfolio_summary": Real(PORTFOLIO, 40, 15, (OWNER, ACCOUNT)),
+    "portfolio_allocation": Real(PORTFOLIO, 20, 12, (OWNER,)),
+    "portfolio_cost_basis": Real(PORTFOLIO, 40, 18, (EP_SYMBOL, ACCOUNT)),
+    "portfolio_tax_summary": Real(PORTFOLIO, 40, 12, (OWNER,)),
+    "portfolio_performance": Real(PORTFOLIO, 20, 15, (OWNER,)),
     "portfolio_snapshots": Real(PORTFOLIO, 40, 12),
     "espp_purchases": Real(PORTFOLIO, 40, 15),
-    "stock_fundamentals": Real(PORTFOLIO, 20, 14),
-    "stock_valuation": Real(PORTFOLIO, 20, 14),
-    "stock_technicals": Real(PORTFOLIO, 20, 10),
-    "stock_decision": Real(PORTFOLIO, 20, 10),
-    "stock_relative": Real(PORTFOLIO, 40, 16),
+    "stock_fundamentals": Real(PORTFOLIO, 20, 14, (EP_SYMBOL,)),
+    "stock_valuation": Real(PORTFOLIO, 20, 14, (EP_SYMBOL,)),
+    "stock_technicals": Real(PORTFOLIO, 20, 10, (EP_SYMBOL,)),
+    "stock_decision": Real(PORTFOLIO, 20, 10, (EP_SYMBOL,)),
+    "stock_relative": Real(PORTFOLIO, 40, 16, (EP_SYMBOL,)),
     "pi_alerts_panel": Real(PI, 30, 10),
     "pi_event_calendar": Real(PI, 30, 12),
     "pi_news_ribbon": Real(PI, 30, 10),
@@ -97,7 +98,7 @@ REAL: dict[str, Real] = {
     "pi_equity_financial_charts": Real(PI, 40, 10, TICKER),
     "pi_peer_multiples": Real(PI, 30, 10, TICKER),
     "tt_engine_status": Real(PI, 20, 8),
-    "tt_scan_table": Real(PI, 30, 12),
+    "tt_scan_table": Real(PI, 30, 12, TICKER),
     "tt_segment_movers": Real(PI, 20, 8),
     "tt_signal_card": Real(PI, 15, 8, TICKER),
     "tt_plan_card": Real(PI, 15, 8, TICKER),
@@ -113,6 +114,35 @@ REAL: dict[str, Real] = {
     "pi_backtest_button": Real(PI, 16, 6),
     "pi_provider_health": Real(PI, 40, 7),
     "pi_data_provenance": Real(PI, 40, 3),
+}
+
+# Real widgets whose params the header cannot drive, with the reason. They
+# stay independent (each keeps its own param control and default).
+UNMAPPED_REAL: dict[str, str] = {
+    **{
+        wid: "PI account_id (text; a PI paper/analysis account, not a header field)"
+        for wid in (
+            "pi_xray_sector",
+            "pi_xray_country",
+            "pi_lookthrough_top25",
+            "pi_concentration_gauge",
+            "pi_event_calendar",
+            "pi_risk_dashboard",
+            "pi_paper_blotter",
+            "pi_paper_performance",
+            "pi_paper_perf_kpis",
+            "pi_news_ribbon",
+            "pi_alerts_panel",
+            "pi_backtest_button",
+        )
+    },
+    "pi_brinson_attribution": "window and benchmark_symbol (no header field)",
+    "portfolio_snapshots": "no params",
+    "espp_purchases": "no params",
+    "tt_engine_status": "no params",
+    "tt_segment_movers": "no params",
+    "pi_provider_health": "no params",
+    "pi_data_provenance": "no params",
 }
 
 CTX_BAR = "adv_context_bar"
@@ -329,15 +359,38 @@ TABS: list[tuple[str, str, list[str]]] = [
     ),
 ]
 
+# Hide-amounts is NOT here: it is a per-device display preference held by the
+# overlay (localStorage, keyed by user), never shared dashboard state.
 SHARED_PARAMS = (
     "household_id",
     "account_scope",
     "as_of",
     "scenario",
-    "hide_amounts",
     "symbol",
     "pdf_anchor",
 )
+
+# Groups linking the real Portfolio widgets' own params, which the header
+# drives through its mapping (overlay AdvisorContextHeader.tsx, REAL_TARGETS):
+# marker -> (group name, Workspace group type, real param name, default).
+# Owner and account start empty: the header picks the first owner from the
+# backend's owners endpoint at runtime, so no real value is ever in apps.json.
+REAL_PARAM_GROUPS: dict[str, tuple[str, str, str, str]] = {
+    OWNER: ("Owner", "endpointParam", "owner", ""),
+    ACCOUNT: ("Account", "endpointParam", "account", ""),
+    SNAPSHOT: (
+        "Snapshot date",
+        "param",
+        "snapshot_date",
+        PARAM_SPECS["as_of"]["value"],
+    ),
+    EP_SYMBOL: (
+        "Symbol (Portfolio)",
+        "endpointParam",
+        "symbol",
+        PARAM_SPECS["symbol"]["value"],
+    ),
+}
 
 
 def _size(wid: str) -> tuple[int, int]:
@@ -408,14 +461,30 @@ def build_apps() -> list[dict[str, Any]]:
                 "widgetIds": tickers,
             }
         )
+    for marker, (gname, gtype, param, default) in REAL_PARAM_GROUPS.items():
+        members = sorted(w for w in used if marker in _params(w))
+        if not members:
+            continue
+        group_of[marker] = gname
+        groups.append(
+            {
+                "name": gname,
+                "type": gtype,
+                "paramName": param,
+                "defaultValue": default,
+                "widgetIds": members,
+            }
+        )
     tab_objs: dict[str, Any] = {}
     for tid, tname, ids in TABS:
         layout = _pack(ids)
         for item in layout:
             params = _params(item["i"])
-            item["groups"] = [
-                group_of[p] for p in SHARED_PARAMS if p in params and p in group_of
-            ] + ([TICKER_GROUP] if "ticker" in params else [])
+            item["groups"] = (
+                [group_of[p] for p in SHARED_PARAMS if p in params and p in group_of]
+                + ([TICKER_GROUP] if "ticker" in params else [])
+                + [group_of[m] for m in REAL_PARAM_GROUPS if m in params]
+            )
         tab_objs[tid] = {"id": tid, "name": tname, "layout": layout}
     return [
         {

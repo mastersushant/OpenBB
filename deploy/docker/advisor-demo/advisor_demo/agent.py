@@ -27,10 +27,13 @@ from collections.abc import Iterator
 from typing import Any
 
 from . import data
+from .registry import PARAM_SPECS
+from .widgets import REGISTRY
 
 AGENT_ID = "advisor_demo_agent"
 WIDGET_DATA_FUNCTIONS = ("get_widget_data", "get_extra_widget_data")
 SHARED_KEYS = ("household_id", "account_scope", "as_of", "scenario", "symbol")
+CONTEXT_BAR = "adv_context_bar"
 
 
 def agents_manifest() -> dict[str, Any]:
@@ -71,6 +74,47 @@ def _widget_params(widget: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def header_context(
+    primary: list[dict[str, Any]],
+    in_view: list[dict[str, Any]],
+    everything: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Return the context header's current values (the single shared source).
+
+    The header writes the app's linked parameter groups; the context bar (on
+    every tab, carrying every header param) and the other mocks served here
+    are the widgets linked to those groups. Real widgets from other backends
+    are never read for shared context: their params may be stale defaults
+    (a ticker param still on its own default, a widget on a hidden tab).
+    The rendered context bar comes first, then other linked mocks in view.
+    """
+
+    def rank(widget: dict[str, Any]) -> int | None:
+        wid = widget.get("widget_id")
+        if wid not in REGISTRY:
+            return None
+        bar = wid == CONTEXT_BAR
+        if widget in in_view:
+            return 0 if bar else 2
+        if widget in primary:
+            return 1 if bar else 3
+        return 4 if bar else 5
+
+    ranked = sorted(
+        (r, i, w)
+        for i, w in enumerate(primary + in_view + everything)
+        if (r := rank(w)) is not None
+    )
+    shared: dict[str, Any] = {}
+    for _rank, _i, widget in ranked:
+        for key in SHARED_KEYS:
+            if key not in shared and widget["params"].get(key) not in (None, ""):
+                shared[key] = widget["params"][key]
+    for key in SHARED_KEYS:
+        shared.setdefault(key, PARAM_SPECS[key]["value"])
+    return shared
+
+
 def view_context(request: dict[str, Any]) -> dict[str, Any]:
     """Summarise the app, tab, shared context and widgets in view."""
     state = request.get("workspace_state") or {}
@@ -101,15 +145,13 @@ def view_context(request: dict[str, Any]) -> dict[str, Any]:
         w for w in secondary_b if not tab_widget_uuids or w["uuid"] in tab_widget_uuids
     ]
 
-    shared: dict[str, Any] = {}
-    for widget in primary_b + in_view + secondary_b:
-        for key in SHARED_KEYS:
-            if key not in shared and widget["params"].get(key) not in (None, ""):
-                shared[key] = widget["params"][key]
-    shared.setdefault("household_id", data.DEFAULT_HOUSEHOLD)
-    shared.setdefault("as_of", data.DEFAULT_AS_OF)
-    shared.setdefault("scenario", "baseline")
-    shared.setdefault("account_scope", "all")
+    shared = header_context(primary_b, in_view, secondary_b)
+    # Fetch every requested widget on the header's values, so a real widget
+    # with a stale param (e.g. a ticker still on its default) cannot disagree.
+    for widget in primary_b + secondary_b:
+        for key, value in shared.items():
+            if key in widget["params"]:
+                widget["params"][key] = value
 
     tab_names = {
         str(t.get("tab_id")): t.get("tab_name") or t.get("tab_id")
@@ -266,7 +308,8 @@ def _canned_answer(
     lines = [
         f"You're on **{view.get('app')} > {view.get('tab')}** for Household: "
         f"**{household}**, as of **{shared.get('as_of')}** (scope: "
-        f"{shared.get('account_scope')}, scenario: {scenario}).\n\n",
+        f"{shared.get('account_scope')}, scenario: {scenario}, symbol: "
+        f"{shared.get('symbol')}).\n\n",
         f"I received the full data of {len(received)} widgets: {names}.\n\n",
     ]
     q = question.lower()

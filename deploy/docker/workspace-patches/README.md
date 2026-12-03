@@ -27,12 +27,25 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
     While it is shown, it hides the per-widget numbered group badges
     (`._group-dropdown-trigger`). It holds the Advanced switch and the privacy
     display controls:
-    - hide-amounts is ON by default below 1024 px, unless the user chose
-      otherwise this session;
+    - hide-amounts is a per-device, per-browser preference (`amounts.ts`):
+      `localStorage` keyed by the signed-in user, never dashboard state. With
+      no choice on this device it is ON below 1024 px and OFF at or above
+      1024 px; an explicit toggle overrides that default on this device only.
+      The mocks' `hide_amounts` query param is rewritten on the way out
+      (`window.fetch`) and a change triggers Workspace's `refreshQuery`;
     - an inactivity lock blurs the screen, with a configurable timeout
       (default 15 minutes) and a "Lock now" button.
 
     Both privacy controls are labelled as display controls, not authorization.
+
+    It also drives the real Portfolio (:6902) widgets' own params
+    (`REAL_TARGETS`): household -> `owner`, account scope -> `account`,
+    as-of -> `snapshot_date`, symbol -> `symbol` (endpoint groups from
+    `apps.json`), plus the PI ticker group. Owner and account options are
+    fetched at runtime from the backend's options endpoints with that
+    backend's own headers; the default owner is the first one returned.
+    Real values are never written into `apps.json`.
+  - `amounts.ts`: the per-device hide-amounts preference.
   - `store.ts`: the persisted UI state (`advisor-ui` in localStorage).
   - `pdfAnchor.ts`: the `pdf_anchor` parser.
   - `crossBackend.ts`: the cross-backend widget resolver.

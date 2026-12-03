@@ -182,9 +182,11 @@ def test_one_app_with_advanced_tabs_behind_the_switch(client, manifest):
         "account_scope",
         "as_of",
         "scenario",
-        "hide_amounts",
         "pdf_anchor",
     }
+    # Hide-amounts is a per-device display preference (overlay, localStorage),
+    # never shared dashboard state, so no group links it.
+    assert "hide_amounts" not in {g.get("paramName") for g in app_["groups"]}
     for group in app_["groups"]:
         assert set(group["widgetIds"]) <= known, group
     for tab in tabs:
@@ -211,8 +213,63 @@ def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
     (ticker,) = [g for g in app_["groups"] if g["type"] == "ticker"]
     assert {"pi_equity_key_stats", "tt_signal_card"} <= set(ticker["widgetIds"])
     assert "portfolio_cost_basis" not in ticker["widgetIds"]
-    symbol = [g for g in app_["groups"] if g.get("paramName") == "symbol"][0]
+    symbol = [
+        g
+        for g in app_["groups"]
+        if g.get("paramName") == "symbol" and g["type"] == "param"
+    ][0]
     assert set(symbol["widgetIds"]) <= set(manifest)
+
+
+# Real widgets' params as their own widgets.json on :6902 / :6120 declares them
+# (names and types only; checked against the live backends on 2026-12-03).
+REAL_PARAMS = {
+    "portfolio_positions": {"owner": "endpoint", "account": "endpoint"},
+    "portfolio_summary": {"owner": "endpoint", "account": "endpoint"},
+    "portfolio_allocation": {"owner": "endpoint"},
+    "portfolio_cost_basis": {"symbol": "endpoint", "account": "endpoint"},
+    "portfolio_tax_summary": {"owner": "endpoint"},
+    "portfolio_performance": {"owner": "endpoint"},
+    "stock_fundamentals": {"symbol": "endpoint"},
+    "stock_decision": {"symbol": "endpoint"},
+    "tt_scan_table": {"symbol": "ticker"},
+}
+
+
+def test_header_drives_real_widgets_by_their_own_param_names(client):
+    app_ = client.get("/apps.json").json()[0]
+    groups = {
+        (g["type"], g.get("paramName")): g
+        for g in app_["groups"]
+        if g["type"] != "ticker"
+    }
+    owner = groups[("endpointParam", "owner")]
+    account = groups[("endpointParam", "account")]
+    as_of = groups[("param", "snapshot_date")]
+    ep_symbol = groups[("endpointParam", "symbol")]
+    # The overlay maps the header onto these groups at runtime; the default
+    # owner is never baked into the app (it comes from the owners endpoint).
+    assert owner["defaultValue"] == "" and account["defaultValue"] == ""
+    assert as_of["defaultValue"] == data.DEFAULT_AS_OF
+    assert ep_symbol["defaultValue"] == registry.PARAM_SPECS["symbol"]["value"]
+    (ticker,) = [g for g in app_["groups"] if g["type"] == "ticker"]
+    for wid, params in REAL_PARAMS.items():
+        for name, ptype in params.items():
+            if ptype == "ticker":
+                assert wid in ticker["widgetIds"], wid
+            else:
+                group = groups[("endpointParam", name)]
+                assert wid in group["widgetIds"], (wid, name)
+    assert "portfolio_positions" in as_of["widgetIds"]
+    # A widget's layout entry joins exactly the groups of the params it has.
+    layout = {i["i"]: i for t in app_["tabs"].values() for i in t["layout"]}
+    assert set(layout["portfolio_positions"]["groups"]) == {
+        owner["name"],
+        account["name"],
+        as_of["name"],
+    }
+    assert set(layout["stock_decision"]["groups"]) == {ep_symbol["name"]}
+    assert "pi_xray_sector" in apps.UNMAPPED_REAL
 
 
 def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
@@ -410,6 +467,93 @@ def test_agent_answers_from_full_widget_values_and_shows_them(client):
     assert widget["params"]["private_note"] == "1,234,567.89"
     cites = [d for e, d in events if e == "copilotCitationCollection"][0]["citations"]
     assert cites[0]["source_info"]["widget_id"] == "adv_pf_concentration"
+
+
+def _header_symbol_payload() -> dict:
+    """Build a request: a real ticker widget on stale AAPL first, header on NVDA."""
+    payload = _query_payload()
+    bar, real, other_tab = (f"{n}2222222-2222-2222-2222-222222222222" for n in "abc")
+
+    def param(name, value, ptype="text"):
+        return {"name": name, "type": ptype, "description": "", "current_value": value}
+
+    ctx = [
+        param("household_id", "demo-single"),
+        param("account_scope", "taxable"),
+        param("as_of", "2026-10-31"),
+        param("scenario", "rsu_sale"),
+        param("hide_amounts", "show"),
+        param("symbol", "NVDA"),
+    ]
+    payload["widgets"]["primary"].insert(
+        0,
+        {
+            "uuid": real,
+            "origin": "Portfolio Intelligence",
+            "widget_id": "pi_equity_key_stats",
+            "name": "Key Stats",
+            "description": "",
+            "params": [param("symbol", "AAPL", "ticker")],
+        },
+    )
+    payload["widgets"]["secondary"] = [
+        {
+            "uuid": other_tab,
+            "origin": "Portfolio Intelligence",
+            "widget_id": "tt_signal_card",
+            "name": "Signal",
+            "description": "",
+            "params": [param("symbol", "AAPL", "ticker")],
+        },
+        {
+            "uuid": bar,
+            "origin": "Advisor Demo (synthetic)",
+            "widget_id": "adv_context_bar",
+            "name": "Context & Trust Bar",
+            "description": "",
+            "params": ctx,
+        },
+    ]
+    tab = payload["workspace_state"]["current_dashboard_info"]["tabs"][0]
+    tab["widgets"] += [{"widget_uuid": bar}, {"widget_uuid": real}]
+    return payload
+
+
+def test_agent_shared_context_comes_from_the_header_not_real_widgets(client):
+    events = _events(client.post("/v1/query", json=_header_symbol_payload()).text)
+    call = events[1][1]
+    shared = call["extra_state"]["advisor_view"]["shared_context"]
+    # The context header's values (carried by the context bar) win over a real
+    # widget's stale ticker, even when that widget is listed first.
+    assert shared == {
+        "household_id": "demo-single",
+        "account_scope": "taxable",
+        "as_of": "2026-10-31",
+        "scenario": "rsu_sale",
+        "symbol": "NVDA",
+    }
+    # And every widget the agent asks Workspace for is fetched on that symbol.
+    by_id = {s["id"]: s for s in call["input_arguments"]["data_sources"]}
+    assert by_id["pi_equity_key_stats"]["input_args"]["symbol"] == "NVDA"
+    assert by_id["adv_pf_concentration"]["input_args"]["household_id"] == "demo-single"
+
+
+def test_agent_answer_names_the_header_symbol(client):
+    first = _events(client.post("/v1/query", json=_header_symbol_payload()).text)
+    call = first[1][1]
+    follow = _follow_up(call, [{"items": [{"content": "[]"}]}] * 3)
+    text = "".join(
+        d["delta"]
+        for e, d in _events(client.post("/v1/query", json=follow).text)
+        if e == "copilotMessageChunk"
+    )
+    assert "symbol: NVDA" in text
+    assert "AAPL" not in text.split("```json", 1)[0]
+
+
+def test_context_bar_carries_the_header_symbol_hidden(full_manifest):
+    params = {p["paramName"]: p for p in full_manifest["adv_context_bar"]["params"]}
+    assert params["symbol"]["show"] is False
 
 
 def test_agent_rejects_empty_messages(client):

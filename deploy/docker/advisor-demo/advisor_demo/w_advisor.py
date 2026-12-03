@@ -63,9 +63,11 @@ def _holdings(p: Params) -> list[dict[str, Any]]:
     40,
     3,
     sub="Chrome",
+    params=CTX_SYM,
     desc="Always-visible household, account scope, as-of date, scenario, coverage, "
     "freshness and reviewed-state badges. Set the context once in the app's "
-    "context header; every linked widget follows.",
+    "context header; every linked widget follows. It carries every header value "
+    "(symbol included, hidden), so the assistant reads the shared context here.",
 )
 def context_bar(p: Params) -> str:
     scen = data.SCENARIOS.get(p["scenario"], p["scenario"])
@@ -74,7 +76,8 @@ def context_bar(p: Params) -> str:
     mask = " · 🙈 amounts hidden" if hidden(p) else ""
     return (
         f"**{household_name(p)}** · Accounts: {data.ACCOUNT_SCOPES.get(p['account_scope'])}"
-        f" · **As of {p['as_of']}** · Scenario: {scen}{hypo}{mask}  \n"
+        f" · **As of {p['as_of']}** · Scenario: {scen}{hypo} · Symbol: {p['symbol']}"
+        f"{mask}  \n"
         f"Coverage: {cov} · Freshness: 🟢 6 fresh 🟠 1 stale ⚪ 1 unknown · "
         "Reviewed: ✅ 7 reviewed, 🔶 2 unreviewed · Route: 🔒 local/private · "
         "`SYNTHETIC DEMO DATA`"

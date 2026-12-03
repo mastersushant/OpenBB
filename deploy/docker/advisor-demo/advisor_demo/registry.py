@@ -129,7 +129,7 @@ class Widget:
     def _param(self, name: str) -> dict[str, Any]:
         """Param spec; shared context is edited only in the context header."""
         spec = dict(PARAM_SPECS[name])
-        if name in CTX:
+        if name in CTX or self.id in CHROME:
             spec["show"] = False
         return spec
 
