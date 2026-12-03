@@ -49,7 +49,10 @@ streaming) pass through. The Workspace frontend gets
 `WORKSPACE_BACKEND_URL=https://$OPENBB_PUBLIC_HOST/api/workspace`, and
 `init_secrets.py` re-syncs `FRONTENDURL`, `SELFURL`, `PROURL` and
 `BACKEND_CORS_ORIGINS` in `workspace/backend.env` to the HTTPS origin on
-every run (the secrets in that file are left alone).
+every run (the secrets in that file are left alone). The backend refuses
+requests without an allowed `Origin`, which browsers omit on same-origin
+GETs, so the gateway adds `Origin: https://$OPENBB_PUBLIC_HOST` only to
+`/api/workspace` requests the browser marks `Sec-Fetch-Site: same-origin`.
 
 TLS comes from Caddy's private local CA (`tls internal`). Its key lives only
 in the `openbb-gateway-data` volume (backed up with the other volumes, never
@@ -230,7 +233,11 @@ reported. A connection with the same URL is reused; one that it did not
 create is updated in place only if its name or header differs. A
 connection or agent still saved under the old plain-HTTP URL
 (`http://$OPENBB_PUBLIC_HOST:<port>`) is moved to the gateway URL in place
-(same UUID). Other connections are never touched. No credential or token is printed.
+(same UUID). Other connections are never touched. Saved dashboards store
+each widget's absolute backend URL, so the seed also rewrites the admin's
+owned dashboards that still contain an old `http://$OPENBB_PUBLIC_HOST:<port>`
+URL to the gateway URL (counts only are printed). A browser tab left open
+from before the switch can save its old copy back; reload such tabs. No credential or token is printed.
 
 CORS: behind the gateway the browser calls every backend same-origin.
 openbb-api and portfolio-api allow any origin (no credentials);

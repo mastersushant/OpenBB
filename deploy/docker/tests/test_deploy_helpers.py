@@ -370,8 +370,13 @@ def test_caddyfile_routes_every_backend_with_internal_tls():
         ("/openbb/*", "openbb-api:6900"),
         ("/advisor-demo/*", "advisor-demo:6130"),
     ):
-        block = caddyfile.split(f"handle_path {prefix} {{", 1)[1].split("}", 1)[0]
+        block = caddyfile.split(f"handle_path {prefix} {{", 1)[1]
+        block = block.split("\n\t}\n", 1)[0]
         assert f"reverse_proxy {upstream}" in block, prefix
+    # same-origin GETs carry no Origin; the backend needs one (browser only)
+    ws = caddyfile.split("handle_path /api/workspace/* {", 1)[1].split("\n\t}\n")[0]
+    assert "header Sec-Fetch-Site same-origin" in ws and "not header Origin *" in ws
+    assert "request_header @sameorigin Origin https://{$OPENBB_PUBLIC_HOST}" in ws
     assert "reverse_proxy mcp-server:8001" in caddyfile
     # case-insensitive matching: a /mcp* prefix would hijack /McpTools*.js
     assert "@mcp path /mcp /mcp/*" in caddyfile and "handle @mcp {" in caddyfile

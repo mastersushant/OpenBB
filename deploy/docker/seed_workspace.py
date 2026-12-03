@@ -28,7 +28,9 @@ For every backend this stack serves, the script:
 
 It also registers each custom agent holder (``agents.json``) through
 ``PUT /pro/custom-copilot`` when no holder with that URL exists, so the
-right-side copilot panel lists it.
+right-side copilot panel lists it. Finally it rewrites the admin's saved
+dashboards that still reference a backend's old plain-HTTP URL to the
+gateway URL (``POST /pro/dash/sync``), printing counts only.
 
 It logs in as the Workspace admin from
 ``$OPENBB_ENV_DIR/workspace/admin-credentials.json`` with the ``excel`` login
@@ -42,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -427,7 +430,50 @@ def seed(env: dict[str, str], env_dir: Path, wait: int) -> int:
             failures += 1
             print(f"seed: ERROR {backend['name']} not listed after saving")
     failures += seed_agents(api, settings, build_agents(env, generated))
+    migrate_dashboards(api, settings, {b["legacy_url"]: b["url"] for b in desired})
     return failures
+
+
+def rewrite_legacy_urls(content: Any, mapping: dict[str, str]) -> tuple[Any, int]:
+    """Replace each legacy URL prefix in ``content`` with its gateway URL.
+
+    Matches the exact ``http://host:port`` prefix (host case-insensitive),
+    followed by ``/``, ``?``, ``#`` or the end of the string, so another port
+    or host is never touched. Returns (new content, replacements).
+    """
+    text = json.dumps(content)
+    total = 0
+    for legacy, new in mapping.items():
+        pattern = re.compile(re.escape(legacy) + r'(?=[/?#"])', re.IGNORECASE)
+        text, count = pattern.subn(new.replace("\\", "\\\\"), text)
+        total += count
+    return (json.loads(text) if total else content), total
+
+
+def migrate_dashboards(
+    api: dict[str, str], settings: dict[str, str], mapping: dict[str, str]
+) -> int:
+    """Point the admin's saved dashboards at the gateway URLs (#1486 F1).
+
+    A dashboard stores each widget's absolute backend URL, so dashboards
+    created before the gateway kept calling the closed plain-HTTP ports.
+    Only owned dashboards that contain a legacy URL are rewritten; nothing
+    else in them changes. Prints counts only. Returns the number migrated.
+    """
+    url = f"{settings['backend_url']}/pro/dash/sync"
+    owned = (_request("GET", url, api) or {}).get("owned") or {}
+    items: dict[str, Any] = {}
+    for dash_id, dash in owned.items():
+        content = (dash or {}).get("content")
+        if not isinstance(content, dict):
+            continue
+        new, count = rewrite_legacy_urls(content, mapping)
+        if count:
+            items[str(dash_id)] = new
+    if items:
+        _request("POST", url, api, {"items": items})
+    print(f"seed: migrated {len(items)} dashboard(s) to the gateway URLs")
+    return len(items)
 
 
 def main(argv: list[str] | None = None) -> int:

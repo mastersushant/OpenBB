@@ -32,6 +32,15 @@
 	tls internal
 
 	handle_path /api/workspace/* {
+		# The Workspace backend rejects requests without an allowed Origin
+		# header, but browsers omit Origin on same-origin GETs (the frontend
+		# and backend now share this origin). Add it only when the browser
+		# itself says the request is same-origin; auth stays the bearer token.
+		@sameorigin {
+			not header Origin *
+			header Sec-Fetch-Site same-origin
+		}
+		request_header @sameorigin Origin https://{$OPENBB_PUBLIC_HOST}
 		reverse_proxy workspace-backend:8000
 	}
 	handle_path /portfolio-api/* {

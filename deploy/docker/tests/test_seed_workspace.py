@@ -196,6 +196,8 @@ class FakeWorkspace:
         self.copilots: list[dict] = []
         self.posts = 0
         self.logins = []
+        self.dashboards: dict[str, dict] = {}
+        self.dashboard_posts: list[list[str]] = []
 
     def __call__(self, method, url, headers=None, body=None):  # noqa: PLR0911
         if url.endswith("/widgets.json"):
@@ -209,6 +211,17 @@ class FakeWorkspace:
             assert body["source"] == "excel"  # keeps the browser session alive
             return {"access_token": "session"}
         assert headers["Authorization"] == "Bearer session"
+        if url.endswith("/pro/dash/sync"):
+            if method == "GET":
+                owned = {
+                    k: {"creator": True, "content": json.loads(json.dumps(v))}
+                    for k, v in self.dashboards.items()
+                }
+                return {"owned": owned, "shared": {}, "entity_shared": {}}
+            assert method == "POST" and set(body) == {"items"}
+            self.dashboard_posts.append(sorted(body["items"]))
+            self.dashboards.update(body["items"])
+            return {"success": True}
         if "/pro/custom-copilot/" in url:
             assert method == "DELETE"
             self.posts += 1
@@ -342,3 +355,47 @@ def test_unreachable_agent_is_skipped_and_counted(env_dir, monkeypatch):
     monkeypatch.setattr(seed_workspace, "_request", no_agent)
     assert seed_workspace.seed({}, env_dir, wait=0) == 1
     assert not fake.copilots
+
+
+# --- #1486 F1: saved dashboards kept pointing at the closed http ports --------
+def test_rewrite_legacy_urls_only_exact_prefixes():
+    mapping = {
+        "http://lanhost.example:6902": "https://lanhost.example/portfolio-api",
+        "http://lanhost.example:6130": "https://lanhost.example/advisor-demo",
+    }
+    content = {
+        "widgets": [
+            {"url": "http://lanhost.example:6902/portfolio/positions?x=1"},
+            {"url": "http://lanhost.example:6902"},
+            {"url": "http://LANHOST.example:6130/w/adv"},
+            {"url": "http://lanhost.example:69020/other"},
+            {"url": "http://elsewhere:6902/x"},
+        ]
+    }
+    new, n = seed_workspace.rewrite_legacy_urls(content, mapping)
+    assert n == 3
+    assert [w["url"] for w in new["widgets"]] == [
+        "https://lanhost.example/portfolio-api/portfolio/positions?x=1",
+        "https://lanhost.example/portfolio-api",
+        "https://lanhost.example/advisor-demo/w/adv",
+        "http://lanhost.example:69020/other",
+        "http://elsewhere:6902/x",
+    ]
+    assert seed_workspace.rewrite_legacy_urls(new, mapping)[1] == 0
+
+
+def test_seed_migrates_owned_dashboards_once(env_dir, monkeypatch, capsys):
+    fake = FakeWorkspace()
+    fake.dashboards = {
+        "d-1": {"data": {"src": "http://lanhost.example:6902/portfolio/tax_summary"}},
+        "d-2": {"data": {"src": "https://lanhost.example/openbb/x"}},
+    }
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.dashboards["d-1"]["data"]["src"] == (
+        "https://lanhost.example/portfolio-api/portfolio/tax_summary"
+    )
+    assert fake.dashboard_posts == [["d-1"]]
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.dashboard_posts == [["d-1"]], "second run must not write"
+    assert "migrated 1 dashboard" in capsys.readouterr().out
