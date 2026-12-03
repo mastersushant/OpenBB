@@ -234,6 +234,37 @@ services:
       retries: 3
       start_period: 180s
 
+  # --- Advisor UX demo (synthetic data + mock agent; no secrets, no DB) ---
+  # Registered in Workspace as a data connector and a custom agent by
+  # advisor-demo/register_workspace.py. Browser calls it directly, so CORS
+  # allows only the Workspace origin.
+  advisor-demo:
+    image: openbb-advisor-demo:${OPENBB_RELEASE:?set by compose.sh}
+    container_name: openbb-advisor-demo
+    build:
+      context: advisor-demo
+      dockerfile: Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    environment:
+      ADVISOR_DEMO_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+    ports:
+      - "0.0.0.0:6130:6130"
+    networks:
+      - openbb-net
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6130/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
   # --- OpenBB Workspace (pinned third_party/workspace, built as-is) -------
   workspace-redis:
     image: redis:7-alpine

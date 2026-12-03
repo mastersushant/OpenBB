@@ -40,6 +40,7 @@ def test_urls_use_public_host_from_generated_env():
         "http://lanhost.example:6900",
         "http://lanhost.example:6902",
         "http://lanhost.example:6120",
+        "http://lanhost.example:6130",
     ]
     # probes go to this host, never to the public name
     assert all(b["local_url"].startswith("http://127.0.0.1:") for b in backends)
@@ -92,9 +93,9 @@ def test_plan_creates_with_stable_uuid():
     desired = seed_workspace.build_backends({}, _generated())
     first = seed_workspace.plan_changes([], desired)
     second = seed_workspace.plan_changes([], desired)
-    assert [a for a, _, _ in first] == ["create"] * 3
+    assert [a for a, _, _ in first] == ["create"] * 4
     assert [u for _, u, _ in first] == [u for _, u, _ in second]
-    assert len({u for _, u, _ in first}) == 3
+    assert len({u for _, u, _ in first}) == 4
 
 
 def test_plan_reuses_existing_url_and_detects_changes():
@@ -130,6 +131,7 @@ def test_plan_reuses_existing_url_and_detects_changes():
         ("unchanged", "u-1"),
         ("update", "u-2"),
         ("update", "u-3"),
+        ("create", seed_workspace.source_uuid("http://lanhost.example:6130")),
     ]
 
 
@@ -138,6 +140,7 @@ class FakeWorkspace:
 
     def __init__(self):
         self.sources: dict[str, dict] = {}
+        self.copilots: list[dict] = []
         self.posts = 0
         self.logins = []
 
@@ -146,11 +149,20 @@ class FakeWorkspace:
             return {"w1": {}, "w2": {}}
         if url.endswith("/apps.json"):
             return [{"name": "App"}]
+        if url.endswith("/agents.json"):
+            return {"demo_agent": {"name": "Demo"}}
         if url.endswith("/pro/login"):
             self.logins.append((headers or {}).get("Origin"))
             assert body["source"] == "excel"  # keeps the browser session alive
             return {"access_token": "session"}
         assert headers["Authorization"] == "Bearer session"
+        if url.endswith("/pro/custom-copilot"):
+            if method == "GET":
+                return list(self.copilots)
+            assert method == "PUT" and body["copilots"] == [] and body["headers"] == {}
+            self.posts += 1
+            self.copilots.append(body)
+            return {"success": True}
         if method == "GET":
             return [{"id": k, **v} for k, v in self.sources.items()]
         self.posts += 1
@@ -174,12 +186,13 @@ def test_seed_twice_is_idempotent(env_dir, monkeypatch, capsys):
     fake = FakeWorkspace()
     monkeypatch.setattr(seed_workspace, "_request", fake)
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
-    assert fake.posts == 3 and len(fake.sources) == 3
+    assert fake.posts == 5 and len(fake.sources) == 4
+    assert [c["url"] for c in fake.copilots] == ["http://lanhost.example:6130"]
     assert fake.logins == ["http://lanhost.example:1420"]
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
-    assert fake.posts == 3, "second run must not write"
+    assert fake.posts == 5, "second run must not write"
     out = capsys.readouterr().out
-    assert out.count("unchanged") == 3
+    assert out.count("unchanged") == 5
     assert FAKE_TOKEN not in out and "session" not in out
 
 
@@ -196,6 +209,7 @@ def test_unreachable_backend_is_skipped_and_reported(env_dir, monkeypatch):
     assert {s["url"] for s in fake.sources.values()} == {
         "http://lanhost.example:6900",
         "http://lanhost.example:6120",
+        "http://lanhost.example:6130",
     }
 
 
@@ -214,3 +228,26 @@ def test_remote_seeds_after_health_in_install_up_and_rollback():
         body = text.split(f"{cmd}() {{", 1)[1].split("\n}\n", 1)[0]
         assert body.index("cmd_health 600") < body.index("seed_workspace"), cmd
     assert "seed) seed_workspace ;;" in text
+
+
+def test_agent_plan_reuses_existing_holder_and_creates_stable_uuid():
+    desired = seed_workspace.build_agents({}, _generated())
+    assert [a["url"] for a in desired] == ["http://lanhost.example:6130"]
+    plan = seed_workspace.plan_agents([], desired)
+    assert plan[0][0] == "create"
+    assert plan == seed_workspace.plan_agents([], desired), "uuid must be stable"
+    existing = [{"uuid": "c-1", "url": "http://LANHOST.example:6130/"}]
+    assert seed_workspace.plan_agents(existing, desired)[0][:2] == ("unchanged", "c-1")
+
+
+def test_unreachable_agent_is_skipped_and_counted(env_dir, monkeypatch):
+    fake = FakeWorkspace()
+
+    def no_agent(method, url, headers=None, body=None):
+        if url.endswith("/agents.json"):
+            raise seed_workspace.SeedError("GET agents.json failed: refused")
+        return fake(method, url, headers, body)
+
+    monkeypatch.setattr(seed_workspace, "_request", no_agent)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 1
+    assert not fake.copilots

@@ -22,6 +22,10 @@ For every backend this stack serves, the script:
   stable UUID derived from the URL. Connections it does not manage are never
   touched.
 
+It also registers each custom agent holder (``agents.json``) through
+``PUT /pro/custom-copilot`` when no holder with that URL exists, so the
+right-side copilot panel lists it.
+
 It logs in as the Workspace admin from
 ``$OPENBB_ENV_DIR/workspace/admin-credentials.json`` with the ``excel`` login
 source, so the owner's browser session is not invalidated. No credential or
@@ -54,6 +58,14 @@ BACKENDS: tuple[tuple[str, str, str, str | None], ...] = (
         "6120",
         "PI_WIDGET_BACKEND_TOKEN",
     ),
+    ("Advisor Demo (synthetic)", "ADVISOR_DEMO_PORT", "6130", None),
+)
+
+# Custom agents (Workspace "custom copilots"): name, port env var, default port.
+# The browser fetches each holder's agents.json itself and refreshes the
+# stored agent list on every load, so only the URL is registered here.
+AGENTS: tuple[tuple[str, str, str], ...] = (
+    ("Advisor Demo agent", "ADVISOR_DEMO_PORT", "6130"),
 )
 
 TIMEOUT = 30
@@ -254,6 +266,67 @@ def login(settings: dict[str, str], credentials_file: Path) -> str:
     return str(token)
 
 
+def build_agents(env: dict[str, str], generated: dict[str, str]) -> list[dict[str, str]]:
+    """Return the desired custom-agent holders, with browser-reachable URLs."""
+    host = settings_from_env(env, generated)["public_host"]
+    out = []
+    for name, port_var, default_port in AGENTS:
+        port = env.get(port_var) or generated.get(port_var) or default_port
+        out.append(
+            {
+                "name": name,
+                "url": f"http://{host}:{port}",
+                "local_url": f"http://127.0.0.1:{port}",
+            }
+        )
+    return out
+
+
+def plan_agents(
+    existing: list[dict[str, Any]], desired: list[dict[str, str]]
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Return (action, uuid, payload) per desired agent holder.
+
+    An existing holder with the same URL is left alone (the browser keeps its
+    agent list current); otherwise one is created with a stable UUID.
+    """
+    known = {normalize_url(str(c.get("url", ""))): c for c in existing}
+    plan = []
+    for agent in desired:
+        current = known.get(normalize_url(agent["url"]))
+        if current is not None:
+            plan.append(("unchanged", str(current.get("uuid")), {"url": agent["url"]}))
+            continue
+        sid = source_uuid(agent["url"] + "#agent")
+        payload = {"uuid": sid, "url": agent["url"], "headers": {}, "copilots": []}
+        plan.append(("create", sid, payload))
+    return plan
+
+
+def seed_agents(
+    api: dict[str, str], settings: dict[str, str], agents: list[dict[str, str]]
+) -> int:
+    """Register custom agents; return the number that failed."""
+    failures = 0
+    reachable = []
+    for agent in agents:
+        try:
+            manifest = _request("GET", f"{agent['local_url']}/agents.json")
+            if not isinstance(manifest, dict) or not manifest:
+                raise SeedError("agents.json is empty or not an object")
+            reachable.append(agent)
+        except SeedError as exc:
+            failures += 1
+            print(f"seed: SKIP agent {agent['name']} ({agent['url']}): {exc}")
+    url = f"{settings['backend_url']}/pro/custom-copilot"
+    existing = _request("GET", url, api) or []
+    for action, _sid, payload in plan_agents(existing, reachable):
+        if action == "create":
+            _request("PUT", url, api, payload)
+        print(f"seed: {action:9} agent {payload['url']}")
+    return failures
+
+
 def seed(env: dict[str, str], env_dir: Path, wait: int) -> int:
     """Register every backend; return the number of backends that failed."""
     generated = read_env_file(env_dir / "generated.env")
@@ -292,6 +365,7 @@ def seed(env: dict[str, str], env_dir: Path, wait: int) -> int:
         if normalize_url(backend["url"]) not in saved:
             failures += 1
             print(f"seed: ERROR {backend['name']} not listed after saving")
+    failures += seed_agents(api, settings, build_agents(env, generated))
     return failures
 
 

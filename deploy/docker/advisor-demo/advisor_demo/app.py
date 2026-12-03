@@ -1,0 +1,85 @@
+"""FastAPI app for the advisor UX demo.
+
+Endpoints: ``/health``, ``/widgets.json``, ``/apps.json``, ``/agents.json``,
+``/v1/query`` (mock agent, SSE) and one ``/w/<widget_id>`` per widget.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from . import agent, apps, widgets
+
+app = FastAPI(title="Advisor UX demo (synthetic)", docs_url=None, redoc_url=None)
+
+_origins = [
+    o.strip()
+    for o in os.environ.get(
+        "ADVISOR_DEMO_ALLOWED_ORIGINS", "http://127.0.0.1:1420,http://localhost:1420"
+    ).split(",")
+    if o.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    """Liveness plus a manifest summary."""
+    return {
+        "status": "ok",
+        "synthetic": True,
+        "widgets": len(widgets.REGISTRY),
+        "apps": len(apps.build_apps()),
+    }
+
+
+@app.get("/widgets.json")
+def widgets_json() -> JSONResponse:
+    """Widget catalogue."""
+    return JSONResponse(widgets.widgets_manifest())
+
+
+@app.get("/apps.json")
+def apps_json() -> JSONResponse:
+    """App templates (curated app plus advanced apps)."""
+    return JSONResponse(apps.build_apps())
+
+
+@app.get("/agents.json")
+def agents_json() -> JSONResponse:
+    """Mock agent descriptor."""
+    return JSONResponse(agent.agents_manifest())
+
+
+@app.post("/v1/query")
+async def query(request: Request) -> StreamingResponse:
+    """Mock agent query: stream a canned context-echo answer."""
+    try:
+        body = json.loads(await request.body() or b"{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="invalid JSON") from exc
+    if not isinstance(body, dict) or not body.get("messages"):
+        raise HTTPException(status_code=422, detail="messages required")
+    return StreamingResponse(agent.stream_answer(body), media_type="text/event-stream")
+
+
+@app.get("/w/{widget_id}")
+def widget_data(widget_id: str, request: Request):
+    """Serve one widget's synthetic data."""
+    spec = widgets.REGISTRY.get(widget_id)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="unknown widget")
+    params = dict(request.query_params)
+    return JSONResponse(spec.render(params))

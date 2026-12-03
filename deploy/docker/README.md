@@ -18,6 +18,7 @@ ours. Never run `docker system|volume|network prune` on the Docker host.
 | Portfolio Intelligence UX | `openbb-portfolio-intel-ux` | 6120 | DB | `GET /health` + DB login |
 | Jobs worker | `openbb-jobs-worker` | - | DB | worker process + DB login |
 | MCP server (streamable HTTP) | `openbb-mcp-server` | 8001 (`/mcp`) | DB | `/mcp` answers + DB login |
+| Advisor UX demo (synthetic) | `openbb-advisor-demo` | 6130 | - | `GET /health` |
 | Workspace frontend | `openbb-workspace` | 1420 | - | nginx `/health` |
 | Workspace backend | `openbb-workspace-backend` | 1421 | - | `GET /health` |
 | Workspace RQ worker | `openbb-workspace-worker` | - | - | worker process |
@@ -156,6 +157,11 @@ the `excel` login source (so the browser session survives), and saves:
 | OpenBB Platform | `http://$OPENBB_PUBLIC_HOST:6900` | - |
 | Portfolio | `http://$OPENBB_PUBLIC_HOST:6902` | - |
 | Portfolio Intelligence | `http://$OPENBB_PUBLIC_HOST:6120` | `Authorization: Bearer $PI_WIDGET_BACKEND_TOKEN` |
+| Advisor Demo (synthetic) | `http://$OPENBB_PUBLIC_HOST:6130` | - |
+
+It also registers the advisor demo's mock agent (`agents.json` at the same
+URL) as a custom agent with `PUT /pro/custom-copilot`, once per URL. The
+browser refreshes the agent list from `agents.json` on every load.
 
 A backend whose `widgets.json` does not load within 120 s is skipped and
 reported. A connection with the same URL is reused; one that it did not
@@ -164,7 +170,17 @@ connections are never touched. No credential or token is printed.
 
 CORS: openbb-api and portfolio-api allow any origin (no credentials);
 portfolio-intel-ux allows exactly `http://$OPENBB_PUBLIC_HOST:1420` and
-`http://$OPENBB_PUBLIC_IP:1420` (`PI_WIDGET_BACKEND_ALLOWED_ORIGINS`).
+`http://$OPENBB_PUBLIC_IP:1420` (`PI_WIDGET_BACKEND_ALLOWED_ORIGINS`), and so
+does advisor-demo (`ADVISOR_DEMO_ALLOWED_ORIGINS`).
+
+## Advisor UX demo (`advisor-demo/`)
+
+A standalone FastAPI app with its own small image (FastAPI + uvicorn only):
+synthetic data for a fictional household, the curated "Personal Financial
+Advisor" app plus six "Advanced" apps, and a mock agent that streams canned
+answers echoing the context Workspace sends (it never calls a model). It has
+no secrets, no DB and no provider access. Tests:
+`python -m pytest deploy/docker/advisor-demo/tests -q`.
 
 ## Deploy (from Git Bash on the owner's PC)
 
