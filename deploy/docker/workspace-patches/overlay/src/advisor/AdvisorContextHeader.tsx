@@ -40,6 +40,17 @@ const REAL_TARGETS: Record<string, string> = {
   as_of: "snapshot_date",
   symbol: "symbol",
 };
+// The Workspace keys an endpoint-param group by its options endpoint's last
+// path segment (e.g. /portfolio/get_owners -> "get_owners"), not by the param
+// name, so match either form (#1486).
+const REAL_GROUP_IDS: Record<string, string[]> = {
+  owner: ["owner", "get_owners"],
+  account: ["account", "get_accounts"],
+  symbol: ["symbol", "get_symbols"],
+};
+function isRealGroupId(groupById: unknown, target: string): boolean {
+  return (REAL_GROUP_IDS[target] ?? [target]).includes(String(groupById ?? ""));
+}
 // Account scope -> words that identify such an account in its option label.
 const SCOPE_WORDS: Record<string, RegExp> = {
   taxable: /individual|joint|brokerage|taxable/i,
@@ -148,7 +159,7 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
   const hasRealGroup = useCallback(
     (name: string) =>
       ((data?.groups ?? []) as any[]).some(
-        (g) => g?.type === "endpointParam" && g.groupById === name,
+        (g) => g?.type === "endpointParam" && isRealGroupId(g.groupById, name),
       ),
     [data?.groups],
   );
@@ -193,7 +204,7 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
       });
       for (const g of (data?.groups ?? []) as any[]) {
         const isReal =
-          g?.groupById === target &&
+          isRealGroupId(g?.groupById, target) &&
           (g.type === "endpointParam" || (g.type === "param" && target !== param));
         if (isReal && g.value !== real) {
           store.updateGroup(dashboardId, g.id, { ...g, value: real });
