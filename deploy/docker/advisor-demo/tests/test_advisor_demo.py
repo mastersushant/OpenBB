@@ -238,6 +238,10 @@ def test_agents_json_declares_streaming_and_dashboard_context(client):
     spec = body[agent.AGENT_ID]
     assert spec["endpoints"]["query"] == "/v1/query"
     assert spec["features"]["streaming"] and spec["features"]["widget-dashboard-select"]
+    # Workspace validates agents.json with zod: an empty `image` fails z.url()
+    # and drops every agent from the holder.
+    assert spec.get("image", "http://x") != ""
+    assert {"name", "description", "endpoints"} <= set(spec)
 
 
 def test_agent_streams_context_echo_with_citations(client):

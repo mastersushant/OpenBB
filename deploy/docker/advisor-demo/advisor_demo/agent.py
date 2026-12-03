@@ -45,7 +45,6 @@ def agents_manifest() -> dict[str, Any]:
                 "citations. It never calls a language model and never receives "
                 "widget values."
             ),
-            "image": "",
             "endpoints": {"query": "/v1/query"},
             "features": {
                 "streaming": True,
