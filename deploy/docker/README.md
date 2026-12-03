@@ -182,6 +182,12 @@ answers echoing the context Workspace sends (it never calls a model). It has
 no secrets, no DB and no provider access. Tests:
 `python -m pytest deploy/docker/advisor-demo/tests -q`.
 
+The Workspace frontend is built with the copilot panel enabled
+(`VITE_AI_COPILOT_ENABLED=true`, OpenBB's hosted copilot off), so custom agents
+show in the right-side panel. The browser loads its agent list at login: after
+the seed first registers an agent, log out and in again (or press Refresh on
+AI > AI Agents) to see it.
+
 ## Deploy (from Git Bash on the owner's PC)
 
 ```bash
