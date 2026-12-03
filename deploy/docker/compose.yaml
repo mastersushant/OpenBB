@@ -326,6 +326,10 @@ services:
     environment:
       REDIS_HOST: workspace-redis
       HOME: /home/appuser
+      # Its loguru setup re-routes uvicorn.access at LOG_LEVEL even with
+      # --no-access-log, so request lines (query strings) only stay out of
+      # the docker log at WARNING (#1486 F2).
+      LOG_LEVEL: WARNING
     # A fresh named volume is root-owned; hand it to appuser (uid 1000), then
     # drop privileges for migrations and the API server.
     user: "0:0"

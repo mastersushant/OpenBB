@@ -46,7 +46,10 @@
 	handle_path /advisor-demo/* {
 		reverse_proxy advisor-demo:6130
 	}
-	handle /mcp* {
+	# Exact paths only: Caddy path matching is case-insensitive, so a bare
+	# "/mcp" prefix match would also swallow frontend chunks such as
+	# /McpToolsDropdown.*.js.
+	handle /mcp /mcp/* {
 		reverse_proxy mcp-server:8001
 	}
 	handle {

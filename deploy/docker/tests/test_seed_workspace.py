@@ -209,13 +209,23 @@ class FakeWorkspace:
             assert body["source"] == "excel"  # keeps the browser session alive
             return {"access_token": "session"}
         assert headers["Authorization"] == "Bearer session"
+        if "/pro/custom-copilot/" in url:
+            assert method == "DELETE"
+            self.posts += 1
+            gone = url.rsplit("/", 1)[1]
+            self.copilots = [c for c in self.copilots if c["uuid"] != gone]
+            return {"success": True}
         if url.endswith("/pro/custom-copilot"):
             if method == "GET":
                 return list(self.copilots)
             assert method == "PUT" and body["copilots"] == [] and body["headers"] == {}
             self.posts += 1
-            # upsert by uuid, like insert_or_update_custom_copilot
-            self.copilots = [c for c in self.copilots if c["uuid"] != body["uuid"]]
+            # like insert_or_update_custom_copilot: an update by uuid keeps the
+            # stored URL (only headers/copilots change); otherwise insert.
+            for c in self.copilots:
+                if c["uuid"] == body["uuid"]:
+                    c.update(headers=body["headers"], copilots=body["copilots"])
+                    return {"success": True}
             self.copilots.append(body)
             return {"success": True}
         if method == "GET":
@@ -312,9 +322,13 @@ def test_seed_moves_legacy_agent_holder_to_gateway_url(env_dir, monkeypatch):
     ]
     monkeypatch.setattr(seed_workspace, "_request", fake)
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    new_url = "https://lanhost.example/advisor-demo"
     assert [(c["uuid"], c["url"]) for c in fake.copilots] == [
-        ("c-1", "https://lanhost.example/advisor-demo")
+        (seed_workspace.source_uuid(new_url + "#agent"), new_url)
     ]
+    posts = fake.posts
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.posts == posts, "second run must not write"
 
 
 def test_unreachable_agent_is_skipped_and_counted(env_dir, monkeypatch):

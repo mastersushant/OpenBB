@@ -78,6 +78,8 @@ it:
 Each device must resolve `$OPENBB_PUBLIC_HOST` to the Docker host (LAN DNS).
 Check from the PC:
 `curl --cacert openbb-local-ca.crt https://$OPENBB_PUBLIC_HOST/api/workspace/health`.
+Windows curl (Schannel) also needs `--ssl-no-revoke`: the private CA
+publishes no revocation list. The chain is still verified.
 
 A service whose DB or LLM is not reachable yet keeps running and reports
 **unhealthy** with a `WAITING ...` reason (secrets not filled in, host

@@ -333,6 +333,7 @@ def test_api_services_run_without_access_log():
         assert "--access_log false" in flat, name
     for name in ("portfolio-intel-ux", "workspace-backend"):
         assert "--no-access-log" in _service_block(compose, name), name
+    assert "LOG_LEVEL: WARNING" in _service_block(compose, "workspace-backend")
     caddyfile = (DOCKER_DIR / "gateway" / "Caddyfile").read_text()
     directives = [
         ln.strip() for ln in caddyfile.splitlines() if not ln.strip().startswith("#")
@@ -372,6 +373,8 @@ def test_caddyfile_routes_every_backend_with_internal_tls():
         block = caddyfile.split(f"handle_path {prefix} {{", 1)[1].split("}", 1)[0]
         assert f"reverse_proxy {upstream}" in block, prefix
     assert "reverse_proxy mcp-server:8001" in caddyfile
+    # case-insensitive matching: a /mcp* prefix would hijack /McpTools*.js
+    assert "handle /mcp /mcp/* {" in caddyfile and "/mcp*" not in caddyfile
     assert "reverse_proxy workspace:80" in caddyfile
 
 

@@ -337,9 +337,10 @@ def plan_agents(
     """Return (action, uuid, payload) per desired agent holder.
 
     An existing holder with the same URL is left alone (the browser keeps its
-    agent list current); one saved under the agent's ``legacy_url`` is moved
-    to the new URL in place (same UUID); otherwise one is created with a
-    stable UUID.
+    agent list current); otherwise one is created with a stable UUID. A
+    holder saved under the agent's ``legacy_url`` is ``replace``d: the
+    Workspace upsert never changes a holder's URL, so the old one (its UUID
+    is the returned uuid) is deleted and the new one created.
     """
     known = {normalize_url(str(c.get("url", ""))): c for c in existing}
     plan = []
@@ -349,18 +350,11 @@ def plan_agents(
             plan.append(("unchanged", str(current.get("uuid")), {"url": agent["url"]}))
             continue
         legacy = known.get(normalize_url(agent.get("legacy_url", "")))
-        if legacy is not None:
-            sid = str(legacy.get("uuid"))
-            payload = {
-                "uuid": sid,
-                "url": agent["url"],
-                "headers": legacy.get("headers") or {},
-                "copilots": [],
-            }
-            plan.append(("update", sid, payload))
-            continue
         sid = source_uuid(agent["url"] + "#agent")
         payload = {"uuid": sid, "url": agent["url"], "headers": {}, "copilots": []}
+        if legacy is not None:
+            plan.append(("replace", str(legacy.get("uuid")), payload))
+            continue
         plan.append(("create", sid, payload))
     return plan
 
@@ -382,8 +376,10 @@ def seed_agents(
             print(f"seed: SKIP agent {agent['name']} ({agent['url']}): {exc}")
     url = f"{settings['backend_url']}/pro/custom-copilot"
     existing = _request("GET", url, api) or []
-    for action, _sid, payload in plan_agents(existing, reachable):
-        if action in ("create", "update"):
+    for action, sid, payload in plan_agents(existing, reachable):
+        if action == "replace":
+            _request("DELETE", f"{url}/{sid}", api)
+        if action in ("create", "replace"):
             _request("PUT", url, api, payload)
         print(f"seed: {action:9} agent {payload['url']}")
     return failures
