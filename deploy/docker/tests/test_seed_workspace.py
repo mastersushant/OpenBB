@@ -197,7 +197,7 @@ class FakeWorkspace:
         self.posts = 0
         self.logins = []
 
-    def __call__(self, method, url, headers=None, body=None):
+    def __call__(self, method, url, headers=None, body=None):  # noqa: PLR0911
         if url.endswith("/widgets.json"):
             return {"w1": {}, "w2": {}}
         if url.endswith("/apps.json"):

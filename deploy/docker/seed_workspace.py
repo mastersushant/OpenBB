@@ -140,7 +140,7 @@ def gateway_url(host: str, prefix: str = "") -> str:
 
 
 def legacy_url(host: str, port: str) -> str:
-    """The plain-HTTP LAN URL a connection used before the gateway."""
+    """Return the plain-HTTP LAN URL a connection used before the gateway."""
     return f"http://{host}:{port}"
 
 
