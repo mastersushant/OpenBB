@@ -198,11 +198,17 @@ class FakeWorkspace:
         self.logins = []
         self.dashboards: dict[str, dict] = {}
         self.dashboard_posts: list[list[str]] = []
+        self.advisor_apps = list(seed_workspace.EXPECTED_APPS)
 
     def __call__(self, method, url, headers=None, body=None):  # noqa: PLR0911
         if url.endswith("/widgets.json"):
             return {"w1": {}, "w2": {}}
         if url.endswith("/apps.json"):
+            if ":6130/" in url:  # the advisor-demo backend (local URL)
+                return [
+                    {"name": n, "tabs": {f"{n[:2].lower()}-t": {}}}
+                    for n in self.advisor_apps
+                ]
             return [{"name": "App"}]
         if url.endswith("/agents.json"):
             return {"demo_agent": {"name": "Demo"}}
@@ -399,3 +405,56 @@ def test_seed_migrates_owned_dashboards_once(env_dir, monkeypatch, capsys):
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
     assert fake.dashboard_posts == [["d-1"]], "second run must not write"
     assert "migrated 1 dashboard" in capsys.readouterr().out
+
+
+def test_seed_checks_the_three_advisor_apps(env_dir, monkeypatch, capsys):
+    fake = FakeWorkspace()
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert "advisor apps 3/3" in capsys.readouterr().out
+    fake.advisor_apps = ["Personal Financial Advisor"]
+    assert seed_workspace.seed({}, env_dir, wait=0) == 1
+    out = capsys.readouterr().out
+    assert "missing: Trading Intelligence, Portfolio Manager" in out
+
+
+def _tabs(*ids):
+    return [{"storage": {"tabs": [{"id": i} for i in ids]}}]
+
+
+def test_seed_reports_outdated_app_dashboards_and_never_deletes(
+    env_dir, monkeypatch, capsys
+):
+    fake = FakeWorkspace()
+    src = "custom-0f7519f8-474d-5827-b254-95f48c33cd94"
+    fake.dashboards = {
+        # Made from an older Personal Financial Advisor layout (other tab ids).
+        "d-old": {
+            "data": {
+                "templateId": f"{src}-personal-financial-advisor",
+                "widgets": _tabs("overview", "pfa-adv-techtrade"),
+            }
+        },
+        # Current layout of another app: not outdated.
+        "d-new": {
+            "data": {
+                "templateId": f"{src}-portfolio-manager",
+                "widgets": _tabs("po-t"),
+            }
+        },
+        # A dashboard the user built: never touched.
+        "d-user": {"data": {"name": "Mine", "widgets": _tabs("x")}},
+    }
+    before = json.loads(json.dumps(fake.dashboards))
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    out = capsys.readouterr().out
+    assert "1 dashboard(s) hold an older advisor-app layout" in out
+    assert fake.dashboards == before and fake.dashboard_posts == []
+
+
+def test_workspace_slug_matches_the_frontend():
+    assert seed_workspace.workspace_slug("Personal Financial Advisor") == (
+        "personal-financial-advisor"
+    )
+    assert seed_workspace.workspace_slug(" Trading & Intel ") == "trading--intel"

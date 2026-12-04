@@ -85,6 +85,16 @@ AGENTS: tuple[tuple[str, str, str, str], ...] = (
 
 TIMEOUT = 30
 
+# The apps the advisor-demo backend must publish (#1487). Workspace lists a
+# saved backend's apps.json on the Apps page, which is where a login lands, so
+# registering the backend is what makes them appear. The seed checks the list.
+ADVISOR_BACKEND = "Advisor Demo (synthetic)"
+EXPECTED_APPS = (
+    "Personal Financial Advisor",
+    "Trading Intelligence",
+    "Portfolio Manager",
+)
+
 
 class SeedError(RuntimeError):
     """A seed step failed; the message never contains secret values."""
@@ -430,8 +440,96 @@ def seed(env: dict[str, str], env_dir: Path, wait: int) -> int:
             failures += 1
             print(f"seed: ERROR {backend['name']} not listed after saving")
     failures += seed_agents(api, settings, build_agents(env, generated))
+    failures += check_advisor_apps(reachable)
     migrate_dashboards(api, settings, {b["legacy_url"]: b["url"] for b in desired})
+    report_demo_dashboards(api, settings, reachable)
     return failures
+
+
+def workspace_slug(name: str) -> str:
+    """Workspace's ``slugify`` (lib/utils/utils.ts) for an app name."""
+    return re.sub(r"[^\w-]+", "", re.sub(r"\s", "-", name.lower().strip()))
+
+
+def _advisor_apps(reachable: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    backend = next((b for b in reachable if b["name"] == ADVISOR_BACKEND), None)
+    if backend is None:
+        return None
+    headers = {h["key"]: h["value"] for h in backend["endpointHeaders"]}
+    apps = _request("GET", f"{backend['local_url']}/apps.json", headers)
+    return apps if isinstance(apps, list) else []
+
+
+def check_advisor_apps(reachable: list[dict[str, Any]]) -> int:
+    """Check the advisor-demo backend publishes the three apps; 1 if not."""
+    try:
+        apps = _advisor_apps(reachable)
+    except SeedError as exc:
+        print(f"seed: ERROR advisor apps: {exc}")
+        return 1
+    if apps is None:
+        return 0  # backend unreachable: already reported and counted
+    names = [str(a.get("name")) for a in apps if isinstance(a, dict)]
+    missing = [n for n in EXPECTED_APPS if n not in names]
+    print(
+        f"seed: advisor apps {len(EXPECTED_APPS) - len(missing)}/{len(EXPECTED_APPS)}"
+    )
+    if missing:
+        print(f"seed: ERROR advisor apps missing: {', '.join(missing)}")
+        return 1
+    return 0
+
+
+def _tab_ids(content: dict[str, Any]) -> set[str]:
+    """Tab ids a saved dashboard holds (in its navigation widget's storage)."""
+    data = content.get("data") if isinstance(content.get("data"), dict) else {}
+    tabs: set[str] = set()
+    for widget in data.get("widgets") or []:
+        storage = (widget or {}).get("storage") or {}
+        for tab in storage.get("tabs") or []:
+            if isinstance(tab, dict) and tab.get("id"):
+                tabs.add(str(tab["id"]))
+    return tabs
+
+
+def report_demo_dashboards(
+    api: dict[str, str], settings: dict[str, str], reachable: list[dict[str, Any]]
+) -> int:
+    """Report dashboards made from an older layout of the advisor apps.
+
+    The seed never creates dashboards, so every saved dashboard was made by a
+    person opening an app and may hold their edits. None is deleted: the
+    report prints counts only, and the header's app switcher opens the newest
+    dashboard of each app. Returns the number of outdated dashboards.
+    """
+    try:
+        apps = _advisor_apps(reachable) or []
+    except SeedError:
+        return 0
+    current = {
+        workspace_slug(str(a.get("name"))): set((a.get("tabs") or {}).keys())
+        for a in apps
+        if isinstance(a, dict)
+    }
+    url = f"{settings['backend_url']}/pro/dash/sync"
+    owned = (_request("GET", url, api) or {}).get("owned") or {}
+    outdated = 0
+    for dash in owned.values():
+        content = (dash or {}).get("content")
+        if not isinstance(content, dict) or not isinstance(content.get("data"), dict):
+            continue
+        template = str(content["data"].get("templateId") or "")
+        for slug, tabs in current.items():
+            if template.startswith("custom-") and template.endswith(f"-{slug}"):
+                held = _tab_ids(content)
+                if held and held != tabs:
+                    outdated += 1
+    print(
+        f"seed: {outdated} dashboard(s) hold an older advisor-app layout; left in "
+        "place (made by a user, not by seeding). Reopen the app from the Apps page "
+        "for the current layout."
+    )
+    return outdated
 
 
 def rewrite_legacy_urls(content: Any, mapping: dict[str, str]) -> tuple[Any, int]:

@@ -69,6 +69,20 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
             for s in ("NVDA", "EXMP", "MSFT", "VTI", "JPM", "XOM", "JNJ")
         ],
     },
+    "group_by": {
+        "paramName": "group_by",
+        "label": "Group by",
+        "type": "text",
+        "value": "goal",
+        "description": "Portfolio Manager pivot: how buckets roll up (goal, "
+        "strategy sleeve, account/tax bucket or tag). Set in the context header.",
+        "options": [
+            {"label": "Goal", "value": "goal"},
+            {"label": "Strategy sleeve", "value": "sleeve"},
+            {"label": "Account / tax bucket", "value": "account"},
+            {"label": "Tag", "value": "tag"},
+        ],
+    },
     "pdf_anchor": {
         "paramName": "pdf_anchor",
         "label": "Evidence anchor",
@@ -87,9 +101,13 @@ PARAM_SPECS: dict[str, dict[str, Any]] = {
 # Every widget served here is a synthetic placeholder for a view that has no
 # real widget yet, except the chrome (the context & trust bar).
 MOCK_TITLE = "MOCK — not built yet"
-CHROME = {"adv_context_bar"}
+# Chrome is navigation or policy text, not data: the context & trust bar, the
+# app links and the Trading Accounts / paper-only guards.
+CHROME = {"adv_context_bar", "nav_apps", "nav_pf_pm", "ti_paper_guard", "pm_tr_guard"}
 
 CTX = ("household_id", "account_scope", "as_of", "scenario", "hide_amounts")
+# Portfolio Manager widgets also honour the header's Group-by pivot.
+CTX_PM = (*CTX, "group_by")
 CTX_SYM = (*CTX, "symbol")
 
 
@@ -129,7 +147,7 @@ class Widget:
     def _param(self, name: str) -> dict[str, Any]:
         """Param spec; shared context is edited only in the context header."""
         spec = dict(PARAM_SPECS[name])
-        if name in CTX or self.id in CHROME:
+        if name in CTX_PM or self.id in CHROME:
             spec["show"] = False
         return spec
 

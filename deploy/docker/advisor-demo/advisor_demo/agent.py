@@ -26,13 +26,20 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from . import data
+from . import data, prompts
 from .registry import PARAM_SPECS
 from .widgets import REGISTRY
 
 AGENT_ID = "advisor_demo_agent"
 WIDGET_DATA_FUNCTIONS = ("get_widget_data", "get_extra_widget_data")
-SHARED_KEYS = ("household_id", "account_scope", "as_of", "scenario", "symbol")
+SHARED_KEYS = (
+    "household_id",
+    "account_scope",
+    "as_of",
+    "scenario",
+    "symbol",
+    "group_by",
+)
 CONTEXT_BAR = "adv_context_bar"
 
 
@@ -111,7 +118,9 @@ def header_context(
             if key not in shared and widget["params"].get(key) not in (None, ""):
                 shared[key] = widget["params"][key]
     for key in SHARED_KEYS:
-        shared.setdefault(key, PARAM_SPECS[key]["value"])
+        # Group-by exists only in Portfolio Manager; never invent it elsewhere.
+        if key != "group_by":
+            shared.setdefault(key, PARAM_SPECS[key]["value"])
     return shared
 
 
@@ -333,6 +342,18 @@ def _canned_answer(
             "figure. Two inputs are missing (HSA statement, RSU vest basis), so the "
             "estimate is marked incomplete.\n\n"
         )
+    elif "drift" in q or "bucket" in q or "rebalanc" in q:
+        lines.append(
+            "Demo answer: buckets are grouped by "
+            f"**{shared.get('group_by', 'goal')}**; the Drift Alerts widget lists "
+            "the groups outside their ±5 pp band. Rebalancing is a preview only.\n\n"
+        )
+    elif "paper" in q or "signal" in q or "regime" in q or "ibkr" in q:
+        lines.append(
+            "Demo answer: trading here is PAPER only. Batches need your approval, "
+            "and the live IBKR account is a read-only mirror; I cannot place, "
+            "modify or cancel orders.\n\n"
+        )
     else:
         lines.append(
             "Demo answer: this is a canned response. The real assistant answers from "
@@ -350,6 +371,12 @@ def _canned_answer(
         "included):\n\n"
         f"```json\n{json.dumps(sent, indent=1, default=str)}\n```\n\n"
     )
+    tab_prompts = prompts.prompts_for(view.get("app"), view.get("tab"))
+    lines.append(
+        "**Questions for this tab:** "
+        + " · ".join(f"_{p}_" for p in tab_prompts)
+        + "\n\n"
+    )
     lines.append(
         "Model route: a real model must be local or owner-approved; there is no "
         "hosted fallback for private data. Read-only actions I could take: open a "
@@ -359,16 +386,11 @@ def _canned_answer(
     return lines
 
 
-def _suggestions() -> str:
+def _suggestions(view: dict[str, Any]) -> str:
+    """Suggest the current tab's prompts (every tab of every app has some)."""
     return _sse(
         "copilotPromptSuggestions",
-        {
-            "suggestions": [
-                "What changed in net worth this month?",
-                "How concentrated is the portfolio?",
-                "What is missing for the 2026 tax estimate?",
-            ]
-        },
+        {"suggestions": prompts.prompts_for(view.get("app"), view.get("tab"))},
     )
 
 
@@ -391,7 +413,7 @@ def _answer(tool_message: dict[str, Any], request: dict[str, Any]) -> Iterator[s
             "copilotCitationCollection",
             {"citations": [_citation(w) for w in received[:5]]},
         )
-    yield _suggestions()
+    yield _suggestions(view)
 
 
 def stream_answer(request: dict[str, Any]) -> Iterator[str]:

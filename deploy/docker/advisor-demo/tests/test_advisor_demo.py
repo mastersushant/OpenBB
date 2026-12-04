@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from advisor_demo import agent, apps, data, pdfs, registry  # noqa: E402
+from advisor_demo import agent, apps, data, pdfs, prompts, registry  # noqa: E402
 from advisor_demo.app import app  # noqa: E402
 from advisor_demo.widgets import REGISTRY  # noqa: E402
 
@@ -150,13 +150,8 @@ def test_unknown_widget_is_404(client):
     assert client.get("/w/nope").status_code == 404
 
 
-def test_one_app_with_advanced_tabs_behind_the_switch(client, manifest):
-    apps_json = client.get("/apps.json").json()
-    assert [a["name"] for a in apps_json] == ["Personal Financial Advisor"]
-    app_ = apps_json[0]
-    assert app_["selected_agent"] == agent.AGENT_ID
-    tabs = list(app_["tabs"].values())
-    assert [t["name"] for t in tabs] == [
+EXPECTED_TABS = {
+    "Personal Financial Advisor": [
         "Overview",
         "Accounts",
         "Documents & Review",
@@ -167,40 +162,86 @@ def test_one_app_with_advanced_tabs_behind_the_switch(client, manifest):
         "Settings & Health",
         "Portfolio Intelligence",
         "Stock Research",
-        "TechTrade",
-        "Intraday Paper Trading",
-        "Backtesting & Validation",
         "Data & Operations",
-    ]
-    advanced = [t for t in tabs if t["id"].startswith(apps.ADVANCED_TAB_PREFIX)]
-    assert len(advanced) == 6
-    assert all(t["id"] == k for k, t in app_["tabs"].items())
+    ],
+    "Trading Intelligence": [
+        "Market Overview",
+        "Screener & Signals",
+        "Trade Plans & Paper Orders",
+        "Intraday Session",
+        "Risk & Journal",
+        "Backtest & Validation",
+    ],
+    "Portfolio Manager": [
+        "Overview",
+        "Buckets",
+        "Profiles & Models",
+        "Allocation & Drift",
+        "Risk & Analytics",
+        "Performance & Attribution",
+        "Tax Lots & Harvesting",
+        "Trading Accounts",
+    ],
+}
+REAL_IDS = json.loads((Path(__file__).parent / "real_widget_ids.json").read_text())
+
+
+def _layout(app_):
+    return {i["i"]: i for t in app_["tabs"].values() for i in t["layout"]}
+
+
+def test_three_apps_mirror_the_approved_mockup(client, manifest):
+    apps_json = client.get("/apps.json").json()
+    assert [a["name"] for a in apps_json] == list(EXPECTED_TABS)
     known = set(manifest) | set(apps.REAL)
-    group_names = {g["name"] for g in app_["groups"]}
-    assert {g.get("paramName") for g in app_["groups"]} >= {
-        "household_id",
-        "account_scope",
-        "as_of",
-        "scenario",
-        "pdf_anchor",
-    }
-    # Hide-amounts is a per-device display preference (overlay, localStorage),
-    # never shared dashboard state, so no group links it.
-    assert "hide_amounts" not in {g.get("paramName") for g in app_["groups"]}
-    for group in app_["groups"]:
-        assert set(group["widgetIds"]) <= known, group
-    for tab in tabs:
-        assert tab["layout"], tab["name"]
-        assert tab["layout"][0]["i"] == "adv_context_bar", tab["name"]
-        for item in tab["layout"]:
-            assert item["i"] in known, f"{tab['name']}: {item['i']}"
-            assert item["x"] + item["w"] <= 40
-            assert set(item["groups"]) <= group_names
+    for app_ in apps_json:
+        assert app_["selected_agent"] == agent.AGENT_ID, app_["name"]
+        tabs = list(app_["tabs"].values())
+        assert [t["name"] for t in tabs] == EXPECTED_TABS[app_["name"]]
+        assert all(t["id"] == k for k, t in app_["tabs"].items())
+        group_names = {g["name"] for g in app_["groups"]}
+        # The context header renders on dashboards with a household group.
+        assert "household_id" in {g.get("paramName") for g in app_["groups"]}
+        # Hide-amounts is a per-device display preference, never a group.
+        assert "hide_amounts" not in {g.get("paramName") for g in app_["groups"]}
+        for group in app_["groups"]:
+            assert set(group["widgetIds"]) <= known, group
+        for tab in tabs:
+            assert tab["layout"][0]["i"] == "adv_context_bar", tab["name"]
+            for item in tab["layout"]:
+                assert item["i"] in known, f"{tab['name']}: {item['i']}"
+                assert item["x"] + item["w"] <= 40
+                assert set(item["groups"]) <= group_names
+    advisor, trading, pm = apps_json
+    advanced = [t for t in advisor["tabs"] if t.startswith(apps.ADVANCED_TAB_PREFIX)]
+    assert len(advanced) == 3
+    assert not any(
+        t.startswith(apps.ADVANCED_TAB_PREFIX) for a in (trading, pm) for t in a["tabs"]
+    )
+    # TechTrade, intraday and backtesting moved out of the advisor app.
+    advisor_ids = set(_layout(advisor))
+    assert not advisor_ids & {"tt_scan_table", "pi_paper_blotter", "bt_runs"}
+    # The advisor Portfolio tab is a summary that links to Portfolio Manager.
+    portfolio = [i["i"] for i in advisor["tabs"]["portfolio"]["layout"]]
+    assert "nav_pf_pm" in portfolio and "pi_brinson_attribution" not in portfolio
+    for app_ in apps_json:
+        assert "nav_apps" in _layout(app_) or app_ is advisor
+
+
+def test_apps_reference_only_widgets_their_backend_serves(client, manifest):
+    """Every placed id is a mock served here or a real id its backend serves."""
+    for app_ in client.get("/apps.json").json():
+        for wid in _layout(app_):
+            if wid in apps.REAL:
+                backend = apps.REAL[wid].backend
+                assert wid in REAL_IDS[backend], f"{wid} not served by {backend}"
+            else:
+                assert wid in manifest, wid
 
 
 def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
-    app_ = client.get("/apps.json").json()[0]
-    placed = {item["i"] for t in app_["tabs"].values() for item in t["layout"]}
+    apps_json = client.get("/apps.json").json()
+    placed = {wid for a in apps_json for wid in _layout(a)}
     real = placed & set(apps.REAL)
     mocks = placed - set(apps.REAL)
     # Real widgets are referenced by their own backend's id, never re-served here.
@@ -208,17 +249,73 @@ def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
     assert mocks == set(manifest)
     for wid in mocks - registry.CHROME:
         assert manifest[wid]["name"].startswith("MOCK — not built yet"), wid
-    assert not manifest["adv_context_bar"]["name"].startswith("MOCK")
-    # The header's symbol drives the real ticker-type widgets via a ticker group.
-    (ticker,) = [g for g in app_["groups"] if g["type"] == "ticker"]
-    assert {"pi_equity_key_stats", "tt_signal_card"} <= set(ticker["widgetIds"])
+    for wid in registry.CHROME & mocks:
+        assert not manifest[wid]["name"].startswith("MOCK"), wid
+    # Real widgets per app (each app places some).
+    for app_ in apps_json:
+        assert set(_layout(app_)) & set(apps.REAL), app_["name"]
+    advisor = apps_json[0]
+    (ticker,) = [g for g in advisor["groups"] if g["type"] == "ticker"]
+    assert "pi_equity_key_stats" in ticker["widgetIds"]
     assert "portfolio_cost_basis" not in ticker["widgetIds"]
-    symbol = [
-        g
-        for g in app_["groups"]
-        if g.get("paramName") == "symbol" and g["type"] == "param"
-    ][0]
-    assert set(symbol["widgetIds"]) <= set(manifest)
+    (ti_ticker,) = [g for g in apps_json[1]["groups"] if g["type"] == "ticker"]
+    assert {"tt_signal_card", "pi_charting"} <= set(ti_ticker["widgetIds"])
+    # Market Overview pins the index quote to index symbols via layout state.
+    quote = _layout(apps_json[1])["equity_price_quote_fmp_cached_obb"]
+    assert quote["state"]["params"]["symbol"].startswith("^GSPC")
+
+
+def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
+    advisor, trading, pm = client.get("/apps.json").json()
+    for app_ in (advisor, trading):
+        assert "group_by" not in {g.get("paramName") for g in app_["groups"]}
+    (group,) = [g for g in pm["groups"] if g.get("paramName") == "group_by"]
+    assert group["defaultValue"] == "goal"
+    walled = {i["i"] for i in pm["tabs"][apps.WALLED_TAB]["layout"]}
+    # Trading Accounts never pivots with the long-term buckets.
+    assert not walled & set(group["widgetIds"])
+    pm_mocks = {w for w in _layout(pm) if w.startswith("pm_") and w not in walled}
+    assert pm_mocks - {"pm_pr_profiles", "pm_pr_models"} <= set(group["widgetIds"])
+    # Mocks honour the pivot: the bucket list changes with group_by.
+    by_goal = client.get("/w/pm_bk_list", params={"group_by": "goal"}).json()
+    by_tax = client.get("/w/pm_bk_list", params={"group_by": "account"}).json()
+    assert {r["bucket"] for r in by_goal} >= {"Retirement", "Growth"}
+    assert {r["bucket"] for r in by_tax} >= {"Taxable", "Tax-deferred"}
+    matrix = client.get("/w/pm_al_matrix", params={"group_by": "tag"}).json()
+    assert {r["group"] for r in matrix} >= {"core", "satellite"}
+
+
+def test_trading_accounts_are_walled_off_and_read_only(client, manifest):
+    pm = client.get("/apps.json").json()[2]
+    walled = [i["i"] for i in pm["tabs"][apps.WALLED_TAB]["layout"]]
+    assert walled[1] == "pm_tr_guard"
+    assert "WALLED OFF" in client.get("/w/pm_tr_guard").json()
+    assert not set(walled) & apps.ORDER_WIDGETS
+    for wid in (w for w in walled if w.startswith("pm_tr_ibkr")):
+        assert "read-only" in manifest[wid]["name"].lower() or "view only" in (
+            manifest[wid]["name"].lower()
+        ), wid
+    # No app places the live-execution bridge; only Trading's paper tabs place
+    # the paper ticket, behind the PAPER ONLY guard.
+    apps_json = client.get("/apps.json").json()
+    for app_ in apps_json:
+        assert "tt_execute_bridge" not in _layout(app_)
+        for tab in app_["tabs"].values():
+            ids = [i["i"] for i in tab["layout"]]
+            if "pi_paper_ticket" in ids:
+                assert app_["name"] == "Trading Intelligence"
+                assert "ti_paper_guard" in ids
+
+
+def test_every_tab_has_assistant_prompts(client):
+    for app_ in client.get("/apps.json").json():
+        assert app_["prompts"], app_["name"]
+        for tab in app_["tabs"].values():
+            got = prompts.TAB_PROMPTS.get((app_["name"], tab["name"]))
+            assert got and len(got) >= 2, (app_["name"], tab["name"])
+    assert prompts.prompts_for("Portfolio Manager (2)", "Buckets") == (
+        prompts.TAB_PROMPTS[("Portfolio Manager", "Buckets")]
+    )
 
 
 # Real widgets' params as their own widgets.json on :6902 / :6120 declares them
@@ -237,38 +334,44 @@ REAL_PARAMS = {
 
 
 def test_header_drives_real_widgets_by_their_own_param_names(client):
-    app_ = client.get("/apps.json").json()[0]
-    groups = {
-        (g["type"], g.get("paramName")): g
-        for g in app_["groups"]
-        if g["type"] != "ticker"
-    }
-    owner = groups[("endpointParam", "owner")]
-    account = groups[("endpointParam", "account")]
+    apps_json = client.get("/apps.json").json()
+    seen = set()
+    for app_ in apps_json:
+        groups = {
+            (g["type"], g.get("paramName")): g
+            for g in app_["groups"]
+            if g["type"] != "ticker"
+        }
+        tickers = [g for g in app_["groups"] if g["type"] == "ticker"]
+        layout = _layout(app_)
+        for wid, params in REAL_PARAMS.items():
+            if wid not in layout:
+                continue
+            seen.add(wid)
+            for name, ptype in params.items():
+                if ptype == "ticker":
+                    assert wid in tickers[0]["widgetIds"], wid
+                else:
+                    group = groups[("endpointParam", name)]
+                    assert wid in group["widgetIds"], (wid, name)
+                    # The default owner/account is never baked into the app.
+                    if name in ("owner", "account"):
+                        assert group["defaultValue"] == ""
+    assert seen == set(REAL_PARAMS)
+    advisor = apps_json[0]
+    groups = {(g["type"], g.get("paramName")): g for g in advisor["groups"]}
     as_of = groups[("param", "snapshot_date")]
-    ep_symbol = groups[("endpointParam", "symbol")]
-    # The overlay maps the header onto these groups at runtime; the default
-    # owner is never baked into the app (it comes from the owners endpoint).
-    assert owner["defaultValue"] == "" and account["defaultValue"] == ""
     assert as_of["defaultValue"] == data.DEFAULT_AS_OF
-    assert ep_symbol["defaultValue"] == registry.PARAM_SPECS["symbol"]["value"]
-    (ticker,) = [g for g in app_["groups"] if g["type"] == "ticker"]
-    for wid, params in REAL_PARAMS.items():
-        for name, ptype in params.items():
-            if ptype == "ticker":
-                assert wid in ticker["widgetIds"], wid
-            else:
-                group = groups[("endpointParam", name)]
-                assert wid in group["widgetIds"], (wid, name)
     assert "portfolio_positions" in as_of["widgetIds"]
-    # A widget's layout entry joins exactly the groups of the params it has.
-    layout = {i["i"]: i for t in app_["tabs"].values() for i in t["layout"]}
+    layout = _layout(advisor)
     assert set(layout["portfolio_positions"]["groups"]) == {
-        owner["name"],
-        account["name"],
+        groups[("endpointParam", "owner")]["name"],
+        groups[("endpointParam", "account")]["name"],
         as_of["name"],
     }
-    assert set(layout["stock_decision"]["groups"]) == {ep_symbol["name"]}
+    assert set(layout["stock_decision"]["groups"]) == {
+        groups[("endpointParam", "symbol")]["name"]
+    }
     assert "pi_xray_sector" in apps.UNMAPPED_REAL
 
 
@@ -467,6 +570,22 @@ def test_agent_answers_from_full_widget_values_and_shows_them(client):
     assert widget["params"]["private_note"] == "1,234,567.89"
     cites = [d for e, d in events if e == "copilotCitationCollection"][0]["citations"]
     assert cites[0]["source_info"]["widget_id"] == "adv_pf_concentration"
+    # The sidebar suggests the current tab's own prompts.
+    (sugg,) = [d for e, d in events if e == "copilotPromptSuggestions"]
+    expected = prompts.TAB_PROMPTS[("Personal Financial Advisor", "Portfolio")]
+    assert sugg["suggestions"] == expected
+    assert expected[0] in text
+
+
+def test_agent_suggests_prompts_for_new_app_tabs():
+    for app_name, tab in (
+        ("Portfolio Manager (2)", "Tax Lots & Harvesting"),
+        ("Trading Intelligence", "Market Overview"),
+    ):
+        view = {"app": app_name, "tab": tab}
+        frame = agent._suggestions(view)  # pylint: disable=protected-access
+        got = json.loads(frame.split("data: ", 1)[1])["suggestions"]
+        assert got == prompts.prompts_for(app_name, tab) != prompts.GENERIC
 
 
 def _header_symbol_payload() -> dict:

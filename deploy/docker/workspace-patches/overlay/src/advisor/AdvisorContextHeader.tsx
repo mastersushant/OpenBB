@@ -27,6 +27,7 @@ import { useSearchParams } from "react-router-dom";
 import { useAppStore } from "~/lib/state/app";
 import { useBackendConnectorStore } from "~/lib/state/backendConnector";
 import { currentHidden, applyHidden, setChoice } from "./amounts";
+import AppSwitcher from "./AppSwitcher";
 import { ADVANCED_TAB_PREFIX, isAdvancedTab, useAdvisorUi } from "./store";
 
 const MARKER_PARAM = "household_id";
@@ -36,6 +37,8 @@ const CONTROLS: { param: string; label: string }[] = [
   { param: "as_of", label: "As of" },
   { param: "scenario", label: "Scenario" },
   { param: "symbol", label: "Symbol" },
+  // Portfolio Manager only (#1487): rendered where the app links a group_by group.
+  { param: "group_by", label: "Group by" },
 ];
 // Header param -> the real widgets' own param name (Portfolio backend :6902).
 const REAL_TARGETS: Record<string, string> = {
@@ -408,6 +411,12 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
 
   if (!active) return null;
 
+  // The Advanced switch only matters on an app that has Advanced tabs (#1487);
+  // tabs live in the dashboard's navigation-bar widget storage.
+  const hasAdvancedTabs = ((data?.widgets ?? []) as any[]).some((w) =>
+    ((w?.storage?.tabs ?? []) as any[]).some((t) => isAdvancedTab(t?.id)),
+  );
+
   const scenario = String(groupOf("scenario")?.value ?? "baseline");
   const select = (param: string, label: string) => {
     const group = groupOf(param);
@@ -465,6 +474,7 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
         className="advisor-context-header lg:mx-3 mb-2 mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 rounded dark:bg-[#151518] bg-white shadow-xs px-3 py-2"
         data-advisor-overlay="context-header"
       >
+        <AppSwitcher dashboardId={dashboardId} />
         <span className="text-sm font-semibold">Context</span>
         {CONTROLS.map((c) => select(c.param, c.label))}
         {scenario !== "baseline" && (
@@ -501,16 +511,18 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
           >
             Lock now
           </button>
-          <label className="flex items-center gap-1.5 font-medium">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label="Advanced"
-              checked={advanced}
-              onChange={(e) => setAdvanced(e.target.checked)}
-            />
-            Advanced
-          </label>
+          {hasAdvancedTabs && (
+            <label className="flex items-center gap-1.5 font-medium">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Advanced"
+                checked={advanced}
+                onChange={(e) => setAdvanced(e.target.checked)}
+              />
+              Advanced
+            </label>
+          )}
           <span
             className="text-light-600 dark:text-light-400"
             title={`Tabs with id prefix ${ADVANCED_TAB_PREFIX} are hidden until Advanced is on.`}

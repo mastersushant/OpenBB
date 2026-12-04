@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import w_advanced, w_advisor  # noqa: F401  # pylint: disable=unused-import
+# Importing the widget modules registers their widgets.
+# pylint: disable=unused-import
+from . import w_advanced, w_advisor, w_pm, w_trading  # noqa: F401
 from .registry import REGISTRY
 
 __all__ = ["REGISTRY", "widgets_manifest"]
