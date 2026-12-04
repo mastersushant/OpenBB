@@ -445,3 +445,13 @@ def test_init_secrets_takes_public_host_from_generated_env(tmp_path, monkeypatch
     (env_dir / "generated.env").write_text("X=1\n", encoding="utf-8")
     assert init_secrets.main() == 0
     assert "FRONTENDURL=https://lan.example\n" in (ws / "backend.env").read_text()
+
+
+def test_import_wizard_token_is_generated_once(tmp_path):
+    """#1488: init_secrets creates secrets/import_wizard_token like #1486's."""
+    assert init_secrets.ensure_token_file(tmp_path, "import_wizard_token")
+    path = tmp_path / "secrets" / "import_wizard_token"
+    first = path.read_text(encoding="utf-8")
+    assert len(first) >= 40 and "\n" not in first
+    assert not init_secrets.ensure_token_file(tmp_path, "import_wizard_token")
+    assert path.read_text(encoding="utf-8") == first

@@ -1,0 +1,558 @@
+"""Workspace widgets for the import wizard (#1488): manifest, apps.json, renderers.
+
+Workspace mechanisms used (pinned third_party/workspace, no edits there):
+
+* native ``form`` params (POST JSON to this backend with the connection's
+  headers) for "Upload" and "Accept / Reject";
+* the build-time overlay (deploy/docker/workspace-patches 0002) adds a file
+  picker for form inputs carrying the ``importFile`` role (the file is sent
+  base64 inside the JSON body) and, for forms with the
+  ``includeWidgetParams`` role, adds the widget's current params, so the
+  decision applies to the upload selected in the widget;
+* an ``html`` widget for the step tracker, ``table`` widgets for the
+  preview, history, quarantine and duplicates;
+* ``disableRetrievalForCopilot`` on the preview (it shows source rows), so
+  the AI sidebar gets the wizard state and accepted facts, never raw rows.
+"""
+
+from __future__ import annotations
+
+import html
+from typing import Any
+
+from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
+from .service import STEPS
+
+CATEGORY = "Documents & Review"
+UPLOAD_PARAM = {
+    "paramName": "upload_id",
+    "label": "Upload",
+    "type": "endpoint",
+    "optionsEndpoint": "options/uploads",
+    "value": "",
+    "description": "Upload to show (empty: the newest one waiting for review).",
+}
+
+_DOC_OPTIONS = [
+    {"label": f"{INSTITUTION_LABELS[i]} · {label}", "value": f"{i}:{d}"}
+    for i, docs in DOC_TYPES.items()
+    for d, label in docs.items()
+]
+
+UPLOAD_FORM = {
+    "type": "form",
+    "paramName": "upload_form",
+    "label": "Import a document",
+    "description": (
+        "1 Choose institution, document type and owner/account. 2 Upload. "
+        "Validation, hashing and extraction then run on the server."
+    ),
+    "endpoint": "upload",
+    "method": "POST",
+    "inputParams": [
+        {
+            "paramName": "document",
+            "label": "Institution and document type",
+            "type": "text",
+            "value": "fidelity:positions",
+            "options": _DOC_OPTIONS,
+        },
+        {
+            "paramName": "owner",
+            "label": "Owner (account_owner)",
+            "type": "text",
+            "placeholder": "Owner name for new accounts (optional)",
+        },
+        {
+            "paramName": "account_label",
+            "label": "Account label (bank imports)",
+            "type": "text",
+            "placeholder": "e.g. Checking 1234 (only the last 4 digits are kept)",
+        },
+        {
+            "paramName": "as_of",
+            "label": "As of (if the file has no date)",
+            "type": "date",
+        },
+        {
+            "paramName": "file",
+            "label": "File (.csv, .xlsx, .zip, .pdf; max 10 MB)",
+            "type": "text",
+            "roles": ["importFile"],
+        },
+        {
+            "paramName": "submit",
+            "label": "Upload and validate",
+            "type": "button",
+            "value": True,
+        },
+    ],
+}
+
+DECIDE_FORM = {
+    "type": "form",
+    "paramName": "decide_form",
+    "label": "Review decision",
+    "description": "Accept publishes in one transaction and writes a receipt. "
+    "Reject moves the file to quarantine.",
+    "endpoint": "decide",
+    "method": "POST",
+    "roles": ["includeWidgetParams"],
+    "inputParams": [
+        {
+            "paramName": "accept",
+            "label": "Accept and publish",
+            "type": "button",
+            "value": True,
+        },
+        {
+            "paramName": "reject",
+            "label": "Reject to quarantine",
+            "type": "button",
+            "value": True,
+        },
+    ],
+}
+
+
+def _col(field: str, header: str, **kw: Any) -> dict[str, Any]:
+    return {"field": field, "headerName": header, **kw}
+
+
+WIDGETS: dict[str, dict[str, Any]] = {
+    "import_wizard": {
+        "name": "Import Wizard",
+        "description": "Guided document import: choose, upload, validate, hash, "
+        "extract, preview, accept. Shows the state of each upload.",
+        "type": "html",
+        "endpoint": "w/wizard",
+        "gridData": {"w": 20, "h": 16},
+        "refetchInterval": 5000,
+        "params": [UPLOAD_PARAM, UPLOAD_FORM],
+    },
+    "import_preview": {
+        "name": "Import Preview",
+        "description": "Staged records next to their source rows, with duplicate, "
+        "correction and unmapped-account flags. Accept or reject here.",
+        "type": "table",
+        "endpoint": "w/preview",
+        "gridData": {"w": 20, "h": 16},
+        "disableRetrievalForCopilot": True,
+        "params": [UPLOAD_PARAM, DECIDE_FORM],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("line", "Line", cellDataType="number", width=70),
+                    _col("source", "Source row", width=320),
+                    _col("staged", "Staged record", width=260),
+                    _col("value", "Value / amount", cellDataType="number"),
+                    _col("flags", "Flags", width=260),
+                ],
+            }
+        },
+    },
+    "import_history": {
+        "name": "Import History",
+        "description": "Receipts of accepted imports: when, file hash, importer, "
+        "target and row counts.",
+        "type": "table",
+        "endpoint": "w/history",
+        "gridData": {"w": 40, "h": 9},
+        "refetchInterval": 15000,
+        "params": [],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("accepted_at", "Accepted (UTC)"),
+                    _col("document", "Document"),
+                    _col("period", "Period"),
+                    _col("published", "Rows published", cellDataType="number"),
+                    _col("skipped", "Duplicates skipped", cellDataType="number"),
+                    _col("target", "Target"),
+                    _col("importer", "Importer"),
+                    _col("file_sha256", "File sha256"),
+                    _col("receipt_id", "Receipt"),
+                ],
+            }
+        },
+    },
+    "import_quarantine": {
+        "name": "Import Quarantine",
+        "description": "Files that failed validation or were rejected, with the "
+        "reason. Nothing here reached extraction or publishing.",
+        "type": "table",
+        "endpoint": "w/quarantine",
+        "gridData": {"w": 20, "h": 9},
+        "refetchInterval": 15000,
+        "params": [],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("at", "When (UTC)"),
+                    _col("upload_id", "Upload"),
+                    _col("step", "Step"),
+                    _col("reason", "Reason", width=300),
+                    _col("ext", "Type"),
+                    _col("size", "Bytes", cellDataType="number"),
+                    _col("sha256", "sha256"),
+                ],
+            }
+        },
+    },
+    "import_duplicates": {
+        "name": "Import Duplicates",
+        "description": "Exact duplicate files and records already published. "
+        "Nothing is deleted automatically.",
+        "type": "table",
+        "endpoint": "w/duplicates",
+        "gridData": {"w": 20, "h": 9},
+        "refetchInterval": 15000,
+        "params": [],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("upload_id", "Upload"),
+                    _col("kind", "Kind"),
+                    _col("detail", "Detail", width=280),
+                    _col("count", "Records", cellDataType="number"),
+                ],
+            }
+        },
+    },
+}
+
+
+def widgets_manifest() -> dict[str, Any]:
+    """widgets.json for this backend (no private values)."""
+    out = {}
+    for wid, spec in WIDGETS.items():
+        entry = dict(
+            spec, category=CATEGORY, subCategory="Import", source="import-wizard"
+        )
+        out[wid] = entry
+    return out
+
+
+def apps_manifest() -> list[dict[str, Any]]:
+    """Return a minimal "Document Import" app so the wizard is reachable now.
+
+    The advisor app's Documents & Review tab will place the same widgets.
+    """
+    layout = [
+        {"i": "import_wizard", "x": 0, "y": 0, "w": 20, "h": 16},
+        {"i": "import_preview", "x": 20, "y": 0, "w": 20, "h": 16},
+        {"i": "import_quarantine", "x": 0, "y": 16, "w": 20, "h": 9},
+        {"i": "import_duplicates", "x": 20, "y": 16, "w": 20, "h": 9},
+        {"i": "import_history", "x": 0, "y": 25, "w": 40, "h": 9},
+    ]
+    for item in layout:
+        item["groups"] = (
+            ["Upload"] if item["i"] in ("import_wizard", "import_preview") else []
+        )
+    return [
+        {
+            "name": "Document Import",
+            "img": "",
+            "img_dark": "",
+            "img_light": "",
+            "description": "Import Fidelity and Bank of America exports: validate, "
+            "preview side by side with the source, accept with a receipt.",
+            "allowCustomization": True,
+            "tabs": {"import": {"id": "import", "name": "Import", "layout": layout}},
+            "groups": [
+                {
+                    "name": "Upload",
+                    "type": "param",
+                    "paramName": "upload_id",
+                    "defaultValue": "",
+                    "widgetIds": ["import_wizard", "import_preview"],
+                }
+            ],
+        }
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Renderers
+# ---------------------------------------------------------------------------
+
+STATE_TONE = {
+    "queued": "info",
+    "running": "info",
+    "blocked": "warn",
+    "failed": "bad",
+    "rejected": "bad",
+    "completed": "ok",
+}
+STEP_LABELS = {
+    "choose": "Choose",
+    "upload": "Upload",
+    "validate": "Validate",
+    "hash": "Hash & duplicates",
+    "extract": "Extract",
+    "preview": "Preview",
+    "accept": "Accept",
+}
+STATE_TEXT = {
+    "queued": "Queued: waiting to be validated",
+    "running": "Running: validating and extracting",
+    "blocked": "Waiting for your review",
+    "failed": "Failed: moved to quarantine",
+    "rejected": "Rejected: moved to quarantine",
+    "completed": "Completed: published with a receipt",
+}
+
+_CSS = """
+<style>
+.iw{font:13px/1.45 system-ui,sans-serif;color:inherit;padding:2px 4px}
+.iw h3{font-size:14px;margin:0 0 8px}
+.iw .kpis{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.iw .kpi{flex:1 1 90px;border:1px solid rgba(127,127,127,.35);border-radius:8px;padding:6px 8px}
+.iw .kpi b{display:block;font-size:18px}
+.iw .kpi span{font-size:11px;opacity:.75}
+.iw ol.steps{list-style:none;display:flex;gap:4px;padding:0;margin:8px 0;flex-wrap:wrap}
+.iw ol.steps li{flex:1 1 70px;text-align:center;font-size:11px;padding:6px 2px;border-radius:6px;
+ border:1px solid rgba(127,127,127,.35);opacity:.6}
+.iw ol.steps li.done{background:rgba(46,160,67,.18);border-color:rgba(46,160,67,.6);opacity:1}
+.iw ol.steps li.active{background:rgba(56,132,255,.18);border-color:rgba(56,132,255,.8);opacity:1;font-weight:600}
+.iw ol.steps li.blocked{background:rgba(212,160,23,.2);border-color:rgba(212,160,23,.8);opacity:1;font-weight:600}
+.iw ol.steps li.failed{background:rgba(220,60,60,.18);border-color:rgba(220,60,60,.8);opacity:1;font-weight:600}
+.iw .chip{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600}
+.iw .ok{background:rgba(46,160,67,.2)} .iw .warn{background:rgba(212,160,23,.25)}
+.iw .bad{background:rgba(220,60,60,.22)} .iw .info{background:rgba(56,132,255,.2)}
+.iw table{border-collapse:collapse;width:100%;font-size:12px}
+.iw td,.iw th{border-bottom:1px solid rgba(127,127,127,.25);padding:3px 4px;text-align:left}
+.iw .note{font-size:11px;opacity:.75;margin-top:8px}
+.iw ul.msgs{margin:4px 0 0 16px;padding:0}
+</style>
+"""
+
+
+def _e(value: Any) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _step_classes(state: dict[str, Any] | None) -> list[str]:
+    if state is None:
+        return ["active"] + [""] * (len(STEPS) - 1)
+    current = state.get("step", "upload")
+    idx = STEPS.index(current) if current in STEPS else 1
+    status = state.get("state", "queued")
+    out = []
+    for i, _ in enumerate(STEPS):
+        if status == "completed" or i < idx:
+            out.append("done")
+        elif i == idx:
+            out.append(
+                {"failed": "failed", "rejected": "failed", "blocked": "blocked"}.get(
+                    status, "active"
+                )
+            )
+        else:
+            out.append("")
+    return out
+
+
+def render_wizard(states: list[dict[str, Any]], selected: dict[str, Any] | None) -> str:
+    """Step tracker, KPIs and recent uploads (counts and states only)."""
+    count = {k: sum(1 for s in states if s["state"] == k) for k in STATE_TONE}
+    dup = sum(
+        1 for s in states if s.get("exact_duplicate") or s["counts"].get("duplicates")
+    )
+    kpis = [
+        ("Waiting for review", count["blocked"]),
+        ("Queued / running", count["queued"] + count["running"]),
+        ("Quarantined", count["failed"] + count["rejected"]),
+        ("With duplicates", dup),
+        ("Completed", count["completed"]),
+    ]
+    parts = [_CSS, '<div class="iw">', "<h3>Document import</h3>", '<div class="kpis">']
+    parts += [f'<div class="kpi"><b>{v}</b><span>{_e(k)}</span></div>' for k, v in kpis]
+    parts.append("</div>")
+    steps = "".join(
+        f'<li class="{c}">{i + 1}. {_e(STEP_LABELS[s])}</li>'
+        for i, (s, c) in enumerate(zip(STEPS, _step_classes(selected)))
+    )
+    parts.append(f'<ol class="steps">{steps}</ol>')
+    if selected is None:
+        parts.append(
+            "<p>No upload selected. Use <b>Open Form</b> above: choose the "
+            "institution and document type, the owner (and an account label for "
+            "bank files), pick the file and press <b>Upload and validate</b>.</p>"
+        )
+    else:
+        tone = STATE_TONE.get(selected["state"], "info")
+        doc = DOC_TYPES[selected["institution"]][selected["doc_type"]]
+        parts.append(
+            f'<p><span class="chip {tone}">{_e(selected["state"])}</span> '
+            f'<b>{_e(selected["upload_id"])}</b> · '
+            f'{_e(INSTITUTION_LABELS[selected["institution"]])} {_e(doc)}<br>'
+            f'{_e(STATE_TEXT.get(selected["state"], ""))}</p>'
+        )
+        facts = [
+            ("sha256", (selected.get("sha256") or "pending")[:16] + "…"),
+            ("size", f'{selected["size"]} bytes'),
+        ]
+        facts += [
+            (k.replace("_", " "), v) for k, v in selected.get("counts", {}).items()
+        ]
+        if selected.get("reason"):
+            facts.append(("reason", selected["reason"]))
+        if selected.get("receipt_id"):
+            facts.append(("receipt", selected["receipt_id"][:16] + "…"))
+        parts.append(
+            "<table>"
+            + "".join(f"<tr><th>{_e(k)}</th><td>{_e(v)}</td></tr>" for k, v in facts)
+            + "</table>"
+        )
+        if selected.get("messages"):
+            parts.append(
+                '<ul class="msgs">'
+                + "".join(f"<li>{_e(m)}</li>" for m in selected["messages"])
+                + "</ul>"
+            )
+        if selected["state"] == "blocked":
+            parts.append(
+                '<p class="note">Review the rows in <b>Import Preview</b>, then use '
+                "its <b>Open Form</b> to accept or reject.</p>"
+            )
+    recent = states[:8]
+    if recent:
+        rows = "".join(
+            f'<tr><td>{_e(s["upload_id"])}</td>'
+            f'<td>{_e(INSTITUTION_LABELS[s["institution"]])} · {_e(s["doc_type"])}</td>'
+            f'<td><span class="chip {STATE_TONE.get(s["state"], "info")}">'
+            f'{_e(s["state"])}</span></td><td>{_e(STEP_LABELS.get(s["step"], s["step"]))}</td></tr>'
+            for s in recent
+        )
+        parts.append(
+            '<h3 style="margin-top:10px">Recent uploads</h3><table><tr><th>Upload</th>'
+            f"<th>Document</th><th>State</th><th>Step</th></tr>{rows}</table>"
+        )
+    parts.append(
+        '<p class="note">Raw files stay on the data host and are read only by the '
+        "importers. The AI sidebar sees this status and accepted receipts, not the "
+        "file contents.</p></div>"
+    )
+    return "".join(parts)
+
+
+def _staged_summary(values: dict[str, Any]) -> tuple[str, Any]:
+    if "symbol" in values:
+        text = (
+            f'{values["account_name"]} · {values["symbol"]} · qty {values["quantity"]}'
+            + (f' · acquired {values["acquired"]}' if values.get("acquired") else "")
+            + f' · as of {str(values["snapshot_date"])[:10]}'
+        )
+        return text, values["current_value"]
+    text = (
+        f'{values["account_name"]} · {values["posted_date"]} · '
+        f'{values["description"] or values["payee"]}'
+    )
+    return text, float(values["amount"])
+
+
+def preview_rows(state: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Preview table rows: source row beside the staged record and its flags."""
+    if state is None:
+        return []
+    if not state.get("records"):
+        return [
+            {
+                "line": 0,
+                "source": f'({state.get("kind", state["ext"])} file)',
+                "staged": STATE_TEXT.get(state["state"], state["state"]),
+                "value": None,
+                "flags": state.get("reason", "")
+                or "; ".join(state.get("messages", [])),
+            }
+        ]
+    rows = []
+    for rec in state["records"]:
+        staged, value = _staged_summary(rec["values"])
+        rows.append(
+            {
+                "line": rec["line"],
+                "source": " | ".join(rec["source"]),
+                "staged": staged,
+                "value": value,
+                "flags": "; ".join(f"{k}: {t}" for k, t in rec["flags"]) or "ok",
+            }
+        )
+    return rows
+
+
+def history_rows(receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Receipt rows (no owner names, no file contents)."""
+    rows = []
+    for r in receipts:
+        tables = r.get("tables", {})
+        facts = [tables.get(t, {}) for t in FACT_TABLES]
+        published = sum(t.get("inserted", 0) for t in facts)
+        skipped = sum(t.get("skipped_duplicate", 0) for t in facts)
+        period = r.get("period") or {}
+        rows.append(
+            {
+                "accepted_at": r.get("accepted_at", ""),
+                "document": f'{INSTITUTION_LABELS.get(r.get("institution"), "?")} · '
+                f'{r.get("doc_type", "")}',
+                "period": (
+                    f'{period.get("start", "")} – {period.get("end", "")}'
+                    if period
+                    else ""
+                ),
+                "published": published,
+                "skipped": skipped,
+                "target": r.get("target", ""),
+                "importer": f'{r.get("importer", "")} {r.get("importer_version", "")}',
+                "file_sha256": r.get("file_sha256", "")[:16] + "…",
+                "receipt_id": r.get("receipt_id", "")[:16] + "…",
+            }
+        )
+    return rows
+
+
+def quarantine_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Quarantine rows (reasons never contain file content)."""
+    return [
+        {
+            "at": q.get("at", ""),
+            "upload_id": q.get("upload_id", ""),
+            "step": q.get("step", ""),
+            "reason": q.get("reason", ""),
+            "ext": q.get("ext", ""),
+            "size": q.get("size", 0),
+            "sha256": (q.get("sha256") or "")[:16] + ("…" if q.get("sha256") else ""),
+        }
+        for q in items
+    ]
+
+
+def duplicate_rows(states: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Exact-duplicate files and records already published."""
+    rows = []
+    for s in states:
+        if s.get("exact_duplicate"):
+            rows.append(
+                {
+                    "upload_id": s["upload_id"],
+                    "kind": "exact file",
+                    "detail": "same sha256 as "
+                    + (", ".join(s.get("duplicate_of") or []) or "a kept original"),
+                    "count": s["counts"].get("staged", 0),
+                }
+            )
+        if s["counts"].get("duplicates"):
+            rows.append(
+                {
+                    "upload_id": s["upload_id"],
+                    "kind": "records",
+                    "detail": "records already published or repeated in the file",
+                    "count": s["counts"]["duplicates"],
+                }
+            )
+    return rows

@@ -9,7 +9,8 @@
 #   remote.sh seed                           # register the backends in the Workspace
 #   remote.sh ci-up                          # start the ci-runner profile
 #
-# Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci} and
+# Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci},
+# /mnt/data2/openbb-evidence (import wizard, #1488) and
 # Docker objects named openbb-* (compose project `openbb`). It never prunes,
 # stops or removes anything else on this shared host.
 set -Eeuo pipefail
@@ -18,6 +19,7 @@ ENV_DIR=${OPENBB_ENV_DIR:-$HOME/openbb-env}
 RELEASES=${OPENBB_RELEASES_DIR:-/mnt/data1/openbb-releases}
 BACKUPS=${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}
 CI_DIR=${OPENBB_CI_DIR:-/mnt/data1/openbb-ci}
+EVIDENCE=${OPENBB_EVIDENCE_DIR:-/mnt/data2/openbb-evidence}
 INCOMING="$ENV_DIR/incoming"
 KEEP_SRC=3
 KEEP_RELEASES=10
@@ -34,6 +36,15 @@ ensure_dirs() {
   mkdir -p "$ENV_DIR/src" "$INCOMING" "$ENV_DIR/logs" "$RELEASES" "$BACKUPS" \
     "$CI_DIR/trees" "$CI_DIR/work" "$CI_DIR/logs" "$CI_DIR/cache" "$CI_DIR/home"
   chmod 700 "$ENV_DIR" "$BACKUPS"
+  # Import wizard evidence store (#1488): created as this user, no sudo,
+  # every directory mode 700. Bind-mounted into import-wizard only.
+  local sub
+  mkdir -p -m 700 "$EVIDENCE"
+  chmod 700 "$EVIDENCE"
+  for sub in inbox quarantine originals receipts staging; do
+    mkdir -p -m 700 "$EVIDENCE/$sub"
+    chmod 700 "$EVIDENCE/$sub"
+  done
 }
 
 # Extract a release (from incoming/ or the data1 archive) into src/<sha>.

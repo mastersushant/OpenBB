@@ -1,0 +1,307 @@
+"""FastAPI service for the document import wizard (#1488).
+
+Run: ``uvicorn portfolio_utils.import_wizard.app:app --port 6140``.
+
+Configuration (environment):
+
+* ``IMPORT_WIZARD_EVIDENCE_DIR``  evidence store root (required; the compose
+  service bind-mounts ``/mnt/data2/openbb-evidence`` at ``/evidence``).
+* ``IMPORT_WIZARD_PUBLISH_TARGET`` ``sandbox`` (default: SQLite in
+  ``staging/``) or ``mysql`` (live; also needs
+  ``IMPORT_WIZARD_MYSQL_DATABASE`` and the DB_* settings).
+* ``IMPORT_WIZARD_MAX_BYTES``     upload size limit (default 10 MiB).
+* ``IMPORT_WIZARD_TOKEN_FILE`` / ``IMPORT_WIZARD_TOKEN``  bearer token. Every
+  route except ``/health``, ``/widgets.json`` and ``/apps.json`` requires
+  ``Authorization: Bearer <token>``; with no token configured they answer
+  503 (fail closed).
+* ``IMPORT_WIZARD_ALLOWED_ORIGINS`` CORS origins (comma separated).
+
+No access log, and the app logs ids, states, counts and hashes only.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hmac
+import json
+import logging
+import os
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from . import IMPORTER_VERSION
+from .importers import FACT_TABLES
+from .publish import SqlTarget, mysql_target, sandbox_target
+from .service import UploadRequest, Wizard, WizardError
+from .store import EvidenceStore, StoreError, check_upload_id
+from .validate import Limits
+from .widgets import (
+    apps_manifest,
+    duplicate_rows,
+    history_rows,
+    preview_rows,
+    quarantine_rows,
+    render_wizard,
+    widgets_manifest,
+)
+
+LOG = logging.getLogger("portfolio_utils.import_wizard")
+
+TOKEN_ENV = "IMPORT_WIZARD_TOKEN"  # noqa: S105  # nosec B105 - env var name
+TOKEN_FILE_ENV = "IMPORT_WIZARD_TOKEN_FILE"  # noqa: S105  # nosec B105
+OPEN_PATHS = frozenset({"/health", "/widgets.json", "/apps.json"})
+
+
+def configured_token() -> str:
+    """Return the bearer token (file wins, read per request), or ``""``."""
+    path = os.environ.get(TOKEN_FILE_ENV, "").strip()
+    if path:
+        try:
+            return Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            LOG.warning("%s is set but the file cannot be read", TOKEN_FILE_ENV)
+            return ""
+    return os.environ.get(TOKEN_ENV, "").strip()
+
+
+def build_target(root: Path) -> SqlTarget:
+    """Return the publish target (sandbox unless the owner switched it)."""
+    kind = os.environ.get("IMPORT_WIZARD_PUBLISH_TARGET", "sandbox").strip().lower()
+    if kind == "mysql":
+        return mysql_target(os.environ.get("IMPORT_WIZARD_MYSQL_DATABASE", "").strip())
+    if kind != "sandbox":
+        raise RuntimeError("IMPORT_WIZARD_PUBLISH_TARGET must be sandbox or mysql")
+    path = os.environ.get("IMPORT_WIZARD_SANDBOX_DB", "").strip() or str(
+        root / "staging" / "sandbox-publish.sqlite"
+    )
+    return sandbox_target(path)
+
+
+def create_app(wizard: Wizard | None = None) -> FastAPI:
+    """Build the app (tests pass their own wizard)."""
+    app = FastAPI(
+        title="Import wizard", docs_url=None, redoc_url=None, openapi_url=None
+    )
+    origins = [
+        o.strip()
+        for o in os.environ.get("IMPORT_WIZARD_ALLOWED_ORIGINS", "").split(",")
+        if o.strip()
+    ]
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+    state: dict[str, Any] = {"wizard": wizard}
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
+        # Workspace forms show ``message`` in their toast.
+        detail = exc.detail
+        message = detail.get("message") if isinstance(detail, dict) else str(detail)
+        return JSONResponse({"message": message, "detail": detail}, exc.status_code)
+
+    def get_wizard() -> Wizard:
+        if state["wizard"] is None:
+            root = os.environ.get("IMPORT_WIZARD_EVIDENCE_DIR", "").strip()
+            if not root:
+                raise HTTPException(503, "evidence store is not configured")
+            limits = Limits(
+                max_bytes=int(
+                    os.environ.get("IMPORT_WIZARD_MAX_BYTES", str(10 * 1024 * 1024))
+                )
+            )
+            store = EvidenceStore(root)
+            store.ensure()
+            state["wizard"] = Wizard(store, build_target(Path(root)), limits)
+        return state["wizard"]
+
+    @app.middleware("http")
+    async def token_gate(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if request.method == "OPTIONS" or request.url.path in OPEN_PATHS:
+            return await call_next(request)
+        expected = configured_token()
+        if not expected:
+            return JSONResponse({"detail": "import wizard token not configured"}, 503)
+        scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(
+            supplied.strip().encode(), expected.encode()
+        ):
+            return JSONResponse({"detail": "authorized connection required"}, 403)
+        return await call_next(request)
+
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        try:
+            wiz = get_wizard()
+            ready = wiz.store.ready()
+            target = wiz.target.name.split(":", 1)[0]
+        except (HTTPException, OSError, RuntimeError):
+            ready, target = False, "unconfigured"
+        body = {
+            "status": "ok" if ready else "degraded",
+            "evidence_store": ready,
+            "publish_target": target,
+            "importer_version": IMPORTER_VERSION,
+            "token_gate": bool(configured_token()),
+        }
+        if not ready:
+            raise HTTPException(503, body)
+        return body
+
+    @app.get("/widgets.json")
+    def widgets_json() -> JSONResponse:
+        return JSONResponse(widgets_manifest())
+
+    @app.get("/apps.json")
+    def apps_json() -> JSONResponse:
+        return JSONResponse(apps_manifest())
+
+    def selected_state(upload_id: str) -> dict[str, Any] | None:
+        wiz = get_wizard()
+        upload_id = (upload_id or "").strip() or wiz.latest_pending()
+        if not upload_id:
+            states = wiz.store.list_states()
+            return states[0] if states else None
+        try:
+            return wiz.store.load_state(check_upload_id(upload_id))
+        except StoreError:
+            return None
+
+    @app.get("/options/uploads")
+    def upload_options() -> list[dict[str, str]]:
+        out = [{"label": "Newest waiting for review", "value": ""}]
+        for s in get_wizard().store.list_states()[:50]:
+            out.append(
+                {
+                    "label": f'{s["upload_id"]} · {s["institution"]} {s["doc_type"]} · {s["state"]}',
+                    "value": s["upload_id"],
+                }
+            )
+        return out
+
+    @app.get("/w/wizard", response_class=HTMLResponse)
+    def wizard_widget(upload_id: str = "") -> HTMLResponse:
+        wiz = get_wizard()
+        return HTMLResponse(
+            render_wizard(wiz.store.list_states(), selected_state(upload_id))
+        )
+
+    @app.get("/w/preview")
+    def preview_widget(upload_id: str = "") -> list[dict[str, Any]]:
+        return preview_rows(selected_state(upload_id))
+
+    @app.get("/w/history")
+    def history_widget() -> list[dict[str, Any]]:
+        return history_rows(get_wizard().store.list_receipts())
+
+    @app.get("/w/quarantine")
+    def quarantine_widget() -> list[dict[str, Any]]:
+        return quarantine_rows(get_wizard().store.list_quarantine())
+
+    @app.get("/w/duplicates")
+    def duplicates_widget() -> list[dict[str, Any]]:
+        return duplicate_rows(get_wizard().store.list_states())
+
+    async def json_body(request: Request, limit: int) -> dict[str, Any]:
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            raise HTTPException(413, {"message": "upload larger than the limit"})
+        raw = await request.body()
+        if len(raw) > limit:
+            raise HTTPException(413, {"message": "upload larger than the limit"})
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError as exc:
+            raise HTTPException(400, {"message": "invalid JSON"}) from exc
+        if not isinstance(body, dict):
+            raise HTTPException(400, {"message": "invalid JSON"})
+        return body
+
+    @app.post("/upload")
+    async def upload(request: Request, background: BackgroundTasks) -> dict[str, str]:
+        wiz = get_wizard()
+        body = await json_body(request, wiz.limits.max_bytes * 4 // 3 + 65536)
+        institution, _, doc_type = str(body.get("document") or "").partition(":")
+        file_field = body.get("file")
+        try:
+            meta = json.loads(file_field) if isinstance(file_field, str) else file_field
+            if not isinstance(meta, dict) or not meta.get("data"):
+                raise ValueError("no file")
+            data = base64.b64decode(str(meta["data"]), validate=True)
+            as_of = _parse_date(body.get("as_of"))
+            req = UploadRequest(
+                institution=institution,
+                doc_type=doc_type,
+                filename=str(meta.get("name") or ""),
+                data=data,
+                owner=str(body.get("owner") or ""),
+                account_label=str(body.get("account_label") or ""),
+                as_of=as_of,
+            )
+            upload_id = wiz.submit(req)
+        except (ValueError, binascii.Error, WizardError) as exc:
+            message = (
+                str(exc) if isinstance(exc, WizardError) else "choose a file to upload"
+            )
+            raise HTTPException(422, {"message": message}) from exc
+        background.add_task(wiz.process, upload_id)
+        return {
+            "message": f"{upload_id} queued: validating now",
+            "upload_id": upload_id,
+        }
+
+    @app.post("/decide")
+    async def decide(request: Request) -> dict[str, str]:
+        wiz = get_wizard()
+        body = await json_body(request, 65536)
+        params = (
+            body.get("widget_params")
+            if isinstance(body.get("widget_params"), dict)
+            else {}
+        )
+        upload_id = str(params.get("upload_id") or body.get("upload_id") or "").strip()
+        upload_id = upload_id or wiz.latest_pending()
+        if not upload_id:
+            raise HTTPException(409, {"message": "nothing is waiting for review"})
+        try:
+            if body.get("accept") and not body.get("reject"):
+                receipt = wiz.accept(upload_id)
+                tables = receipt.get("tables", {})
+                published = sum(
+                    tables.get(t, {}).get("inserted", 0) for t in FACT_TABLES
+                )
+                return {
+                    "message": f"{upload_id} accepted: {published} rows published "
+                    f"to {receipt.get('target', '?')}; receipt written"
+                }
+            if body.get("reject") and not body.get("accept"):
+                wiz.reject(upload_id)
+                return {"message": f"{upload_id} rejected and quarantined"}
+        except (WizardError, StoreError) as exc:
+            raise HTTPException(409, {"message": str(exc)}) from exc
+        raise HTTPException(422, {"message": "choose accept or reject"})
+
+    return app
+
+
+def _parse_date(value: Any) -> date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError as exc:
+        raise WizardError("as-of date is not a date") from exc
+
+
+app = create_app()

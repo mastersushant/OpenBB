@@ -1,0 +1,40 @@
+diff --git a/src/components/DraggableCard/FormParamDef.tsx b/src/components/DraggableCard/FormParamDef.tsx
+--- a/src/components/DraggableCard/FormParamDef.tsx
++++ b/src/components/DraggableCard/FormParamDef.tsx
+@@ -12,6 +12,8 @@
+ import type { FormInputParamDef, FormInputParamDefT } from "../types";
+ import { SingleDatePicker } from "../ui/SingleDatePicker";
+ import { useWidgetContext } from "../Widget.context";
++// import-wizard overlay (deploy/docker/workspace-patches)
++import { ImportFileInput, isImportFileParam, withWidgetParams } from "~/advisor/importUpload";
+ 
+ type ParamsForm = {
+   [key: string]: string;
+@@ -65,7 +67,7 @@
+             ...headers,
+             "Content-Type": "application/json",
+           },
+-          body: JSON.stringify(data),
++          body: JSON.stringify(withWidgetParams(formParamDef, widget, data)),
+         });
+ 
+         const json = await response.json();
+@@ -100,6 +102,7 @@
+     [
+       formParamDef.endpoint,
+       formParamDef.method,
++      widget.storage?.params,
+       widget.endpoint?.headers,
+       widget.endpoint?.url,
+       updateWidget,
+@@ -293,6 +296,10 @@
+   const form = useFormContext<ParamsForm>();
+   const title = beautifySlug(inputParam.label ?? inputParam.paramName);
+ 
++  if (isImportFileParam(inputParam)) {
++    return <ImportFileInput inputParam={inputParam} />;
++  }
++
+   if (inputParam.type === "button") {
+     return (
+       <div className="flex flex-col gap-1">

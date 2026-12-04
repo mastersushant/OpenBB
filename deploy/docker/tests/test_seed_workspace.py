@@ -24,6 +24,7 @@ _spec.loader.exec_module(seed_workspace)
 
 FAKE_TOKEN = "fake-pi-token"  # noqa: S105
 FAKE_PORTFOLIO_TOKEN = "fake-portfolio-token"  # noqa: S105
+FAKE_IMPORT_TOKEN = "fake-import-token"  # noqa: S105
 
 
 def _generated(**extra: str) -> dict[str, str]:
@@ -31,6 +32,7 @@ def _generated(**extra: str) -> dict[str, str]:
         "OPENBB_PUBLIC_HOST": "lanhost.example",
         "PI_WIDGET_BACKEND_TOKEN": FAKE_TOKEN,
         "PORTFOLIO_API_TOKEN": FAKE_PORTFOLIO_TOKEN,
+        "IMPORT_WIZARD_TOKEN": FAKE_IMPORT_TOKEN,
         **extra,
     }
 
@@ -43,6 +45,7 @@ def test_urls_use_public_host_from_generated_env():
         "https://lanhost.example/portfolio-api",
         "https://lanhost.example/intel",
         "https://lanhost.example/advisor-demo",
+        "https://lanhost.example/import",
     ]
     # the plain-HTTP URL each backend used before the gateway (#1486 F1)
     assert backends[1]["legacy_url"] == "http://lanhost.example:6902"
@@ -86,6 +89,14 @@ def test_pi_and_portfolio_backends_get_bearer_header_others_none():
     assert backends["Portfolio Intelligence"]["endpointHeaders"] == [
         {"key": "Authorization", "value": f"Bearer {FAKE_TOKEN}", "location": "headers"}
     ]
+    # #1488: the Document Import connection carries its own token.
+    assert backends["Document Import"]["endpointHeaders"] == [
+        {
+            "key": "Authorization",
+            "value": f"Bearer {FAKE_IMPORT_TOKEN}",
+            "location": "headers",
+        }
+    ]
 
 
 def test_missing_portfolio_token_is_an_error_without_value():
@@ -128,9 +139,9 @@ def test_plan_creates_with_stable_uuid():
     desired = seed_workspace.build_backends({}, _generated())
     first = seed_workspace.plan_changes([], desired)
     second = seed_workspace.plan_changes([], desired)
-    assert [a for a, _, _ in first] == ["create"] * 4
+    assert [a for a, _, _ in first] == ["create"] * 5
     assert [u for _, u, _ in first] == [u for _, u, _ in second]
-    assert len({u for _, u, _ in first}) == 4
+    assert len({u for _, u, _ in first}) == 5
 
 
 def test_plan_reuses_existing_url_and_detects_changes():
@@ -167,6 +178,7 @@ def test_plan_reuses_existing_url_and_detects_changes():
         ("update", "u-2"),
         ("update", "u-3"),
         ("create", seed_workspace.source_uuid("https://lanhost.example/advisor-demo")),
+        ("create", seed_workspace.source_uuid("https://lanhost.example/import")),
     ]
 
 
@@ -254,12 +266,16 @@ def env_dir(tmp_path):
     generated = _generated()
     # The Portfolio API token lives in its own file, as init_secrets.py writes it.
     portfolio_token = generated.pop("PORTFOLIO_API_TOKEN")
+    import_token = generated.pop("IMPORT_WIZARD_TOKEN")
     (tmp_path / "generated.env").write_text(
         "".join(f"{k}={v}\n" for k, v in generated.items()), encoding="utf-8"
     )
     (tmp_path / "secrets").mkdir()
     (tmp_path / "secrets" / "portfolio_api_token").write_text(
         portfolio_token, encoding="utf-8"
+    )
+    (tmp_path / "secrets" / "import_wizard_token").write_text(
+        import_token, encoding="utf-8"
     )
     (tmp_path / "workspace" / "admin-credentials.json").write_text(
         json.dumps({"Email": "a@example.com", "Password": "x"}), encoding="utf-8"
@@ -271,15 +287,15 @@ def test_seed_twice_is_idempotent(env_dir, monkeypatch, capsys):
     fake = FakeWorkspace()
     monkeypatch.setattr(seed_workspace, "_request", fake)
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
-    assert fake.posts == 5 and len(fake.sources) == 4
+    assert fake.posts == 6 and len(fake.sources) == 5
     assert [c["url"] for c in fake.copilots] == ["https://lanhost.example/advisor-demo"]
     assert fake.logins == ["https://lanhost.example"]
     assert seed_workspace.seed({}, env_dir, wait=0) == 0
-    assert fake.posts == 5, "second run must not write"
+    assert fake.posts == 6, "second run must not write"
     out = capsys.readouterr().out
-    assert out.count("unchanged") == 5
+    assert out.count("unchanged") == 6
     assert FAKE_TOKEN not in out and "session" not in out
-    assert FAKE_PORTFOLIO_TOKEN not in out
+    assert FAKE_PORTFOLIO_TOKEN not in out and FAKE_IMPORT_TOKEN not in out
     portfolio = next(s for s in fake.sources.values() if s["name"] == "Portfolio")
     assert portfolio["endpointHeaders"][0]["value"] == f"Bearer {FAKE_PORTFOLIO_TOKEN}"
 
@@ -298,6 +314,7 @@ def test_unreachable_backend_is_skipped_and_reported(env_dir, monkeypatch):
         "https://lanhost.example/openbb",
         "https://lanhost.example/intel",
         "https://lanhost.example/advisor-demo",
+        "https://lanhost.example/import",
     }
 
 

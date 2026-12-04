@@ -1,0 +1,4 @@
+Account Number,Account Name,Symbol,Description,Acquired,Term,Quantity,Current Value,Total Gain/Loss Dollar,Total Gain/Loss Percent,Cost Basis Total,Average Cost Basis
+Z99990001,SYNTHETIC Individual,AAA,SYNTHETIC ALPHA CORP,01/15/2024,Long,6,$300.00,+$60.00,+25.00%,$240.00,$40.00
+Z99990001,SYNTHETIC Individual,AAA,SYNTHETIC ALPHA CORP,06/01/2026,Short,4,$200.00,+$40.00,+25.00%,$160.00,$40.00
+Z99990001,SYNTHETIC Individual,BBB,SYNTHETIC BETA INC,03/03/2025,Long,20,$500.00,-$100.00,-16.67%,$600.00,$99.00

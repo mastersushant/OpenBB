@@ -296,6 +296,55 @@ services:
       retries: 3
       start_period: 20s
 
+  # --- Document import wizard (#1488) -----------------------------------
+  # Own FastAPI service on the platform image (portfolio_utils.import_wizard).
+  # Only this service mounts the evidence store; publishing goes to a SQLite
+  # sandbox in the store unless the owner adds IMPORT_WIZARD_PUBLISH_TARGET=mysql
+  # and IMPORT_WIZARD_MYSQL_DATABASE=<db> to secrets.env (they reach the
+  # container through runtime.env) and runs `remote.sh up`. Every route except
+  # /health, /widgets.json and /apps.json needs the bearer token from the
+  # import_wizard_token secret (seed_workspace.py adds it to the connection).
+  import-wizard:
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets:
+      - db_password
+      - import_wizard_token
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      HOME: /data
+      OPENBB_AUTO_BUILD: "false"
+      OPENBB_INSTALLED_SERVICE: "true"
+      IMPORT_WIZARD_EVIDENCE_DIR: /evidence
+      IMPORT_WIZARD_TOKEN_FILE: /run/secrets/import_wizard_token
+      IMPORT_WIZARD_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example}
+    volumes:
+      - ${OPENBB_EVIDENCE_DIR:-/mnt/data2/openbb-evidence}:/evidence
+    networks: *openbb-networks
+    logging: *logging
+    container_name: openbb-import-wizard
+    command:
+      - python
+      - -m
+      - uvicorn
+      - portfolio_utils.import_wizard.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "6140"
+      - --no-access-log
+    ports:
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6140:6140"
+    healthcheck:
+      test: ["CMD", "openbb-healthcheck", "--url", "http://127.0.0.1:6140/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
   # --- OpenBB Workspace (pinned third_party/workspace, built as-is) -------
   workspace-redis:
     image: redis:7-alpine
@@ -529,6 +578,8 @@ secrets:
     file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/copilot_proxy_api_key
   portfolio_api_token:
     file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/portfolio_api_token
+  import_wizard_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/import_wizard_token
 
 volumes:
   openbb-data:
