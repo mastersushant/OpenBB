@@ -1,0 +1,9 @@
+Account Number,Account Name,Symbol,Description,Quantity,Last Price,Last Price Change,Current Value,Today's Gain/Loss Dollar,Today's Gain/Loss Percent,Total Gain/Loss Dollar,Total Gain/Loss Percent,Percent Of Account,Cost Basis Total,Average Cost Basis,Type
+Z99990001,SYNTHETIC Individual,SPAXX**,HELD IN MONEY MARKET,,,,$1000.00,,,,,10.00%,,,Cash,
+Z99990001,SYNTHETIC Individual,AAA,SYNTHETIC ALPHA CORP,10,$50.00,+$1.00,$500.00,+$10.00,+2.04%,+$100.00,+25.00%,5.00%,$400.00,$40.00,Cash,
+Z99990001,SYNTHETIC Individual,BBB,SYNTHETIC BETA INC,20,$25.00,-$0.50,$500.00,-$10.00,-1.96%,-$100.00,-16.67%,5.00%,$600.00,$30.00,Cash,
+Z99990002,SYNTHETIC Roth IRA,CCC,SYNTHETIC GAMMA ETF,5,$100.00,+$0.00,$500.00,$0.00,0.00%,+$50.00,+11.11%,50.00%,$450.00,$90.00,Cash,
+Z99990002,SYNTHETIC Roth IRA,Pending Activity,,,,,$12.00,,,,,,,,,
+
+"The data and information in this file is SYNTHETIC test data and describes no real account."
+"Date downloaded Nov-30-2026 4:00 p.m ET"

@@ -20,6 +20,7 @@ ours. Never run `docker system|volume|network prune` on the Docker host.
 | Jobs worker | `openbb-jobs-worker` | - | - | DB | worker process + DB login |
 | MCP server (streamable HTTP) | `openbb-mcp-server` | 8001 | `/mcp` | DB | `/mcp` answers + DB login |
 | Advisor UX demo (synthetic) | `openbb-advisor-demo` | 6130 | `/advisor-demo` | - | `GET /health` |
+| Document import wizard (#1488) | `openbb-import-wizard` | 6140 | `/import` | evidence store | `GET /health` (store writable) |
 | Workspace frontend | `openbb-workspace` | 1420 | `/` | - | nginx `/health` |
 | Workspace backend | `openbb-workspace-backend` | 1421 | `/api/workspace` | - | `GET /health` |
 | Workspace RQ worker | `openbb-workspace-worker` | - | - | - | worker process |
@@ -103,6 +104,7 @@ SitePing (1425) is not deployed: see "Not deployed" below.
 | `/mnt/data1/openbb-releases/` | data1 | release tarballs (last 10) |
 | `/mnt/data1/openbb-backups/` | data1 | `nightly-*` (last 7) and `pre-deploy-*` (last 10) volume snapshots |
 | `/mnt/data1/openbb-ci/` | data1 | CI trees, work repos, caches, logs |
+| `/mnt/data2/openbb-evidence/` | data2 | import wizard evidence store (#1488): `inbox/`, `quarantine/`, `originals/` (sha256-named, read-only), `receipts/` (immutable JSON), `staging/` (wizard state + publish sandbox); every dir mode 700, created by `remote.sh` without sudo |
 
 ## Secrets
 
@@ -269,6 +271,32 @@ show in the right-side panel. The browser loads its agent list at login: after
 the seed first registers an agent, log out and in again (or press Refresh on
 AI > AI Agents) to see it.
 
+## Document import wizard (#1488)
+
+`portfolio_utils.import_wizard` (in `openbb_platform/tools/portfolio_utils`,
+next to the Fidelity parser and tables it reuses) runs as its own service on
+the platform image, as the non-root `openbb` user. Workspace connection
+"Document Import" (`https://$OPENBB_PUBLIC_HOST/import`, its own
+`widgets.json` and a "Document Import" app) carries the bearer token from
+`secrets/import_wizard_token`. Steps: choose institution / type / owner,
+upload, validate (quarantine), hash + duplicates, extract, preview, accept
+(one transaction + immutable receipt + content-addressed original).
+
+- **Publish target.** Default `sandbox`: a SQLite copy of the tables in
+  `staging/sandbox-publish.sqlite`. Live publishing is a switch the owner
+  flips: first create `bank_transactions` with
+  `python -m portfolio_utils.import_wizard.migrate_bank_transactions --database <db>`
+  (dry run; add `--apply` to execute), then add
+  `IMPORT_WIZARD_PUBLISH_TARGET=mysql` and `IMPORT_WIZARD_MYSQL_DATABASE=<db>`
+  to `secrets.env` and run `remote.sh up`. The service uses the stack's
+  `DB_*` settings and `db_password` secret.
+- **Upload in Workspace.** Native form params post JSON only, so overlay
+  patch `0002-import-upload.patch` adds a file picker for inputs with role
+  `importFile` and sends `widget_params` for forms with role
+  `includeWidgetParams` (see `workspace-patches/README.md`).
+- **Privacy.** Only the importers read raw files; logs carry ids, states,
+  counts and hashes. The preview widget sets `disableRetrievalForCopilot`.
+
 ## Deploy (from Git Bash on the owner's PC)
 
 ```bash
@@ -310,7 +338,8 @@ Health from the PC (with the CA from above):
 `backup.sh nightly` runs from the user crontab at 03:17 (entry tagged
 `# openbb-backup`) and keeps 7. Each snapshot directory holds one
 `tar.gz` per volume plus `stack-generated-secrets.tar.gz` (never
-`secrets.env`). To restore a volume, stop the stack
+`secrets.env`) and `openbb-evidence.tar.gz` (the import wizard's evidence
+store, #1488). To restore a volume, stop the stack
 (`compose.sh stop`), then:
 
 ```bash

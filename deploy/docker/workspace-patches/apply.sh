@@ -16,9 +16,12 @@ if [ -e src/advisor ]; then
   echo "workspace-patches: src/advisor already exists upstream; refusing to overlay" >&2
   exit 1
 fi
-git apply --check "$here/0001-advisor-overlay.patch"
-git apply "$here/0001-advisor-overlay.patch"
+for patch in "$here"/0*.patch; do
+  git apply --check "$patch"
+  git apply "$patch"
+done
 cp -R "$here/overlay/src/advisor" src/advisor
 grep -q "AdvisorContextHeader dashboardId" src/routes/tab.tsx
 grep -q "resolveCrossBackendSource(source, widgetId)" src/lib/utils/createTemplates.ts
+grep -q "isImportFileParam(inputParam)" src/components/DraggableCard/FormParamDef.tsx
 echo "workspace-patches: advisor overlay applied"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Snapshot the stack's named volumes to /mnt/data1/openbb-backups.
+# Snapshot the stack's named volumes and the import wizard's evidence store
+# (/mnt/data2/openbb-evidence, #1488) to /mnt/data1/openbb-backups.
 #
 #   backup.sh nightly            # cron; keeps the newest 7 nightly snapshots
 #   backup.sh pre-deploy-<sha>   # deploy; keeps the newest 10 pre-deploy ones
@@ -51,6 +52,17 @@ if [ -d "$env_dir/workspace" ] || [ -f "$env_dir/generated.env" ]; then
   (cd "$env_dir" && umask 077 && tar -czf "$dest/stack-generated-secrets.tar.gz" \
     $( [ -f generated.env ] && echo generated.env ) \
     $( [ -d workspace ] && echo workspace ))
+fi
+
+# Import wizard evidence store (#1488): inbox, quarantine, originals,
+# receipts and staging (incl. the publish sandbox). Owned by this user, so a
+# plain tar reads it, including the read-only originals and receipts.
+evidence_dir=${OPENBB_EVIDENCE_DIR:-/mnt/data2/openbb-evidence}
+if [ -d "$evidence_dir" ]; then
+  (umask 077 && tar -czf "$dest/openbb-evidence.tar.gz" -C "$evidence_dir" .)
+  echo "backup: evidence store -> $dest/openbb-evidence.tar.gz"
+else
+  echo "backup: evidence store $evidence_dir does not exist yet, skipped"
 fi
 
 echo "backup: $saved volume(s) -> $dest ($(du -sh "$dest" | cut -f1))"

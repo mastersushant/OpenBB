@@ -19,6 +19,14 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
   | `src/components/Widgets/PdfViewer.tsx` | Reads a `pdf_anchor` param (`DOC#page=N&box=x0,top,x1,bottom`), opens that page and highlights the box. |
   | `src/lib/utils/createTemplates.ts` | Lets a gallery app place widgets that another connected backend serves (`resolveCrossBackendSource`). |
 
+- `0002-import-upload.patch` (#1488) touches
+  `src/components/DraggableCard/FormParamDef.tsx` (one import, three small
+  hunks): a form input with role `importFile` renders `ImportFileInput`
+  (`overlay/src/advisor/importUpload.tsx`, a file picker that puts
+  `{name, size, type, data(base64)}` into the JSON body), and a form with
+  role `includeWidgetParams` also sends the widget's current params as
+  `widget_params`. Forms without those roles behave as upstream. Native
+  Workspace forms only POST JSON and have no file input.
 - `overlay/src/advisor/` holds new files that are copied into `src/advisor/`:
   - `AdvisorContextHeader.tsx`: the context header. It renders only on
     dashboards whose groups include `household_id`. It sets household, scope,

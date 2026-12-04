@@ -15,6 +15,9 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
   generated the same way when missing or empty. compose mounts it only into
   portfolio-api; seed_workspace.py puts it in the Portfolio connection's
   headers. It is not derived from ``secrets.env``.
+* ``secrets/import_wizard_token``: the import wizard's bearer token (#1488),
+  generated the same way; mounted only into import-wizard and added by
+  seed_workspace.py to the Document Import connection's headers.
 * ``workspace/backend.env``: Workspace backend settings with the same
   overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
   the HTTPS gateway origin, with freshly generated JWT/AES/storage secrets.
@@ -84,6 +87,7 @@ SECRET_FILES = {
 
 # Generated (not derived from secrets.env), so render_runtime never rewrites it.
 PORTFOLIO_API_TOKEN_FILE = "portfolio_api_token"  # noqa: S105  # nosec B105
+IMPORT_WIZARD_TOKEN_FILE = "import_wizard_token"  # noqa: S105  # nosec B105
 
 # Owned by compose.yaml (tunnel relay on the network gateway); a stale value in
 # secrets.env must not reach runtime.env.
@@ -163,7 +167,12 @@ def _write_private(path: Path, text: str) -> bool:
 
 def ensure_portfolio_api_token(env_dir: Path) -> bool:
     """Create ``secrets/portfolio_api_token`` when missing or empty (#1486)."""
-    path = env_dir / "secrets" / PORTFOLIO_API_TOKEN_FILE
+    return ensure_token_file(env_dir, PORTFOLIO_API_TOKEN_FILE)
+
+
+def ensure_token_file(env_dir: Path, name: str) -> bool:
+    """Create ``secrets/<name>`` with a fresh token when missing or empty."""
+    path = env_dir / "secrets" / name
     if path.is_file() and path.read_text(encoding="utf-8").strip():
         path.chmod(0o600)
         return False
@@ -302,6 +311,8 @@ def main() -> int:
 
     if ensure_portfolio_api_token(env_dir):
         created.append("secrets/portfolio_api_token")
+    if ensure_token_file(env_dir, IMPORT_WIZARD_TOKEN_FILE):
+        created.append("secrets/import_wizard_token")
 
     template = (
         release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"

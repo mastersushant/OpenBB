@@ -1,0 +1,13 @@
+Description,,Summary Amt.
+Beginning balance as of 11/01/2026,,"1,000.00"
+Total credits,,"2,000.00"
+Total debits,,"-150.00"
+Ending balance as of 11/30/2026,,"2,850.00"
+
+Date,Description,Amount,Running Bal.
+11/01/2026,Beginning balance as of 11/01/2026,,"1,000.00"
+11/03/2026,"SYNTHETIC PAYROLL DEPOSIT","2,000.00","3,000.00"
+11/05/2026,"SYNTHETIC GROCERY STORE","-50.00","2,950.00"
+11/05/2026,"SYNTHETIC COFFEE","-5.00","2,945.00"
+11/05/2026,"SYNTHETIC COFFEE","-5.00","2,940.00"
+11/20/2026,"SYNTHETIC UTILITY","-90.00","2,850.00"
