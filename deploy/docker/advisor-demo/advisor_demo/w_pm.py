@@ -99,7 +99,7 @@ def _holdings(p: Params) -> list[dict[str, Any]]:
                 "tax": tax,
                 "tag": tag,
                 "asset": asset,
-                "value": qty * price * k,
+                "value": round(qty * price * k),
             }
         )
     return rows

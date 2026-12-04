@@ -55,10 +55,13 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
   - `amounts.ts`: the per-device hide-amounts preference.
   - `AppSwitcher.tsx` (#1487): App buttons in the header for the three
     advisor apps. It opens the newest dashboard made from the target app's
-    template (matched by `templateId` suffix), else the Apps page's own open
-    action for that template. The header also shows a "Group by" control on
-    apps that link a `group_by` group (Portfolio Manager), and the Advanced
-    switch only on apps with `pfa-adv-` tabs.
+    template (matched by `templateId` suffix) whose tabs match the app's
+    current template; otherwise it creates a new dashboard from that template
+    (`createCustomTemplateTab`, `dashboardBehavior: "new"`). On a saved
+    dashboard with an older layout of the app it shows "Older layout: open
+    current". Saved dashboards are never changed or deleted. The header also
+    shows a "Group by" control on apps that link a `group_by` group (Portfolio
+    Manager), and the Advanced switch only on apps with `pfa-adv-` tabs.
   - `store.ts`: the persisted UI state (`advisor-ui` in localStorage).
   - `pdfAnchor.ts`: the `pdf_anchor` parser.
   - `crossBackend.ts`: the cross-backend widget resolver.

@@ -263,6 +263,13 @@ def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
     # Market Overview pins the index quote to index symbols via layout state.
     quote = _layout(apps_json[1])["equity_price_quote_fmp_cached_obb"]
     assert quote["state"]["params"]["symbol"].startswith("^GSPC")
+    # A real OpenBB widget with a text `symbol` follows the header's symbol group.
+    (sym,) = [
+        g
+        for g in advisor["groups"]
+        if g.get("paramName") == "symbol" and g["type"] == "param"
+    ]
+    assert "equity_ownership_government_trades_fmp_cached_obb" in sym["widgetIds"]
 
 
 def test_group_by_pivot_is_a_portfolio_manager_header_param(client):

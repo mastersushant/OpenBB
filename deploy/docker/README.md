@@ -259,8 +259,9 @@ sends, with prompts for every tab (it never calls a model). It has
 no secrets, no DB and no provider access. Tests:
 `python -m pytest deploy/docker/advisor-demo/tests -q`. The seed checks that
 the backend publishes the three apps, and reports (never deletes) saved
-dashboards that still hold an older app layout; reopen the app from the Apps
-page to get the current one.
+dashboards that still hold an older app layout; on such a dashboard the
+header shows "Older layout: open current", which opens a dashboard with the
+current layout.
 
 The Workspace frontend is built with the copilot panel enabled
 (`VITE_AI_COPILOT_ENABLED=true`, OpenBB's hosted copilot off), so custom agents

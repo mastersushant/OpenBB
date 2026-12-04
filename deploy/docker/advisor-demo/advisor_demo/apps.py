@@ -157,6 +157,13 @@ REAL.update(
         "equity_discovery_losers_fmp_cached_obb": Real(OPENBB, 20, 9),
         "equity_discovery_active_fmp_cached_obb": Real(OPENBB, 20, 9),
         "equity_calendar_earnings_fmp_cached_obb": Real(OPENBB, 24, 9),
+        # Text `symbol`: joins the header's symbol param group directly.
+        "equity_ownership_government_trades_fmp_cached_obb": Real(
+            OPENBB, 20, 12, ("symbol",)
+        ),
+        "index_constituents_fmp_cached_obb": Real(
+            OPENBB, 20, 12, state={"params": {"symbol": "sp500"}}
+        ),
         "pi_charting": Real(PI, 40, 12, TICKER),
         "pi_risk_vol_chart": Real(PI, 24, 8),
         "tt_export_button": Real(PI, 10, 4),
@@ -170,6 +177,7 @@ UNMAPPED_REAL.update(
         "equity_discovery_losers_fmp_cached_obb": "no context params",
         "equity_discovery_active_fmp_cached_obb": "no context params",
         "equity_calendar_earnings_fmp_cached_obb": "date range (no header field)",
+        "index_constituents_fmp_cached_obb": "index fixed to sp500 in the layout",
         "pi_risk_vol_chart": UNMAPPED_REAL["pi_risk_dashboard"],
         "tt_export_button": "no params",
         "tt_execute_paper_status": "no params",
@@ -315,13 +323,13 @@ ADVISOR = App(
                 "pi_alert_rules",
                 "pi_institutional_ownership",
                 "pi_insider_trading",
-                "pi_congress",
+                "equity_ownership_government_trades_fmp_cached_obb",
                 "pi_nport",
                 "pi_plan_blocked",
                 "pi_lookthrough_top25",
                 "pi_xray_country",
                 "pi_etf_overlap",
-                "pi_index_constituents",
+                "index_constituents_fmp_cached_obb",
             ],
         ),
         (

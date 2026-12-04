@@ -526,8 +526,8 @@ def report_demo_dashboards(
                     outdated += 1
     print(
         f"seed: {outdated} dashboard(s) hold an older advisor-app layout; left in "
-        "place (made by a user, not by seeding). Reopen the app from the Apps page "
-        "for the current layout."
+        "place (made by a user, not by seeding). The header's 'Older layout: open "
+        "current' button or App switcher opens the current layout."
     )
     return outdated
 
