@@ -238,42 +238,13 @@ def widgets_manifest() -> dict[str, Any]:
 
 
 def apps_manifest() -> list[dict[str, Any]]:
-    """Return a minimal "Document Import" app so the wizard is reachable now.
+    """Return no apps: the wizard lives in the advisor app (#1487, #1488).
 
-    The advisor app's Documents & Review tab will place the same widgets.
+    The Personal Financial Advisor app's Documents & Review tab places these
+    widgets (deploy/docker/advisor-demo, apps.py), linked by its own "Upload"
+    group, so this backend no longer serves a separate "Document Import" app.
     """
-    layout = [
-        {"i": "import_wizard", "x": 0, "y": 0, "w": 20, "h": 16},
-        {"i": "import_preview", "x": 20, "y": 0, "w": 20, "h": 16},
-        {"i": "import_quarantine", "x": 0, "y": 16, "w": 20, "h": 9},
-        {"i": "import_duplicates", "x": 20, "y": 16, "w": 20, "h": 9},
-        {"i": "import_history", "x": 0, "y": 25, "w": 40, "h": 9},
-    ]
-    for item in layout:
-        item["groups"] = (
-            ["Upload"] if item["i"] in ("import_wizard", "import_preview") else []
-        )
-    return [
-        {
-            "name": "Document Import",
-            "img": "",
-            "img_dark": "",
-            "img_light": "",
-            "description": "Import Fidelity and Bank of America exports: validate, "
-            "preview side by side with the source, accept with a receipt.",
-            "allowCustomization": True,
-            "tabs": {"import": {"id": "import", "name": "Import", "layout": layout}},
-            "groups": [
-                {
-                    "name": "Upload",
-                    "type": "param",
-                    "paramName": "upload_id",
-                    "defaultValue": "",
-                    "widgetIds": ["import_wizard", "import_preview"],
-                }
-            ],
-        }
-    ]
+    return []
 
 
 # ---------------------------------------------------------------------------

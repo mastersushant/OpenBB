@@ -450,5 +450,12 @@
   "tt_simulate_result",
   "tt_tuning_report",
   "tt_validation_verdict"
+ ],
+ "Document Import": [
+  "import_duplicates",
+  "import_history",
+  "import_preview",
+  "import_quarantine",
+  "import_wizard"
  ]
 }

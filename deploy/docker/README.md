@@ -277,8 +277,13 @@ AI > AI Agents) to see it.
 next to the Fidelity parser and tables it reuses) runs as its own service on
 the platform image, as the non-root `openbb` user. Workspace connection
 "Document Import" (`https://$OPENBB_PUBLIC_HOST/import`, its own
-`widgets.json` and a "Document Import" app) carries the bearer token from
-`secrets/import_wizard_token`. Steps: choose institution / type / owner,
+`widgets.json`) carries the bearer token from
+`secrets/import_wizard_token`. Its widgets are placed on **Personal Financial
+Advisor > Documents & Review** (wizard and preview first, linked by an
+"Upload" group, then quarantine, duplicates and history, then the review
+widgets); the backend serves no app of its own. The preview is hidden from the
+AI sidebar (`disableRetrievalForCopilot`, and the advisor agent never requests
+it); the sidebar sees the wizard state and receipts. Steps: choose institution / type / owner,
 upload, validate (quarantine), hash + duplicates, extract, preview, accept
 (one transaction + immutable receipt + content-addressed original).
 

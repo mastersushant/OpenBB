@@ -690,3 +690,70 @@ def test_fixture_is_synthetic():
     assert data.HOUSEHOLDS[data.DEFAULT_HOUSEHOLD] == "Demo Family"
     assert all(a[0].startswith("DEMO-") for a in data.ACCOUNTS)
     assert all("SYNTHETIC" in title for title, _pages in pdfs.DOCS.values())
+
+
+IMPORT_WIZARD_PKG = Path(__file__).resolve().parents[4] / (
+    "openbb_platform/tools/portfolio_utils"
+)
+
+
+def test_documents_tab_places_the_import_wizard_first(client):
+    """The #1488 wizard is the primary flow on Documents & Review (#1487)."""
+    apps_json = client.get("/apps.json").json()
+    advisor = apps_json[0]
+    docs = advisor["tabs"]["documents"]
+    assert docs["name"] == "Documents & Review"
+    ids = [item["i"] for item in docs["layout"]]
+    # Context bar, then the wizard's widgets, then the review widgets.
+    assert ids[1 : 1 + len(apps.IMPORT_WIDGETS)] == list(apps.IMPORT_WIDGETS)
+    assert {"adv_doc_review", "adv_doc_evidence"} <= set(ids)
+    layout = {item["i"]: item for item in docs["layout"]}
+    # Wizard and preview side by side, directly under the context bar.
+    top = layout["adv_context_bar"]["h"]
+    assert layout["import_wizard"]["y"] == layout["import_preview"]["y"] == top
+    assert all(
+        item["y"] > top for wid, item in layout.items() if wid.startswith("adv_doc")
+    )
+    (upload,) = [g for g in advisor["groups"] if g.get("paramName") == "upload_id"]
+    assert upload["type"] == "param" and upload["defaultValue"] == ""
+    assert set(upload["widgetIds"]) == {"import_wizard", "import_preview"}
+    assert upload["name"] in layout["import_wizard"]["groups"]
+    assert upload["name"] in layout["import_preview"]["groups"]
+    # Only the advisor app's Documents & Review tab places the wizard.
+    for n, app_ in enumerate(apps_json):
+        for tid, tab in app_["tabs"].items():
+            placed = {i["i"] for i in tab["layout"]} & set(apps.IMPORT_WIDGETS)
+            if placed:
+                assert (n, tid) == (0, "documents"), (app_["name"], tid)
+
+
+def test_wizard_widget_ids_exist_in_the_import_wizard_widgets_json():
+    """Placed ids match what the import-wizard backend's widgets.json serves."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert set(apps.IMPORT_WIDGETS) <= set(served)
+    assert set(REAL_IDS[apps.IMPORT]) == set(served)
+    for wid in apps.IMPORT_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+    # The preview stays hidden from the AI sidebar (#1488).
+    assert served["import_preview"]["disableRetrievalForCopilot"] is True
+    # The separate one-tab "Document Import" app is gone.
+    assert import_widgets.apps_manifest() == []
+
+
+def test_agent_never_requests_the_import_preview():
+    ctx = {
+        "primary_widgets": [],
+        "widgets_in_view": [
+            {"widget_id": wid, "uuid": f"u-{wid}", "origin": "Document Import"}
+            for wid in apps.IMPORT_WIDGETS
+        ],
+    }
+    requested = {w["widget_id"] for w in agent._targets(ctx)}  # noqa: SLF001
+    assert "import_preview" not in requested
+    assert {"import_wizard", "import_history"} <= requested

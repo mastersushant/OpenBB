@@ -32,6 +32,10 @@ from .widgets import REGISTRY
 
 AGENT_ID = "advisor_demo_agent"
 WIDGET_DATA_FUNCTIONS = ("get_widget_data", "get_extra_widget_data")
+# Widgets the agent never requests, even when in view: the import preview shows
+# source rows from an uploaded file (it also sets disableRetrievalForCopilot).
+# The agent sees the wizard's state, history and receipts instead (#1488).
+NO_RETRIEVAL = frozenset({"import_preview"})
 SHARED_KEYS = (
     "household_id",
     "account_scope",
@@ -213,6 +217,8 @@ def _targets(ctx: dict[str, Any]) -> list[dict[str, Any]]:
     for widget in ctx["primary_widgets"] + ctx["widgets_in_view"]:
         key = widget["uuid"] or str(widget["widget_id"])
         if key in seen or not widget.get("widget_id") or not widget.get("origin"):
+            continue
+        if widget["widget_id"] in NO_RETRIEVAL:
             continue
         seen.add(key)
         out.append(widget)

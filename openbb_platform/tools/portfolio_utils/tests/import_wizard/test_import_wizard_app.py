@@ -43,7 +43,8 @@ def upload_body(name: str, document: str, **extra) -> dict:
 def test_open_paths_and_token_gate(client: TestClient, monkeypatch) -> None:
     assert client.get("/health").json()["status"] == "ok"
     assert "import_wizard" in client.get("/widgets.json").json()
-    assert client.get("/apps.json").json()[0]["name"] == "Document Import"
+    # The wizard lives in the advisor app's Documents & Review tab (#1487).
+    assert client.get("/apps.json").json() == []
     assert client.get("/w/history").status_code == 403
     bad = {"Authorization": "Bearer wrong"}
     assert client.post("/upload", json={}, headers=bad).status_code == 403

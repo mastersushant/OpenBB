@@ -56,6 +56,9 @@ class Real(NamedTuple):
 
 
 PORTFOLIO, PI = "Portfolio", "Portfolio Intelligence"
+# The import-wizard service (gateway /import, #1488); its connection name in
+# seed_workspace.py.
+IMPORT = "Document Import"
 # Marker: the widget's `symbol` is a ticker-type param, linked through a
 # Workspace ticker group that the context header keeps on its symbol.
 TICKER = ("ticker",)
@@ -65,6 +68,9 @@ TICKER = ("ticker",)
 # The overlay header maps onto them: household -> owner, account scope ->
 # account, as-of -> snapshot_date, symbol -> symbol (see REAL_PARAM_GROUPS).
 OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_symbol"
+# The import wizard's own `upload_id` (endpoint options from /options/uploads):
+# links the step tracker and the preview to the same upload. Not a header field.
+UPLOAD = "upload_id"
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -114,7 +120,24 @@ REAL: dict[str, Real] = {
     "pi_backtest_button": Real(PI, 16, 6),
     "pi_provider_health": Real(PI, 40, 7),
     "pi_data_provenance": Real(PI, 40, 3),
+    # Document import wizard (#1488), the primary flow on Documents & Review.
+    # The preview carries disableRetrievalForCopilot (it shows source rows);
+    # the agent never requests it either (agent.NO_RETRIEVAL).
+    "import_wizard": Real(IMPORT, 20, 16, (UPLOAD,)),
+    "import_preview": Real(IMPORT, 20, 16, (UPLOAD,)),
+    "import_quarantine": Real(IMPORT, 20, 9),
+    "import_duplicates": Real(IMPORT, 20, 9),
+    "import_history": Real(IMPORT, 40, 9),
 }
+
+# The import wizard's widgets, in their Documents & Review order.
+IMPORT_WIDGETS = (
+    "import_wizard",
+    "import_preview",
+    "import_quarantine",
+    "import_duplicates",
+    "import_history",
+)
 
 # Real widgets whose params the header cannot drive, with the reason. They
 # stay independent (each keeps its own param control and default).
@@ -239,6 +262,7 @@ ADVISOR = App(
             "Documents & Review",
             [
                 CTX_BAR,
+                *IMPORT_WIDGETS,
                 "adv_doc_review",
                 "adv_doc_evidence",
                 "adv_doc_kpis",
@@ -608,6 +632,8 @@ SHARED_PARAMS = (
 # marker -> (group name, Workspace group type, real param name, default).
 # Owner and account start empty: the header picks the first owner from the
 # backend's owners endpoint at runtime, so no real value is ever in apps.json.
+# Upload is the exception: a group local to Documents & Review that links the
+# import wizard's step tracker and preview (#1488); the header never sets it.
 REAL_PARAM_GROUPS: dict[str, tuple[str, str, str, str]] = {
     OWNER: ("Owner", "endpointParam", "owner", ""),
     ACCOUNT: ("Account", "endpointParam", "account", ""),
@@ -623,6 +649,7 @@ REAL_PARAM_GROUPS: dict[str, tuple[str, str, str, str]] = {
         "symbol",
         PARAM_SPECS["symbol"]["value"],
     ),
+    UPLOAD: ("Upload", "param", "upload_id", ""),
 }
 
 
