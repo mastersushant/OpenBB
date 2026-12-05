@@ -167,6 +167,9 @@ REAL: dict[str, Real] = {
     "pm_al_bands": Real(IMPORT, 16, 12, ROLLUP_PARAMS),
     "pm_bk_location": Real(IMPORT, 40, 12, ROLLUP_PARAMS[:3]),
     "adv_plan_drift": Real(IMPORT, 16, 10, ROLLUP_PARAMS[:3]),
+    # Risk analytics on real holdings (#1503, AC-12), same backend.
+    "pm_rk_corr": Real(IMPORT, 13, 10, ROLLUP_PARAMS),
+    "pm_rk_dd": Real(IMPORT, 20, 10, ROLLUP_PARAMS),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -220,6 +223,9 @@ DRIFT_WIDGETS = (
     "pm_bk_location",
     "adv_plan_drift",
 )
+
+# The risk widgets (#1503), in their app order.
+RISK_WIDGETS = ("pm_rk_corr", "pm_rk_dd")
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (

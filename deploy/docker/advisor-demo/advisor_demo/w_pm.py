@@ -279,43 +279,8 @@ def pm_rk_factor(_: Params) -> dict[str, Any]:
     return figure([trace], "Factor loadings")
 
 
-@widget(
-    "pm_rk_corr",
-    "Correlation Matrix",
-    "chart",
-    13,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Pairwise return correlations of the largest holdings (synthetic).",
-)
-def pm_rk_corr(_: Params) -> dict[str, Any]:
-    s = ["VTI", "VXUS", "BND", "NVDA", "EXMP"]
-    z = [
-        [1.0, 0.82, -0.1, 0.71, 0.55],
-        [0.82, 1.0, -0.05, 0.58, 0.47],
-        [-0.1, -0.05, 1.0, -0.12, -0.08],
-        [0.71, 0.58, -0.12, 1.0, 0.49],
-        [0.55, 0.47, -0.08, 0.49, 1.0],
-    ]
-    trace = {"type": "heatmap", "x": s, "y": s, "z": z, "zmin": -1, "zmax": 1}
-    return figure([trace], "Correlation (1y daily)")
-
-
-@widget(
-    "pm_rk_dd",
-    "Drawdown",
-    "chart",
-    20,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Drawdown of managed assets from the running peak.",
-)
-def pm_rk_dd(_: Params) -> dict[str, Any]:
-    dd = [0, -1.2, -3.8, -2.1, -0.4, -5.6, -8.9, -6.2, -2.7, -1.1, -0.3, -1.9]
-    trace = {"x": data.MONTHS, "y": dd, "mode": "lines", "fill": "tozeroy"}
-    return figure([trace], "Drawdown (%)", yaxis={"ticksuffix": "%"})
+# pm_rk_corr and pm_rk_dd are real since #1503 (AC-12): Document Import
+# backend, /pm/risk_correlation and /pm/risk_drawdown.
 
 
 @widget(

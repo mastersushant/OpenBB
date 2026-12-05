@@ -40,7 +40,7 @@ from typing import Any
 
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
-from . import drift
+from . import drift, risk
 from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
@@ -308,6 +308,39 @@ DRIFT_WIDGETS: dict[str, dict[str, Any]] = {
     ),
 }
 
+# Risk analytics on real holdings (#1503, AC-12), served by pm.risk.
+RISK = "Portfolio Manager · Risk & Analytics"
+LEVEL_PARAM = {
+    "paramName": "level",
+    "label": "Level",
+    "type": "text",
+    "value": "bucket",
+    "description": "Correlate the Group-by buckets, or the largest holdings.",
+    "options": [{"label": lv, "value": lv} for lv in risk.LEVELS],
+}
+RISK_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_rk_corr": _spec(
+        "Correlation Matrix",
+        "Pairwise correlation of 1y daily returns of the Group-by buckets (or the "
+        "largest holdings), at current weights; unknown where history is short.",
+        "chart",
+        "risk_correlation",
+        (13, 10),
+        RISK,
+        params=PARAMS + [LEVEL_PARAM],
+    ),
+    "pm_rk_dd": _spec(
+        "Drawdown",
+        "Drawdown from the running peak of managed assets (Total) and each "
+        "Group-by bucket: today's holdings at current weights over 1y of daily "
+        "closes; partial/unknown when prices are missing.",
+        "chart",
+        "risk_drawdown",
+        (20, 10),
+        RISK,
+    ),
+}
+
 VIEWS = (
     "kpis",
     "sunburst",
@@ -330,6 +363,12 @@ def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
         {
             wid: dict(spec, category=CATEGORY, source="pm-drift")
             for wid, spec in DRIFT_WIDGETS.items()
+        }
+    )
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-risk")
+            for wid, spec in RISK_WIDGETS.items()
         }
     )
     return out
@@ -539,6 +578,8 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
     """Output of one view. KeyError: unknown view; ValueError: bad params."""
     if view in drift.VIEWS:
         return drift.render(target, view, params)
+    if view in risk.VIEWS:
+        return risk.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     if view == "kpis":
