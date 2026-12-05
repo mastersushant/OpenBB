@@ -41,11 +41,11 @@ def _app_operations() -> set[tuple[str, str]]:
     }
 
 
-def test_all_69_live_operations_have_exact_catalog_membership():
+def test_all_71_live_operations_have_exact_catalog_membership():
     """The source app and reviewed catalog have the same unique denominator."""
     rows = _catalog_rows()
     catalog = {(row["method"], row["path"]) for row in rows}
-    assert len(rows) == len(catalog) == 69
+    assert len(rows) == len(catalog) == 71
     assert Counter(
         (
             "metadata"
@@ -53,11 +53,11 @@ def test_all_69_live_operations_have_exact_catalog_membership():
             else path.split("/", 2)[1]
         )
         for _, path in catalog
-    ) == {"pi": 48, "tt": 18, "metadata": 3}
+    ) == {"pi": 50, "tt": 18, "metadata": 3}
     assert _app_operations() == catalog
 
 
-def test_all_69_operations_have_effect_and_access_dispositions():
+def test_all_71_operations_have_effect_and_access_dispositions():
     """Every operation is classified once by its reviewed effect boundary."""
     policy = ExposurePolicy.load()
     decisions = [
@@ -71,11 +71,11 @@ def test_all_69_operations_have_effect_and_access_dispositions():
     assert Counter(decision.disposition for decision in decisions) == {
         "direct": 60,
         "metadata_only": 4,
-        "restricted": 5,
+        "restricted": 7,
     }
     assert Counter(decision.access_class for decision in decisions) == {
         "provider_read": 34,
-        "private_portfolio_read": 27,
+        "private_portfolio_read": 29,
         "public_metadata": 4,
         "financial_mutation": 3,
         "job_control": 1,

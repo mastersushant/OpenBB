@@ -323,10 +323,36 @@ def test_successful_request_logs_counts_only(client, monkeypatch, caplog):
         ("Card (****3333)", "Card (****3333)"),
         ("Unit 4321", "Unit 4321"),
         ("", ""),
+        ("Acct 1234-5678-9012", "Acct ****9012"),
+        ("12-34-56-78", "****5678"),
+        ("1.234.567", "****4567"),
+        ("4111 1111 1111 1111", "****1111"),
+        # Digits are counted over the WHOLE label, not per separated run.
+        ("Acct 12/34/56/78", "Acct ****5678"),
+        ("Acct 1234 / 5678", "Acct ****5678"),
+        ("Pay 12 ref 345 id 678", "Pay ****5678"),
     ],
 )
 def test_mask_label_counts_digits_after_separators(raw, masked):
     assert ac.mask_label(raw) == masked
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Acct 1234-5678-9012",
+        "12-34-56-78",
+        "1.234.567",
+        "4111 1111 1111 1111",
+        "Acct 12/34/56/78",
+        "Acct 1234 / 5678",
+        "Pay 12 ref 345 id 678",
+    ],
+)
+def test_mask_label_never_shows_more_than_last_four_digits(raw):
+    out = ac.mask_label(raw)
+    digits = "".join(ch for ch in out if ch.isdigit())
+    assert digits == "".join(ch for ch in raw if ch.isdigit())[-4:]
 
 
 def test_owner_csv_note_account_and_item_are_masked(tmp_path):

@@ -443,23 +443,27 @@ def monthly_cashflow(
 #  Obligations
 # --------------------------------------------------------------------------- #
 
-_DIGIT_RUN = re.compile(r"\d(?:[ .\-]?\d)*")
+_DIGIT = re.compile(r"\d")
+MAX_LABEL_DIGITS = 4
 
 
 def mask_label(text: str) -> str:
     """Mask account-like numbers in a label, keeping only the last four digits.
 
     Mirrors ``import_wizard/masking.py`` (this package cannot import
-    ``portfolio_utils``): digits are counted after removing separators
-    (space, dot, hyphen), and a run of more than four digits becomes
-    ``****NNNN`` so ``1234-5678`` cannot slip through.
+    ``portfolio_utils``): numerals are counted over the WHOLE label, so
+    separators (``1234-5678``, ``12/34/56/78``, ``1234 / 5678``) cannot hide a
+    number. A label with more than four numerals keeps its text before the
+    first numeral and after the last one; everything in between becomes
+    ``****NNNN`` (the last four numerals).
     """
-
-    def _mask(match: re.Match[str]) -> str:
-        digits = re.sub(r"\D", "", match.group(0))
-        return match.group(0) if len(digits) <= 4 else "****" + digits[-4:]
-
-    return _DIGIT_RUN.sub(_mask, text or "")
+    text = text or ""
+    positions = [m.start() for m in _DIGIT.finditer(text)]
+    if len(positions) <= MAX_LABEL_DIGITS:
+        return text
+    last4 = "".join(text[i] for i in positions[-MAX_LABEL_DIGITS:])
+    head = text[: positions[0]].rstrip("*")
+    return f"{head}****{last4}{text[positions[-1] + 1 :]}"
 
 
 def _payee_key(text: str) -> str:
