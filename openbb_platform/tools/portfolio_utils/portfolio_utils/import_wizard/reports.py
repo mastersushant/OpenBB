@@ -150,41 +150,70 @@ def _check(view: str, household: str) -> View:
 
 
 # -- manifest atoms ------------------------------------------------------------
-def _config_rows(
-    target: SqlTarget, household: str, as_of: str
-) -> tuple[list[dict[str, Any]], str]:
-    """Return the config version row and its household ('' if none)."""
-    kind = "owner_config"
+class Household(NamedTuple):
+    """The household a manifest reads, resolved once per manifest.
+
+    ``status`` is ``included`` when one is picked; else ``unknown`` (several
+    configured, none chosen), ``missing`` (none configured, or the one asked
+    for is not configured) or ``unavailable`` (the config store is unreadable).
+    ``configured`` says whether any household has a configuration.
+    """
+
+    pick: str
+    status: str
+    configured: bool
+
+
+def resolve_household(target: SqlTarget, household: str) -> Household:
+    """Pick the household asked for, else the only one configured."""
     try:
         known = config_store.households(target)
-        pick = household if household in known else ""
-        if not household and len(known) == 1:
-            pick = known[0]
-        if not pick:
-            if not known or household:
-                return [_row(kind, "", "No owner configuration", "", "", MISSING)], ""
-            return [_row(kind, "", "Household not chosen", "", "", UNKNOWN)], ""
-        version = config_store.version_in_force(target, pick, as_of)
     except Exception as exc:  # pylint: disable=broad-except
         LOG.info("reports: config store unreadable (%s)", type(exc).__name__)
-        return [_row(kind, "", "Owner configuration", "", "", UNAVAILABLE)], ""
+        return Household("", UNAVAILABLE, False)
+    if household in known:
+        return Household(household, INCLUDED, True)
+    if not household and len(known) == 1:
+        return Household(known[0], INCLUDED, True)
+    if not known:
+        return Household("", MISSING, False)
+    return Household("", MISSING if household else UNKNOWN, True)
+
+
+def _config_rows(target: SqlTarget, hh: Household, as_of: str) -> dict[str, Any]:
+    """Return the config version row of the resolved household."""
+    kind = "owner_config"
+    if hh.status == UNAVAILABLE:
+        return _row(kind, "", "Owner configuration", "", "", UNAVAILABLE)
+    if hh.status == UNKNOWN:
+        return _row(kind, "", "Household not chosen", "", "", UNKNOWN)
+    if not hh.pick:
+        return _row(kind, "", "No owner configuration", "", "", MISSING)
+    try:
+        version = config_store.version_in_force(target, hh.pick, as_of)
+    except Exception as exc:  # pylint: disable=broad-except
+        LOG.info("reports: config store unreadable (%s)", type(exc).__name__)
+        return _row(kind, "", "Owner configuration", "", "", UNAVAILABLE)
     if version is None:
-        return [_row(kind, "", "No version in force", "", "", MISSING)], pick
-    return [
-        _row(
-            kind,
-            f"{pick} v{version['version_no']}",
-            f"Owner configuration ({version['item_count']} items)",
-            version["as_of"],
-            str(version["content_sha256"]),
-            INCLUDED,
-        )
-    ], pick
+        return _row(kind, "", "No version in force", "", "", MISSING)
+    return _row(
+        kind,
+        f"{hh.pick} v{version['version_no']}",
+        f"Owner configuration ({version['item_count']} items)",
+        version["as_of"],
+        str(version["content_sha256"]),
+        INCLUDED,
+    )
 
 
-def _register_row(target: SqlTarget, household: str, as_of: str) -> dict[str, Any]:
+def _register_row(target: SqlTarget, hh: Household, as_of: str) -> dict[str, Any]:
     kind = "account_register"
-    rows = advisor_accounts.register_rows(target, date.fromisoformat(as_of), household)
+    # Households are configured but none is picked: the register cannot be
+    # chosen either. The legacy table is only for a store with no households.
+    if hh.configured and not hh.pick:
+        note = "household not chosen" if hh.status == UNKNOWN else "no such household"
+        return _row(kind, "", f"Account register ({note})", "", "", hh.status)
+    rows = advisor_accounts.register_rows(target, date.fromisoformat(as_of), hh.pick)
     if rows is None:
         return _row(kind, "", "Account register", "", "", UNAVAILABLE)
     if not rows:
@@ -258,12 +287,12 @@ def live_manifest(
     day = as_of or datetime.now(timezone.utc).date().isoformat()
     date.fromisoformat(day)
     rows: list[dict[str, Any]] = []
-    picked = household
-    if spec.config:
-        config, picked = _config_rows(target, household, day)
-        rows += config
-    if spec.register:
-        rows.append(_register_row(target, picked, day))
+    if spec.config or spec.register:
+        hh = resolve_household(target, household)
+        if spec.config:
+            rows.append(_config_rows(target, hh, day))
+        if spec.register:
+            rows.append(_register_row(target, hh, day))
     if spec.expected:
         rows.append(_expected_row(store))
     rows += _document_rows(store, spec, owner.strip()[:64], day)

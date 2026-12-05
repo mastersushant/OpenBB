@@ -186,6 +186,67 @@ def test_unreadable_target_is_unavailable_not_missing(wiz: Wizard) -> None:
     assert [r["state"] for r in listed] == ["unavailable"]
 
 
+LEGACY_ROW = ("Legacy Checking 1111", "bank", "checking", "none", "", False, True, 30)
+HH1_ITEM = {"payload": {"label": "HH1 Brokerage 2222", "type": "brokerage"}}
+
+
+def _households(monkeypatch, known: list[str]) -> None:
+    """Configure ``known`` households; hh1 holds one account, the table one more."""
+    from portfolio_utils.import_wizard import advisor_accounts, config_store
+
+    monkeypatch.setattr(config_store, "households", lambda target: list(known))
+    monkeypatch.setattr(
+        config_store,
+        "items_in_force",
+        lambda target, hh, as_of, kind="": [HH1_ITEM] if hh == "hh1" else [],
+    )
+    monkeypatch.setattr(config_store, "version_in_force", lambda *a: None)
+    monkeypatch.setattr(advisor_accounts, "_query", lambda *a, **k: [LEGACY_ROW])
+
+
+def test_register_unknown_when_household_not_chosen(wiz: Wizard, monkeypatch) -> None:
+    _households(monkeypatch, ["hh1", "hh2"])
+    rows = reports.live_manifest(wiz.store, wiz.target, "networth", as_of="2026-12-01")
+    by_kind = {r["input_kind"]: r for r in rows}
+    assert by_kind["owner_config"]["status"] == "unknown"
+    reg = by_kind["account_register"]
+    assert reg["status"] == "unknown", reg
+    assert reg["label"] == "Account register (household not chosen)"
+    assert reg["sha256"] == "" and reg["input_id"] == ""
+
+
+def test_register_missing_for_unknown_named_household(wiz: Wizard, monkeypatch) -> None:
+    _households(monkeypatch, ["hh1"])
+    rows = reports.live_manifest(
+        wiz.store, wiz.target, "networth", household="typo", as_of="2026-12-01"
+    )
+    by_kind = {r["input_kind"]: r for r in rows}
+    assert by_kind["owner_config"]["status"] == "missing"
+    reg = by_kind["account_register"]
+    assert reg["status"] == "missing", reg
+    assert reg["sha256"] == "" and reg["input_id"] == ""
+
+
+def test_register_uses_legacy_table_only_without_households(
+    wiz: Wizard, monkeypatch
+) -> None:
+    _households(monkeypatch, [])
+    rows = reports.live_manifest(wiz.store, wiz.target, "networth", as_of="2026-12-01")
+    by_kind = {r["input_kind"]: r for r in rows}
+    assert by_kind["owner_config"]["status"] == "missing"
+    assert by_kind["account_register"]["status"] == "included"
+    assert by_kind["account_register"]["label"] == "Account register (1 accounts)"
+
+
+def test_register_follows_the_single_household(wiz: Wizard, monkeypatch) -> None:
+    _households(monkeypatch, ["hh1"])
+    rows = reports.live_manifest(wiz.store, wiz.target, "networth", as_of="2026-12-01")
+    by_kind = {r["input_kind"]: r for r in rows}
+    reg = by_kind["account_register"]
+    assert reg["status"] == "included"
+    assert "Legacy" not in json.dumps(rows) and "1111" not in json.dumps(rows)
+
+
 def test_recorded_run_lists_exactly_its_inputs(client: TestClient, wiz: Wizard) -> None:
     post(client, BASE, owner="Synth Owner")
     live = get(client, "/advisor/reports/manifest", view="networth")
