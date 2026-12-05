@@ -59,6 +59,7 @@ from . import (
     tax_estimate,
     tax_lots,
 )
+from .cli_api import register as register_cli_api
 from .config_widgets import readout
 from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
@@ -500,6 +501,7 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     for route in tax_estimate.ROUTES:
         tax_year_route(route)
     register_reports(app, get_wizard)
+    register_cli_api(app, get_wizard)
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

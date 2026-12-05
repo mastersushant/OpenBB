@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openbb-import-mcp"
+version = "0.1.0"
+description = "openbb-import-mcp: stdio MCP server for agent-driven imports (#1520)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Rashmi Jain" }]
+dependencies = ["openbb-import-client>=0.1.0", "mcp>=1.30.0,<2"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+openbb-import-mcp = "openbb_import_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["openbb_import_mcp*"]
+exclude = ["tests*"]
