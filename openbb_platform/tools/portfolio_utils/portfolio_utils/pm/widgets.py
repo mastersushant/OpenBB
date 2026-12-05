@@ -41,6 +41,7 @@ from typing import Any
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
 from . import drift, rebalance
+from . import drift, performance
 from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
@@ -351,6 +352,70 @@ REBALANCE_WIDGETS: dict[str, dict[str, Any]] = {
     ),
 }
 
+PERF = "Portfolio Manager · Performance & Attribution"
+PERIOD_PARAM = {
+    "paramName": "period",
+    "label": "Period",
+    "type": "text",
+    "value": performance.DEFAULT_PERIOD,
+    "description": "Return period ending at the as-of date (mtd, qtd, ytd, 1y, "
+    "3y or all snapshots).",
+    "options": [{"label": p, "value": p} for p in performance.PERIODS],
+}
+BLEND_PARAM = {
+    "paramName": "blend",
+    "label": "Benchmark blend",
+    "type": "text",
+    "value": "",
+    "description": "Benchmark as SYMBOL:weight pairs, e.g. SPY:60,AGG:40 (empty: "
+    "the owner's configured benchmark, else 60/40 SPY/AGG).",
+}
+_PERF_DEFS = [
+    _col("group", "Group"),
+    _pct("twr", "TWR"),
+    _pct("mwr", "MWR"),
+    _pct("mwr_annualized", "MWR (annualized)"),
+    _pct("benchmark_return", "Benchmark"),
+    _pct("excess", "TWR − benchmark"),
+    _col("benchmark", "Benchmark blend"),
+    _col("benchmark_basis", "Benchmark basis", width=110),
+    _money("net_flows", "Net flows"),
+    _money("start_value", "Start value"),
+    _money("end_value", "End value"),
+    _col("measured_from", "From", width=100),
+    _col("measured_to", "To", width=100),
+    _col("flow_coverage", "Flows", width=120),
+    _col("benchmark_status", "Benchmark status", width=110),
+    _col("status", "Status", width=100),
+]
+PERFORMANCE_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_pf_twr": dict(
+        _spec(
+            "TWR / MWR by Group",
+            "Time-weighted (linked Modified Dietz) and money-weighted (XIRR) "
+            "returns per Group-by bucket over the period, with the benchmark "
+            "return and the excess. Flows come from the imported Fidelity "
+            "history; without it MWR is unknown and TWR is value-only.",
+            "table",
+            "returns",
+            (24, 10),
+            PERF,
+            params=PARAMS + [PERIOD_PARAM, BLEND_PARAM],
+        ),
+        data={"table": {"showAll": True, "columnsDefs": _PERF_DEFS}},
+    ),
+    "pm_pf_bench": _spec(
+        "Benchmark Comparison",
+        "Managed assets (or one bucket) vs the benchmark blend, growth of 100 "
+        "from the start of the period.",
+        "chart",
+        "benchmark",
+        (16, 10),
+        PERF,
+        params=PARAMS + [PERIOD_PARAM, BLEND_PARAM, BUCKET_PARAM],
+    ),
+}
+
 VIEWS = (
     "kpis",
     "sunburst",
@@ -379,6 +444,12 @@ def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
         {
             wid: dict(spec, category=CATEGORY, source="pm-rebalance")
             for wid, spec in REBALANCE_WIDGETS.items()
+        }
+    )
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-performance")
+            for wid, spec in PERFORMANCE_WIDGETS.items()
         }
     )
     return out
@@ -590,6 +661,8 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
         return drift.render(target, view, params)
     if view in rebalance.VIEWS:
         return rebalance.render(target, view, params)
+    if view in performance.VIEWS:
+        return performance.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     if view == "kpis":

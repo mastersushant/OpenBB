@@ -184,6 +184,10 @@ REAL: dict[str, Real] = {
     # PREVIEW ONLY: no order or export button, no broker call.
     "pm_al_rebal": Real(IMPORT, 24, 12, ROLLUP_PARAMS),
     "pm_ov_actions": Real(IMPORT, 18, 8, ROLLUP_PARAMS),
+    # Performance and benchmark per group (#1502, AC-11), same backend under
+    # /pm/returns and /pm/benchmark; the period and blend are widget params.
+    "pm_pf_twr": Real(IMPORT, 24, 10, ROLLUP_PARAMS),
+    "pm_pf_bench": Real(IMPORT, 16, 10, ROLLUP_PARAMS),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),

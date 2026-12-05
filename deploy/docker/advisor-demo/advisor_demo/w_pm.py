@@ -287,81 +287,9 @@ def pm_rk_stress(p: Params) -> list[dict[str, Any]]:
 
 
 # === Performance & Attribution ===============================================
-@widget(
-    "pm_pf_twr",
-    "TWR / MWR by Group",
-    "table",
-    24,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Time- and money-weighted returns per group of the selected pivot.",
-    columns=[
-        col("group", "Group"),
-        col("twr_ytd", "TWR YTD (%)", "num"),
-        col("mwr_ytd", "MWR YTD (%)", "num"),
-        col("twr_1y", "TWR 1Y (%)", "num"),
-    ],
-)
-def pm_pf_twr(p: Params) -> list[dict[str, Any]]:
-    out = []
-    for i, (g, *_r) in enumerate(_rollup(p)):
-        base = 6.0 + (len(g) % 7) * 1.3 - i * 0.4
-        out.append(
-            {
-                "group": g,
-                "twr_ytd": round(base, 2),
-                "mwr_ytd": round(base - 0.6, 2),
-                "twr_1y": round(base + 2.1, 2),
-            }
-        )
-    return out
-
-
-@widget(
-    "pm_pf_bench",
-    "Benchmark Comparison",
-    "chart",
-    16,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Managed assets vs a blended 60/40 benchmark (growth of 100).",
-)
-def pm_pf_bench(_: Params) -> dict[str, Any]:
-    port = [
-        100,
-        101.2,
-        99.8,
-        102.5,
-        104.1,
-        101.0,
-        97.3,
-        99.9,
-        103.4,
-        105.2,
-        106.0,
-        107.4,
-    ]
-    bench = [
-        100,
-        100.8,
-        100.1,
-        101.9,
-        103.0,
-        101.4,
-        98.9,
-        100.6,
-        102.7,
-        103.9,
-        104.5,
-        105.6,
-    ]
-    traces = [
-        {"x": data.MONTHS, "y": port, "name": "Managed", "mode": "lines"},
-        {"x": data.MONTHS, "y": bench, "name": "60/40 blend", "mode": "lines"},
-    ]
-    return figure(traces, "Growth of 100")
+# pm_pf_twr and pm_pf_bench are real since #1502 (AC-11): TWR/MWR and the
+# benchmark per group, served by the import-wizard backend (/pm/returns and
+# /pm/benchmark) from positions snapshots and Fidelity history (apps.REAL).
 
 
 # pm_pf_income is real since #1495 (AC-04): served by the import-wizard

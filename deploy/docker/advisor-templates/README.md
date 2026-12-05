@@ -39,6 +39,14 @@ within this many pp of target, capped at the band); `rebalance_new_cash`
 (percent; without them the estimated tax is unknown, never 0). The
 rebalancing proposal is a preview only: nothing is ever traded.
 
+The PM performance widgets (#1502, AC-11: `pm_pf_twr`, `pm_pf_bench`) compare
+each bucket with a benchmark blend. Set it under `benchmarks:` in
+`household_config.yaml`: entries without `dimension`/`bucket` are the household
+blend; entries with both apply to that one bucket. Weights sum to 100 per
+blend. Without any entry the default is SPY 60 / AGG 40 (the owner decision
+between 60/40 and 70/30 is still open). Prices come read-only from the
+fmp_cached `equity_historical` table (`PM_FMP_CACHE_DATABASE`).
+
 ## Tax inputs (AC-14 #1505)
 
 Synthetic templates for the owner configuration imported through Document
