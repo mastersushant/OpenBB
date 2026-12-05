@@ -1,0 +1,81 @@
+# Synthetic household configuration (#1493). No real accounts, people or values.
+schema_version: 1
+household: synthetic-household
+as_of: 2026-01-01
+review_every_days: 365
+
+members:
+  - role: Owner
+  - role: Spouse
+  - role: Joint
+
+accounts:
+  - label: "Brokerage ****0001"
+    institution: fidelity
+    type: brokerage
+    tax_type: taxable
+    owner_role: Owner
+    is_liability: false
+    in_net_worth: true
+    cadence_days: 30
+  - label: "Checking ****0002"
+    institution: bofa
+    type: checking
+    tax_type: taxable
+    owner_role: Joint
+    is_liability: false
+    in_net_worth: true
+    cadence_days: 7
+
+goals:
+  - name: Retirement
+    priority: 1
+    member_roles: [Owner, Spouse]
+    profile: Balanced
+  - name: Near-term goals
+    priority: 2
+    profile: Conservative
+
+profiles:
+  - name: Conservative
+    mix: {equity: 30, bonds: 60, cash: 10}
+    max_drawdown_pct: 12
+  - name: Balanced
+    mix: {equity: 60, bonds: 35, cash: 5}
+    max_drawdown_pct: 22
+
+models:
+  - name: Core 60/40
+    expense_ratio_pct: 0.04
+    weights: {VTI: 40, VXUS: 20, BND: 40}
+  - name: Capital preservation
+    weights: {BND: 70, CASH: 30}
+
+buckets:
+  - name: Retirement
+    dimension: goal
+    profile: Balanced
+    model: Core 60/40
+    member_role: Owner
+  - name: Near-term goals
+    dimension: goal
+    profile: Conservative
+    model: Capital preservation
+    member_role: Joint
+
+sleeves:
+  - name: Core equity
+    mandate: Broad market beta
+    model: Core 60/40
+    rebalance_rule: 5 pp band
+    band_pp: 5
+
+target_bands:
+  - dimension: goal
+    bucket: Retirement
+    target_pct: 80
+    band_pp: 5
+  - dimension: goal
+    bucket: Near-term goals
+    target_pct: 20
+    band_pp: 5

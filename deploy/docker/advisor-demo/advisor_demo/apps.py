@@ -71,6 +71,10 @@ OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_s
 # The import wizard's own `upload_id` (endpoint options from /options/uploads):
 # links the step tracker and the preview to the same upload. Not a header field.
 UPLOAD = "upload_id"
+# Owner-config readouts (#1493) take the header's shared params by name.
+CONFIG_PARAMS = ("household_id", "as_of", "group_by")
+# Net worth widgets (#1496) follow household, account scope and as-of.
+NETWORTH_PARAMS = ("household_id", "account_scope", "as_of")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -128,7 +132,35 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Owner configuration readouts (#1493, AC-02), served by the same backend
+    # under /pm/config/*. Their params carry the header's shared names
+    # (household_id, as_of, group_by), so they join the shared groups directly.
+    "pm_pr_profiles": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    "pm_pr_assign": Real(IMPORT, 24, 9, CONFIG_PARAMS),
+    "pm_pr_compare": Real(IMPORT, 16, 9, CONFIG_PARAMS),
+    "pm_pr_models": Real(IMPORT, 24, 8, CONFIG_PARAMS),
+    "pm_pr_people": Real(IMPORT, 16, 8, CONFIG_PARAMS),
+    "pm_bk_sleeves": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    # Account register, coverage, reconciliation and refresh log (#1492). Served
+    # by the import-wizard backend (it owns receipts and the publish target).
+    "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_ov_coverage": Real(IMPORT, 12, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_recon": Real(IMPORT, 22, 8, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_refresh_log": Real(IMPORT, 18, 8, (ACCOUNT,)),
+    # Net worth and balance register (#1496): header params by their shared names.
+    "adv_ov_kpis": Real(IMPORT, 28, 5, NETWORTH_PARAMS),
+    "adv_ov_networth": Real(IMPORT, 20, 10, NETWORTH_PARAMS),
 }
+
+# The owner-config widgets (#1493), in their Profiles & Models order.
+CONFIG_WIDGETS = (
+    "pm_pr_profiles",
+    "pm_pr_assign",
+    "pm_pr_compare",
+    "pm_pr_models",
+    "pm_pr_people",
+    "pm_bk_sleeves",
+)
 
 # The import wizard's widgets, in their Documents & Review order.
 IMPORT_WIDGETS = (

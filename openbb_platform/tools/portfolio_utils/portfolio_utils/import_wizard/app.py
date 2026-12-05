@@ -35,7 +35,8 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import IMPORTER_VERSION
+from . import IMPORTER_VERSION, advisor_accounts, networth
+from .config_widgets import readout
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
@@ -204,9 +205,109 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     def history_widget() -> list[dict[str, Any]]:
         return history_rows(get_wizard().store.list_receipts())
 
+    def account_context(
+        snapshot_date: str, as_of: str, account: str
+    ) -> tuple[Wizard, advisor_accounts.Snapshot, str]:
+        wiz = get_wizard()
+        day = advisor_accounts.parse_as_of(snapshot_date or as_of)
+        scope = (account or "").strip()[:100]
+        return wiz, advisor_accounts.load_snapshot(wiz.target, day, scope), scope
+
+    def recon_rows(wiz: Wizard, day: Any, scope: str) -> list[dict[str, Any]] | None:
+        if not wiz.store.ready():
+            return None
+        return advisor_accounts.reconciliation_rows(
+            wiz.target, wiz.store.list_receipts(), scope, day
+        )
+
+    @app.get("/options/accounts")
+    def account_options() -> list[dict[str, str]]:
+        snap = advisor_accounts.load_snapshot(
+            get_wizard().target, advisor_accounts.parse_as_of("")
+        )
+        return [{"label": "All accounts", "value": ""}] + [
+            {"label": a.label, "value": a.label} for a in snap.register
+        ]
+
+    @app.get("/advisor/accounts/health")
+    def accounts_health(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> list[dict[str, Any]]:
+        wiz, snap, scope = account_context(snapshot_date, as_of, account)
+        rows = recon_rows(wiz, snap.as_of, scope)
+        return advisor_accounts.health_cards(
+            snap, None if rows is None else advisor_accounts.break_count(rows)
+        )
+
+    @app.get("/advisor/accounts/coverage")
+    def accounts_coverage(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> str:
+        return advisor_accounts.coverage_markdown(
+            account_context(snapshot_date, as_of, account)[1]
+        )
+
+    @app.get("/advisor/accounts/reconciliation")
+    def accounts_reconciliation(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> list[dict[str, Any]]:
+        wiz, snap, scope = account_context(snapshot_date, as_of, account)
+        rows = recon_rows(wiz, snap.as_of, scope)
+        if rows is None:
+            raise HTTPException(503, "evidence store is not ready")
+        return rows
+
+    @app.get("/advisor/accounts/refresh_log")
+    def accounts_refresh_log(account: str = "") -> list[dict[str, Any]]:
+        return advisor_accounts.refresh_log_rows(
+            get_wizard().store, (account or "").strip()[:100]
+        )
+
+    @app.get("/advisor/networth/kpis")
+    def networth_kpis(
+        as_of: str = "", household_id: str = "", account_scope: str = "all"
+    ) -> list[dict[str, Any]]:
+        """Net worth, liquid cash, invested, liabilities, savings rate (#1496)."""
+        day = advisor_accounts.parse_as_of(as_of)
+        try:
+            result = networth.compute(
+                get_wizard().target, day, household_id[:64], account_scope
+            )
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+        return networth.kpi_cards(result)
+
+    @app.get("/advisor/networth/history")
+    def networth_history(
+        as_of: str = "",
+        household_id: str = "",
+        account_scope: str = "all",
+        months: int = 12,
+    ) -> dict[str, Any]:
+        """Month-end net worth for the last ``months`` months (#1496)."""
+        day = advisor_accounts.parse_as_of(as_of)
+        try:
+            results = networth.history(
+                get_wizard().target, day, months, household_id[:64], account_scope
+            )
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+        return networth.history_figure(results)
+
     @app.get("/w/quarantine")
     def quarantine_widget() -> list[dict[str, Any]]:
         return quarantine_rows(get_wizard().store.list_quarantine())
+
+    @app.get("/pm/config/{view}")
+    def config_view(view: str, request: Request) -> Any:
+        """Owner configuration readouts (#1493); the version in force at as_of."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return readout(get_wizard().target, view, params)
+        except KeyError as exc:
+            raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
 
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:

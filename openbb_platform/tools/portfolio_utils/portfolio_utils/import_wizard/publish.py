@@ -30,6 +30,8 @@ from portfolio_utils.parse_fidelity_positions import (
     _rebuild_portfolio_basket_for_snapshot,
 )
 
+from .account_register import DDL_SQLITE as REGISTER_DDL_SQLITE
+from .config_store import CONFIG_SANDBOX_DDL
 from .importers import BANK_TABLE, POSITIONS_TABLE, position_key
 
 BANK_COLUMNS = (
@@ -74,7 +76,8 @@ POSITION_COLUMNS = (
 )
 
 SANDBOX_DDL = (
-    """CREATE TABLE IF NOT EXISTS Portfolio_Positions (
+    (
+        """CREATE TABLE IF NOT EXISTS Portfolio_Positions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         snapshot_date TEXT NULL, account_name TEXT NOT NULL DEFAULT '',
         basket_name TEXT NOT NULL DEFAULT '', symbol TEXT NOT NULL,
@@ -85,11 +88,11 @@ SANDBOX_DDL = (
         cost_basis_total REAL NOT NULL DEFAULT 0, transfer_avail_date TEXT NULL,
         share_source TEXT NOT NULL DEFAULT '', grant_date TEXT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""",
-    """CREATE TABLE IF NOT EXISTS Account_Owner (
+        """CREATE TABLE IF NOT EXISTS Account_Owner (
         id INTEGER PRIMARY KEY AUTOINCREMENT, account_name TEXT NOT NULL,
         owner TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (account_name, owner))""",
-    """CREATE TABLE IF NOT EXISTS portfolio_basket (
+        """CREATE TABLE IF NOT EXISTS portfolio_basket (
         id INTEGER PRIMARY KEY AUTOINCREMENT, snapshot_date TEXT NOT NULL,
         symbol TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
         total_quantity REAL NOT NULL DEFAULT 0, total_cost_basis REAL NOT NULL DEFAULT 0,
@@ -97,7 +100,7 @@ SANDBOX_DDL = (
         pct_return REAL NOT NULL DEFAULT 0, portfolio_weight_pct REAL NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (snapshot_date, symbol))""",
-    f"""CREATE TABLE IF NOT EXISTS {BANK_TABLE} (
+        f"""CREATE TABLE IF NOT EXISTS {BANK_TABLE} (
         id INTEGER PRIMARY KEY AUTOINCREMENT, institution TEXT NOT NULL,
         account_type TEXT NOT NULL, account_name TEXT NOT NULL,
         posted_date TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -108,6 +111,10 @@ SANDBOX_DDL = (
         import_receipt_id TEXT NOT NULL, importer TEXT NOT NULL,
         importer_version TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""",
+    )
+    + CONFIG_SANDBOX_DDL
+    # The owner's account register (#1492) lives beside the facts in the sandbox.
+    + (REGISTER_DDL_SQLITE,)
 )
 
 
@@ -150,7 +157,25 @@ class SqlTarget:
         cur = conn.cursor()
         return _SqliteCursor(cur) if self.dialect == "sqlite" else cur
 
+    def connect(self) -> Any:
+        """Open a connection (callers commit/close; used by ``config_store``)."""
+        return self._connect()
+
+    def cursor(self, conn: Any) -> Any:
+        """Return a cursor that takes ``%s`` placeholders on either dialect."""
+        return self._cursor(conn)
+
     # -- reads (preview) ------------------------------------------------------
+    def read_rows(self, sql: str, params: Sequence[Any] = ()) -> list[tuple]:
+        """Run one read-only query (``%s`` placeholders) and return its rows."""
+        conn = self._connect()
+        try:
+            cur = self._cursor(conn)
+            cur.execute(sql, params)
+            return [tuple(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
     def account_owners(self) -> list[tuple[str, str]]:
         """``(account_name, owner)`` rows of ``Account_Owner``."""
         conn = self._connect()

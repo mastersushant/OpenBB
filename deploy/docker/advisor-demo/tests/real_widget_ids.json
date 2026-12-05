@@ -452,10 +452,22 @@
   "tt_validation_verdict"
  ],
  "Document Import": [
+  "adv_acct_kpis",
+  "adv_acct_recon",
+  "adv_acct_refresh_log",
+  "adv_ov_coverage",
+  "adv_ov_kpis",
+  "adv_ov_networth",
   "import_duplicates",
   "import_history",
   "import_preview",
   "import_quarantine",
-  "import_wizard"
+  "import_wizard",
+  "pm_bk_sleeves",
+  "pm_pr_assign",
+  "pm_pr_compare",
+  "pm_pr_models",
+  "pm_pr_people",
+  "pm_pr_profiles"
  ]
 }

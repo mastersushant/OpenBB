@@ -20,6 +20,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
 from .service import STEPS
 
@@ -76,7 +77,7 @@ UPLOAD_FORM = {
         },
         {
             "paramName": "file",
-            "label": "File (.csv, .xlsx, .zip, .pdf; max 10 MB)",
+            "label": "File (.csv, .xlsx, .zip, .pdf, .yaml; max 10 MB)",
             "type": "text",
             "roles": ["importFile"],
         },
@@ -119,7 +120,85 @@ def _col(field: str, header: str, **kw: Any) -> dict[str, Any]:
     return {"field": field, "headerName": header, **kw}
 
 
+ACCOUNT_PARAMS = [
+    {
+        "paramName": "snapshot_date",
+        "label": "As of",
+        "description": "Valuation date; data after it is ignored.",
+        "type": "date",
+        "value": None,
+        "optional": True,
+        "show": True,
+    },
+    {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Account from the register; blank for all.",
+        "type": "endpoint",
+        "optionsEndpoint": "/options/accounts",
+        "value": "",
+        "optional": True,
+    },
+]
+
+# Net worth widgets (#1496) follow the context header by its shared names.
+NETWORTH_PARAMS = [
+    {
+        "paramName": "household_id",
+        "label": "Household",
+        "type": "text",
+        "value": "",
+        "show": False,
+        "description": "Household (set in the context header). A store with one "
+        "configured household always shows it.",
+    },
+    {
+        "paramName": "account_scope",
+        "label": "Accounts",
+        "type": "text",
+        "value": "all",
+        "show": False,
+        "description": "Account scope (set in the context header).",
+        "options": [
+            {"label": "All approved accounts", "value": "all"},
+            {"label": "Taxable only", "value": "taxable"},
+            {"label": "Retirement only", "value": "retirement"},
+            {"label": "Cash and cards", "value": "cash"},
+        ],
+    },
+    {
+        "paramName": "as_of",
+        "label": "As of",
+        "type": "date",
+        "value": "",
+        "show": False,
+        "description": "Valuation date (empty: today); later data is ignored.",
+    },
+]
+
 WIDGETS: dict[str, dict[str, Any]] = {
+    "adv_ov_kpis": {
+        "name": "Household KPIs",
+        "description": "Net worth, liquid cash, invested assets, liabilities and "
+        "savings rate for the header's scope and as-of date, with coverage "
+        "(which accounts are included, stale or unknown). Unknown is not zero.",
+        "type": "metric",
+        "endpoint": "advisor/networth/kpis",
+        "gridData": {"w": 28, "h": 5},
+        "refetchInterval": 60000,
+        "params": NETWORTH_PARAMS,
+    },
+    "adv_ov_networth": {
+        "name": "Net Worth Trend",
+        "description": "Month-end net worth for the last 12 months. A month with "
+        "no fresh data for an account carries its last value forward, flagged "
+        "stale; months with no data are gaps, not zero.",
+        "type": "chart",
+        "endpoint": "advisor/networth/history",
+        "gridData": {"w": 20, "h": 10},
+        "refetchInterval": 60000,
+        "params": NETWORTH_PARAMS,
+    },
     "import_wizard": {
         "name": "Import Wizard",
         "description": "Guided document import: choose, upload, validate, hash, "
@@ -174,6 +253,70 @@ WIDGETS: dict[str, dict[str, Any]] = {
                     _col("importer", "Importer"),
                     _col("file_sha256", "File sha256"),
                     _col("receipt_id", "Receipt"),
+                ],
+            }
+        },
+    },
+    "adv_acct_kpis": {
+        "name": "Account Health",
+        "description": "Registered accounts by freshness (fresh, stale, unknown) "
+        "and open reconciliation breaks. Unknown is not zero.",
+        "type": "metric",
+        "endpoint": "advisor/accounts/health",
+        "gridData": {"w": 28, "h": 5},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+    },
+    "adv_ov_coverage": {
+        "name": "Coverage & As-of",
+        "description": "Which registered accounts feed the totals, how fresh they "
+        "are and what the register excludes.",
+        "type": "markdown",
+        "endpoint": "advisor/accounts/coverage",
+        "gridData": {"w": 12, "h": 5},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+    },
+    "adv_acct_recon": {
+        "name": "Reconciliation Issues",
+        "description": "Receipts whose statement or export total differs from the "
+        "published rows by more than $0.01, with the receipt id as evidence.",
+        "type": "table",
+        "endpoint": "advisor/accounts/reconciliation",
+        "gridData": {"w": 22, "h": 8},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("account", "Account"),
+                    _col("issue", "Issue", width=260),
+                    _col("status", "Status"),
+                    _col("delta", "Difference", cellDataType="number"),
+                    _col("evidence", "Evidence"),
+                    _col("next", "Next action", width=220),
+                ],
+            }
+        },
+    },
+    "adv_acct_refresh_log": {
+        "name": "Refresh Log",
+        "description": "Import attempts: completed, failed (quarantined), queued, "
+        "running or awaiting review.",
+        "type": "table",
+        "endpoint": "advisor/accounts/refresh_log",
+        "gridData": {"w": 18, "h": 8},
+        "refetchInterval": 15000,
+        "params": [ACCOUNT_PARAMS[1]],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("time", "Time (UTC)"),
+                    _col("account", "Account"),
+                    _col("state", "State"),
+                    _col("detail", "Detail", width=240),
                 ],
             }
         },
@@ -234,6 +377,8 @@ def widgets_manifest() -> dict[str, Any]:
             spec, category=CATEGORY, subCategory="Import", source="import-wizard"
         )
         out[wid] = entry
+    # Owner configuration readouts (#1493): Portfolio Manager widgets.
+    out.update(config_widget_entries())
     return out
 
 
@@ -413,6 +558,8 @@ def render_wizard(states: list[dict[str, Any]], selected: dict[str, Any] | None)
 
 
 def _staged_summary(values: dict[str, Any]) -> tuple[str, Any]:
+    if "kind" in values and "payload" in values:  # owner configuration item
+        return f'{values["kind"]} · {values["key"]}', None
     if "symbol" in values:
         text = (
             f'{values["account_name"]} · {values["symbol"]} · qty {values["quantity"]}'

@@ -553,7 +553,8 @@ def test_sandbox_is_sqlite_file(tmp_path: Path) -> None:
 
 
 def test_importers_doc_types_cover_ui() -> None:
-    assert set(importers.DOC_TYPES) == {"fidelity", "bofa"}
+    # "owner" carries the owner configuration documents (#1493).
+    assert set(importers.DOC_TYPES) == {"fidelity", "bofa", "owner"}
 
 
 def b64(data: bytes) -> str:

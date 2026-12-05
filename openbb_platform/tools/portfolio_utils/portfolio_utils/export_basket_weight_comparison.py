@@ -18,11 +18,9 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 import pymysql
-
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "openbb_platform" / "providers" / "fmp_cached"))
@@ -30,7 +28,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "openbb_platform" / "providers" / "fmp_cac
 from openbb_fmp_cached.utils.database import DatabaseConfig  # noqa: E402
 
 
-def get_connection(database: Optional[str] = None):
+def get_connection(database: str | None = None):
     """Get a pymysql connection with project DB config."""
     params = DatabaseConfig().connection_params
     db_name = database or params.pop("database")
@@ -44,9 +42,9 @@ def get_connection(database: Optional[str] = None):
 
 def build_comparison_table(
     basket_name: str,
-    database: Optional[str] = None,
-    import_date: Optional[str] = None,
-    snapshot_date: Optional[str] = None,
+    database: str | None = None,
+    import_date: str | None = None,
+    snapshot_date: str | None = None,
     universe: str = "all",
 ) -> tuple[pd.DataFrame, dict]:
     """Build full symbol-level comparison table for one basket."""

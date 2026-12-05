@@ -1,0 +1,6 @@
+symbol,account,goal,sleeve,tag,asset_class
+VTI,,Retirement,Core equity,core,US equity
+VXUS,,Retirement,Core equity,core,Intl equity
+BND,,Retirement,,core,Bonds
+BND,Checking ****0002,Near-term goals,,core,Bonds
+CASH,,Near-term goals,,core,Cash

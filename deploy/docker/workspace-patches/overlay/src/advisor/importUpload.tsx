@@ -15,7 +15,8 @@ export const IMPORT_FILE_ROLE = "importFile";
 export const WIDGET_PARAMS_ROLE = "includeWidgetParams";
 /** Client-side guard only; the server enforces its own limit. */
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
-const ACCEPT = ".csv,.xlsx,.zip,.pdf";
+// .yaml/.yml: owner configuration templates (#1493).
+const ACCEPT = ".csv,.xlsx,.zip,.pdf,.yaml,.yml";
 
 type WithRoles = { roles?: string[]; paramName: string; label?: string };
 
