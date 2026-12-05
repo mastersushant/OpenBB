@@ -27,7 +27,19 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
   role `includeWidgetParams` also sends the widget's current params as
   `widget_params`. Forms without those roles behave as upstream. Native
   Workspace forms only POST JSON and have no file input.
+- `0003-hide-shared-with-me.patch` (#1490) touches
+  `src/components/LayoutAuth/AuthSidebar.tsx`: the "Shared with me" sidebar
+  section is not rendered (`SHOW_SHARED_WITH_ME = false`); the self-hosted
+  advisor stack has no sharing.
 - `overlay/src/advisor/` holds new files that are copied into `src/advisor/`:
+  - `feedback.tsx` (#1490): the **Feedback** button in the context header.
+    It loads the SitePing widget from the feedback service
+    (`/feedback/widget.js`, see `../siteping/`) and enters annotation mode.
+    It marks every widget root (`[data-widget-id]`) with
+    `data-feedback-anchor="widget:<id>"` and `data-siteping-ignore="true"`,
+    and exposes `window.__openbbFeedbackHost` (app, dashboard, tab,
+    context-header values; a widget's definition id and name) so a report
+    names exact ids. No text from inside widgets is captured.
   - `AdvisorContextHeader.tsx`: the context header. It renders only on
     dashboards whose groups include `household_id`. It sets household, scope,
     as-of, scenario and symbol once by writing the app's linked parameter

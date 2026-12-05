@@ -28,6 +28,7 @@ import { useAppStore } from "~/lib/state/app";
 import { useBackendConnectorStore } from "~/lib/state/backendConnector";
 import { currentHidden, applyHidden, setChoice } from "./amounts";
 import AppSwitcher from "./AppSwitcher";
+import FeedbackButton from "./feedback";
 import { ADVANCED_TAB_PREFIX, isAdvancedTab, useAdvisorUi } from "./store";
 
 const MARKER_PARAM = "household_id";
@@ -475,6 +476,7 @@ export default function AdvisorContextHeader({ dashboardId }: { dashboardId: str
         data-advisor-overlay="context-header"
       >
         <AppSwitcher dashboardId={dashboardId} />
+        <FeedbackButton dashboardId={dashboardId} />
         <span className="text-sm font-semibold">Context</span>
         {CONTROLS.map((c) => select(c.param, c.label))}
         {scenario !== "baseline" && (

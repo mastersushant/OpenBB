@@ -1,0 +1,31 @@
+diff --git a/src/components/LayoutAuth/AuthSidebar.tsx b/src/components/LayoutAuth/AuthSidebar.tsx
+--- a/src/components/LayoutAuth/AuthSidebar.tsx
++++ b/src/components/LayoutAuth/AuthSidebar.tsx
+@@ -44,6 +44,10 @@
+   lockMessage?: string;
+ };
+ 
++// advisor-demo overlay (deploy/docker/workspace-patches): no sharing in the
++// self-hosted advisor stack, so the "Shared with me" section is not shown.
++const SHOW_SHARED_WITH_ME = false as boolean;
++
+ const TABS_LINKS: Record<string, TabLinkProps[]> = {
+   apps: [
+     {
+@@ -479,10 +483,12 @@
+           tabsRef={tabsRef}
+           maxHeight={maxHeights.myDashboards}
+         />
+-        <SharedDashboards
+-          key="auth-sidebar-shared-dashboards"
+-          maxHeight={maxHeights.sharedDashboards}
+-        />
++        {SHOW_SHARED_WITH_ME && (
++          <SharedDashboards
++            key="auth-sidebar-shared-dashboards"
++            maxHeight={maxHeights.sharedDashboards}
++          />
++        )}
+       </div>
+     ),
+     [sidebarRef, tabsRef, maxHeights],

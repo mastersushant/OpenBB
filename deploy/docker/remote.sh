@@ -10,7 +10,8 @@
 #   remote.sh ci-up                          # start the ci-runner profile
 #
 # Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci},
-# /mnt/data2/openbb-evidence (import wizard, #1488) and
+# /mnt/data2/openbb-evidence (import wizard, #1488),
+# /mnt/data1/openbb-feedback (feedback service, #1490) and
 # Docker objects named openbb-* (compose project `openbb`). It never prunes,
 # stops or removes anything else on this shared host.
 set -Eeuo pipefail
@@ -20,6 +21,7 @@ RELEASES=${OPENBB_RELEASES_DIR:-/mnt/data1/openbb-releases}
 BACKUPS=${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}
 CI_DIR=${OPENBB_CI_DIR:-/mnt/data1/openbb-ci}
 EVIDENCE=${OPENBB_EVIDENCE_DIR:-/mnt/data2/openbb-evidence}
+FEEDBACK=${OPENBB_FEEDBACK_DIR:-/mnt/data1/openbb-feedback}
 INCOMING="$ENV_DIR/incoming"
 KEEP_SRC=3
 KEEP_RELEASES=10
@@ -45,6 +47,9 @@ ensure_dirs() {
     mkdir -p -m 700 "$EVIDENCE/$sub"
     chmod 700 "$EVIDENCE/$sub"
   done
+  # Feedback store (#1490): bind-mounted into siteping only (runs as 1000).
+  mkdir -p -m 700 "$FEEDBACK"
+  chmod 700 "$FEEDBACK"
 }
 
 # Extract a release (from incoming/ or the data1 archive) into src/<sha>.

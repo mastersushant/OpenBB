@@ -1,0 +1,231 @@
+// node --test deploy/docker/siteping/tests/feedback.test.mjs
+//
+// The server tests need the bundled server (it imports SitePing packages):
+// set SITEPING_SERVER_BUNDLE to the built server.mjs (the image's
+// /app/server.mjs, or a local `bun build` of server.mjs inside a SitePing
+// checkout). Without it they are skipped; the core tests always run.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
+import {
+  code,
+  encodeContext,
+  issueBody,
+  issueLabels,
+  issueTitle,
+  parseContextHeader,
+  redactAmounts,
+  sanitizeContext,
+  sanitizeFeedbackInput,
+} from "../feedback-core.mjs";
+
+const CONTEXT = {
+  app: "Trading Intelligence",
+  dashboardId: "dash-1",
+  tabId: "ti-overview",
+  header: { household_id: "hh-1", as_of: "2026-12-01", secret_balance: "$1,234,567" },
+  widget: { id: "w-uuid-1", widgetId: "tt_signals", name: "Signals", rows: [["AAPL", 123.45]] },
+  element: { selector: '[data-widget-id="w-uuid-1"] [data-testid="_navbar-controls-left"]', testid: "x", label: "Price $1,234.50", tag: "button" },
+  viewport: "1440x900",
+  timestamp: "2026-12-04T10:00:00.000Z",
+  release: "d21e593bee8c",
+  tableRows: ["leak"],
+};
+
+describe("feedback-core", () => {
+  it("whitelists the context and drops unknown keys and amounts", () => {
+    const parsed = parseContextHeader(encodeContext(CONTEXT));
+    assert.equal(parsed.app, "Trading Intelligence");
+    assert.deepEqual(parsed.header, { household_id: "hh-1", as_of: "2026-12-01" });
+    assert.deepEqual(parsed.widget, { id: "w-uuid-1", widgetId: "tt_signals", name: "Signals" });
+    assert.equal(parsed.element.label, "Price [amount]");
+    assert.equal(JSON.stringify(parsed).includes("leak"), false);
+    assert.equal(JSON.stringify(parsed).includes("123.45"), false);
+  });
+
+  it("rejects malformed or oversized context headers", () => {
+    assert.equal(parseContextHeader("not-base64-json"), null);
+    assert.equal(parseContextHeader("a".repeat(9000)), null);
+    assert.equal(parseContextHeader(undefined), null);
+    assert.equal(sanitizeContext({ app: "Evil App" }).app, null);
+  });
+
+  it("labels per app, base labels when the app is unknown", () => {
+    assert.deepEqual(issueLabels(sanitizeContext(CONTEXT)), ["feedback", "app/trading", "triage"]);
+    assert.deepEqual(issueLabels(sanitizeContext({ app: "Personal Financial Advisor" })), [
+      "feedback",
+      "app/advisor",
+      "triage",
+    ]);
+    assert.deepEqual(issueLabels(sanitizeContext({ app: "Portfolio Manager" }))[1], "app/portfolio-manager");
+    assert.deepEqual(issueLabels(null), ["feedback", "triage"]);
+  });
+
+  it("strips text, screenshots, diagnostics and query strings before storing", () => {
+    const stored = sanitizeFeedbackInput({
+      url: "https://host/app/dash-1?tab=x&token=abc",
+      authorName: "Real Name",
+      authorEmail: "real@example.com",
+      screenshotDataUrl: "data:image/jpeg;base64,AAA",
+      diagnostics: { console: ["x"], network: [] },
+      annotations: [{ cssSelector: "div", textSnippet: "AAPL 123.45", textPrefix: "a", textSuffix: "b", neighborText: "c" }],
+    });
+    assert.equal(stored.url, "/app/dash-1");
+    assert.equal(stored.screenshotDataUrl, null);
+    assert.equal(stored.diagnostics, null);
+    assert.equal(stored.authorEmail, "feedback@openbb.invalid");
+    assert.deepEqual(
+      [stored.annotations[0].textSnippet, stored.annotations[0].textPrefix, stored.annotations[0].neighborText],
+      ["", "", ""],
+    );
+  });
+
+  it("writes the note, exact element ids, location, header values and release into the body", () => {
+    const feedback = { id: "fb-1", type: "bug", message: "Sort is wrong\n```\nbreakout", url: "/app/dash-1", annotations: [] };
+    const body = issueBody(feedback, sanitizeContext(CONTEXT), { inboxUrl: "https://lan/feedback/" });
+    for (const expected of [
+      "`w-uuid-1`",
+      "`tt_signals`",
+      '`[data-widget-id="w-uuid-1"] [data-testid="_navbar-controls-left"]`',
+      "`ti-overview`",
+      "`dash-1`",
+      "household_id: `hh-1`",
+      "`1440x900`",
+      "`2026-12-04T10:00:00.000Z`",
+      "`d21e593bee8c`",
+      "````text\nSort is wrong\n```\nbreakout\n````",
+    ]) {
+      assert.ok(body.includes(expected), expected);
+    }
+    assert.equal(issueTitle(feedback, sanitizeContext(CONTEXT)), "[Feedback] trading: Sort is wrong");
+  });
+
+  it("quotes inline values whatever backticks they hold, and hides amounts in labels", () => {
+    assert.equal(code("a`b"), "``a`b``");
+    assert.equal(code(null), "_none_");
+    assert.equal(redactAmounts("Total 12,345 shares at 99.5% of 1234567"), "Total [number] shares at [number] of [number]");
+    assert.equal(redactAmounts("Positions 2026"), "Positions 2026");
+  });
+});
+
+const bundle = process.env.SITEPING_SERVER_BUNDLE;
+
+describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async () => {
+  const ORIGIN = "https://lan.example";
+  const created = [];
+  const tracker = {
+    name: "Fake",
+    async createIssue(draft) {
+      created.push(draft);
+      return { key: String(created.length + 40), url: `http://gitea/issues/${created.length + 40}` };
+    },
+    async updateIssueStatus() {},
+    async addComment() {},
+    async listComments() {
+      return [];
+    },
+    async findSitepingIssues() {
+      return { issues: [], truncated: false };
+    },
+  };
+  const { createApp } = bundle ? await import(pathToFileURL(bundle).href) : {};
+  const dataDir = mkdtempSync(join(tmpdir(), "siteping-test-"));
+  const app = bundle
+    ? createApp({ dataDir, publicOrigin: ORIGIN, basePath: "/feedback", inboxKey: "k".repeat(43), tracker, release: "abc" })
+    : null;
+  const report = {
+    projectName: "openbb-workspace",
+    type: "bug",
+    message: "[TEST] widget header overlaps",
+    url: "/app/dash-1?tab=x",
+    viewport: "1440x900",
+    userAgent: "test",
+    authorName: "x",
+    authorEmail: "x@example.com",
+    clientId: "client-1",
+    annotations: [
+      {
+        anchor: {
+          cssSelector: '[data-widget-id="w-uuid-1"]',
+          xpath: "/html/body/div",
+          textSnippet: "AAPL 123.45",
+          elementTag: "DIV",
+          textPrefix: "",
+          textSuffix: "",
+          fingerprint: "0:0:0",
+          neighborText: "",
+          anchorKey: "widget:w-uuid-1",
+        },
+        rect: { xPct: 0.1, yPct: 0.1, wPct: 0.2, hPct: 0.2 },
+        scrollX: 0,
+        scrollY: 0,
+        viewportW: 1440,
+        viewportH: 900,
+        devicePixelRatio: 1,
+      },
+    ],
+  };
+  const post = (headers, body = report) =>
+    app(
+      new Request("http://siteping:6150/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  it("opens one labelled issue per same-origin report and stores its number on the report", async () => {
+    const response = await post({ Origin: ORIGIN, "X-OpenBB-Feedback-Context": encodeContext(CONTEXT) });
+    assert.equal(response.status, 201);
+    const record = await response.json();
+    assert.equal(created.length, 1);
+    assert.deepEqual([...created[0].labels].sort(), ["app/trading", "feedback", "siteping", "triage"]);
+    assert.ok(created[0].body.includes("`w-uuid-1`"));
+    assert.ok(!created[0].body.includes("123.45"));
+    assert.ok(created[0].title.startsWith("[Feedback] trading: [TEST]"));
+    const stored = JSON.parse(readFileSync(join(dataDir, "feedback.json"), "utf8"));
+    const saved = stored.find((r) => r.id === record.id);
+    assert.equal(saved.annotations[0].textSnippet, "");
+    assert.equal(saved.url, "/app/dash-1");
+    assert.ok(saved.comments.some((c) => c.body === "Gitea issue #41: http://gitea/issues/41"));
+    const links = JSON.parse(readFileSync(join(dataDir, "gitea-issues.json"), "utf8"));
+    assert.equal(links[record.id].number, 41);
+  });
+
+  it("refuses cross-origin and anonymous writes, and triage by reporters", async () => {
+    assert.equal((await post({ Origin: "https://evil.example" }, { ...report, clientId: "c2" })).status, 403);
+    assert.equal((await post({}, { ...report, clientId: "c3" })).status, 401);
+    const patch = await app(
+      new Request("http://siteping:6150/api", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: ORIGIN },
+        body: JSON.stringify({ projectName: "openbb-workspace", id: "x", status: "resolved" }),
+      }),
+    );
+    assert.equal(patch.status, 403);
+    assert.equal(created.length, 1);
+  });
+
+  it("unlocks the inbox only with the key", async () => {
+    const login = (key) =>
+      app(
+        new Request("http://siteping:6150/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
+          body: `key=${key}`,
+        }),
+      );
+    assert.equal((await login("wrong")).status, 401);
+    const ok = await login("k".repeat(43));
+    assert.equal(ok.status, 303);
+    const cookie = ok.headers.get("set-cookie");
+    assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
+    const page = await app(new Request("http://siteping:6150/", { headers: { cookie: cookie.split(";")[0] } }));
+    assert.ok((await page.text()).includes("/feedback/inbox.js"));
+    const meta = await (await app(new Request("http://siteping:6150/meta"))).json();
+    assert.equal(meta.release, "abc");
+  });
+});

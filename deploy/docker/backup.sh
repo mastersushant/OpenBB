@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Snapshot the stack's named volumes and the import wizard's evidence store
-# (/mnt/data2/openbb-evidence, #1488) to /mnt/data1/openbb-backups.
+# Snapshot the stack's named volumes, the import wizard's evidence store
+# (/mnt/data2/openbb-evidence, #1488) and the feedback store
+# (/mnt/data1/openbb-feedback, #1490) to /mnt/data1/openbb-backups.
 #
 #   backup.sh nightly            # cron; keeps the newest 7 nightly snapshots
 #   backup.sh pre-deploy-<sha>   # deploy; keeps the newest 10 pre-deploy ones
@@ -63,6 +64,15 @@ if [ -d "$evidence_dir" ]; then
   echo "backup: evidence store -> $dest/openbb-evidence.tar.gz"
 else
   echo "backup: evidence store $evidence_dir does not exist yet, skipped"
+fi
+
+# Feedback service store (#1490): reports, comments and Gitea issue links.
+feedback_dir=${OPENBB_FEEDBACK_DIR:-/mnt/data1/openbb-feedback}
+if [ -d "$feedback_dir" ]; then
+  (umask 077 && tar -czf "$dest/openbb-feedback.tar.gz" -C "$feedback_dir" .)
+  echo "backup: feedback store -> $dest/openbb-feedback.tar.gz"
+else
+  echo "backup: feedback store $feedback_dir does not exist yet, skipped"
 fi
 
 echo "backup: $saved volume(s) -> $dest ($(du -sh "$dest" | cut -f1))"

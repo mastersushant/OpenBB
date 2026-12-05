@@ -1,0 +1,351 @@
+// SitePing feedback service for the OpenBB Docker stack (#1490).
+//
+// Served by the HTTPS gateway at https://<public host>/feedback/ (the prefix
+// is stripped, so this server sees /, /api, /widget.js ...). Same origin as
+// the Workspace, so no CORS. It stores reports in DATA_DIR/feedback.json and
+// opens one Gitea issue per accepted report (labels feedback, app/<app>,
+// triage; plus `siteping`, which SitePing's hooks use to find their issues).
+// The Gitea issue number is stored back on the report as a team comment,
+// shown in the triage inbox, and in DATA_DIR/gitea-issues.json.
+//
+// Access:
+//   * reporter: a same-origin browser request (the Workspace page): may
+//     create reports and list them (the widget's markers);
+//   * maintainer: the triage inbox, unlocked with the inbox key (a file
+//     secret, never in the browser bundle): every action.
+// The Gitea token is read from a file secret and only ever sent to Gitea.
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { createCollectionStore, StorePersistenceError } from "@siteping/adapter-kit";
+import { createIssueTrackerHooks } from "@siteping/integration-issues";
+import { createGiteaTracker } from "@siteping/integration-issues/gitea";
+import { createSitepingHandler } from "@siteping/server";
+import {
+  CONTEXT_HEADER,
+  issueBody,
+  issueLabels,
+  issueTitle,
+  linkComment,
+  PROJECT,
+  parseContextHeader,
+  sanitizeFeedbackInput,
+} from "./feedback-core.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const COOKIE = "openbb_feedback";
+const DATE_FIELDS = new Set(["createdAt", "updatedAt", "resolvedAt"]);
+const SECURITY_HEADERS = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "same-origin",
+};
+
+function equal(left, right) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function readSecret(path) {
+  const value = readFileSync(path, "utf8").trim();
+  if (!value) throw new Error(`secret file ${path} is empty`);
+  return value;
+}
+
+/** Atomic JSON file store (SitePing's collection engine), comments enabled. */
+export function createFileStore(dataDir) {
+  const path = join(dataDir, "feedback.json");
+  return createCollectionStore({
+    load: () =>
+      existsSync(path)
+        ? JSON.parse(readFileSync(path, "utf8"), (key, value) =>
+            DATE_FIELDS.has(key) && typeof value === "string" ? new Date(value) : value,
+          )
+        : [],
+    persist: (records) => {
+      try {
+        const temporary = join(dataDir, "feedback.pending.json");
+        writeFileSync(temporary, JSON.stringify(records), { mode: 0o600 });
+        renameSync(temporary, path);
+      } catch {
+        throw new StorePersistenceError("The feedback store could not be saved");
+      }
+    },
+    generateId: randomUUID,
+    comments: true,
+  });
+}
+
+function recordIssue(dataDir, feedbackId, issue) {
+  const path = join(dataDir, "gitea-issues.json");
+  const links = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  links[feedbackId] = { number: Number(issue.key), url: issue.url };
+  const temporary = join(dataDir, "gitea-issues.pending.json");
+  writeFileSync(temporary, JSON.stringify(links, null, 1), { mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+/** First line of an issue body is the hooks' marker: `<!-- siteping-feedback {"id":...} -->`. */
+function feedbackIdOfBody(body) {
+  const match = /^<!-- siteping-feedback (\{.*\}) -->/.exec(body);
+  try {
+    return match ? JSON.parse(match[1]).id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {object} options
+ * @param {string} options.dataDir
+ * @param {string} options.publicOrigin  e.g. https://masterslab.lan
+ * @param {string} options.basePath      e.g. /feedback (as the browser sees it)
+ * @param {string} options.inboxKey
+ * @param {object|null} options.tracker  a SitePing IssueTracker (Gitea), or null to store only
+ * @param {string} [options.release]
+ * @param {string} [options.assetsDir]
+ * @param {{error: Function}} [options.logger]
+ */
+export function createApp({
+  dataDir,
+  publicOrigin,
+  basePath,
+  inboxKey,
+  tracker,
+  release = "",
+  assetsDir = join(HERE, "assets"),
+  logger = { error: (message) => console.error(message) },
+}) {
+  const session = createHmac("sha256", inboxKey).update("openbb-feedback-session").digest("base64url");
+  const isMaintainer = (request) =>
+    (request.headers.get("cookie") ?? "").split(";").some((part) => equal(part.trim(), `${COOKIE}=${session}`));
+  const isSameOrigin = (request) => {
+    const origin = request.headers.get("origin");
+    if (origin) return origin === publicOrigin;
+    return request.headers.get("sec-fetch-site") === "same-origin";
+  };
+
+  const store = createFileStore(dataDir);
+  const contexts = new Map(); // feedbackId -> sanitized context, while its issue is created
+
+  let hooks = null;
+  if (tracker) {
+    // Per-report app label: the hooks' labels are static, so the tracker adds
+    // the app label of the report whose marker opens the body.
+    const labelled = {
+      ...tracker,
+      name: tracker.name,
+      createIssue: (draft) => {
+        const context = contexts.get(feedbackIdOfBody(draft.body));
+        const labels = [...new Set([...draft.labels, ...issueLabels(context)])];
+        return tracker.createIssue({ ...draft, labels });
+      },
+    };
+    hooks = createIssueTrackerHooks({
+      tracker: labelled,
+      labels: ["feedback", "triage"],
+      siteUrl: publicOrigin,
+      deepLinkParam: false,
+      formatIssue: (feedback) => {
+        const context = contexts.get(feedback.id) ?? null;
+        return {
+          title: issueTitle(feedback, context),
+          body: issueBody(feedback, context, { inboxUrl: `${publicOrigin}${basePath}/` }),
+        };
+      },
+      onIssueCreated: async (feedback, issue) => {
+        recordIssue(dataDir, feedback.id, issue);
+        await store.addComment(feedback.id, {
+          body: linkComment(issue),
+          authorName: "Gitea sync",
+          authorEmail: "gitea-sync@openbb.invalid",
+          authorRole: "team",
+          clientId: `gitea-${feedback.id}`,
+        });
+      },
+    });
+  }
+
+  const api = createSitepingHandler({
+    store,
+    maxBodyBytes: 128 * 1024,
+    allowedOrigins: [publicOrigin],
+    access: {
+      authenticate: (request) => {
+        if (isMaintainer(request)) return { role: "maintainer" };
+        if (isSameOrigin(request)) return { role: "reporter" };
+        return null;
+      },
+      authorize: ({ principal, action, projectName }) =>
+        projectName === PROJECT && (principal.role === "maintainer" || action === "create" || action === "list"),
+      canReadAuthorEmail: () => false,
+      canCommentAsTeam: (principal) => principal.role === "maintainer",
+    },
+    beforeCreate: (input) => sanitizeFeedbackInput(input),
+    hooks: hooks
+      ? {
+          onCreated: async (feedback, { request }) => {
+            contexts.set(feedback.id, parseContextHeader(request.headers.get(CONTEXT_HEADER)));
+            try {
+              await hooks.onCreated(feedback);
+            } finally {
+              contexts.delete(feedback.id);
+            }
+          },
+          onUpdated: (feedback) => hooks.onUpdated(feedback),
+          onDeleting: (target) => hooks.onDeleting(target),
+        }
+      : undefined,
+    logger: {
+      // Messages only: request details (and so tokens or cookies) never reach the log.
+      error: (message, details) => logger.error(`siteping: ${message} ${details?.error?.message ?? ""}`.trim()),
+    },
+  });
+
+  const html = (body) =>
+    new Response(body, {
+      headers: {
+        ...SECURITY_HEADERS,
+        "Content-Type": "text/html; charset=utf-8",
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy":
+          "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+      },
+    });
+
+  const loginPage = (failed) => `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenBB feedback inbox</title>
+<body style="font:16px system-ui;max-width:560px;margin:10vh auto;padding:0 16px;background:#151518;color:#fff">
+<h1>OpenBB feedback inbox</h1>
+<p>Triage inbox for feedback sent from the Advisor Workspace. Reports also open issues in the local Gitea.</p>
+${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
+<form action="${basePath}/login" method="post">
+<label for="key">Inbox key</label>
+<input id="key" name="key" type="password" required autocomplete="current-password">
+<button type="submit">Unlock</button></form>
+<p style="color:#aaa">The key is in the Docker host's openbb-env secrets (siteping_inbox_key).</p></body></html>`;
+
+  const inboxPage = `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenBB feedback inbox</title>
+<body style="margin:0;background:#151518;color:#fff;font:14px system-ui">
+<header style="padding:12px 20px"><a style="color:#67c9ff" href="/app">Back to Workspace</a>
+ &middot; Each report links its Gitea issue in its thread. No screenshots or diagnostics are collected.</header>
+<main id="root" style="height:calc(100vh - 45px)"></main>
+<script type="module" src="${basePath}/inbox.js"></script></body></html>`;
+
+  return async function handle(request) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+    if (path === "/health" && method === "GET") {
+      return Response.json(
+        { service: "openbb-siteping", ready: true, gitea: Boolean(tracker) },
+        { headers: SECURITY_HEADERS },
+      );
+    }
+    if (path === "/meta" && method === "GET") {
+      return Response.json({ release, project: PROJECT }, { headers: SECURITY_HEADERS });
+    }
+    if (path === "/api") {
+      const handler = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"].includes(method) ? api[method] : null;
+      if (!handler) return new Response(null, { status: 405, headers: SECURITY_HEADERS });
+      const response = await handler(request);
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
+      return response;
+    }
+    if (path === "/login" && method === "POST") {
+      if (!isSameOrigin(request)) return new Response(null, { status: 403, headers: SECURITY_HEADERS });
+      const text = await request.text();
+      if (text.length > 1024) return new Response(null, { status: 413, headers: SECURITY_HEADERS });
+      const key = new URLSearchParams(text).get("key") ?? "";
+      if (!equal(key, inboxKey)) {
+        const page = html(loginPage(true));
+        return new Response(page.body, { status: 401, headers: page.headers });
+      }
+      return new Response(null, {
+        status: 303,
+        headers: {
+          ...SECURITY_HEADERS,
+          Location: `${basePath}/`,
+          "Set-Cookie": `${COOKIE}=${session}; Path=${basePath}; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`,
+        },
+      });
+    }
+    if (path === "/" && method === "GET") return html(isMaintainer(request) ? inboxPage : loginPage(false));
+    const asset = { "/widget.js": "widget-entry.js", "/inbox.js": "inbox.js" }[path];
+    if (asset && method === "GET") {
+      return new Response(readFileSync(join(assetsDir, asset)), {
+        headers: { ...SECURITY_HEADERS, "Cache-Control": "no-cache", "Content-Type": "text/javascript; charset=utf-8" },
+      });
+    }
+    return new Response(null, { status: 404, headers: SECURITY_HEADERS });
+  };
+}
+
+/** Node http server around the Fetch-style app. */
+export function serve(app, port, host = "0.0.0.0") {
+  const server = createServer(async (req, res) => {
+    try {
+      const method = req.method ?? "GET";
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const request = new Request(`http://${req.headers.host ?? "localhost"}${req.url}`, {
+        method,
+        headers,
+        ...(["GET", "HEAD"].includes(method) ? {} : { body: Readable.toWeb(req), duplex: "half" }),
+      });
+      const response = await app(request);
+      const out = {};
+      response.headers.forEach((value, name) => {
+        out[name] = value;
+      });
+      res.writeHead(response.status, out);
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      res.writeHead(500).end("feedback request failed");
+    }
+  });
+  server.listen(port, host);
+  return server;
+}
+
+function main() {
+  const env = process.env;
+  const dataDir = env.SITEPING_DATA_DIR ?? "/data";
+  const publicOrigin = env.SITEPING_PUBLIC_ORIGIN;
+  if (!publicOrigin) throw new Error("SITEPING_PUBLIC_ORIGIN is required");
+  const tokenFile = env.GITEA_TOKEN_FILE;
+  const token = tokenFile && existsSync(tokenFile) ? readFileSync(tokenFile, "utf8").trim() : "";
+  const tracker =
+    token && env.GITEA_API_URL && env.GITEA_REPOSITORY
+      ? createGiteaTracker({
+          repository: env.GITEA_REPOSITORY,
+          token,
+          apiBaseUrl: env.GITEA_API_URL,
+          timeoutMs: 10_000,
+          labelColors: { feedback: "#1d76db", triage: "#d93f0b", siteping: "#bfdadc" },
+        })
+      : null;
+  if (!tracker) console.error("siteping: Gitea not configured; reports are stored only");
+  const app = createApp({
+    dataDir,
+    publicOrigin,
+    basePath: env.SITEPING_BASE_PATH ?? "/feedback",
+    inboxKey: readSecret(env.SITEPING_INBOX_KEY_FILE ?? "/run/secrets/siteping_inbox_key"),
+    tracker,
+    release: env.OPENBB_RELEASE ?? "",
+  });
+  const port = Number(env.PORT ?? 6150);
+  serve(app, port);
+  console.log(`siteping: listening on ${port}`);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();

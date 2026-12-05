@@ -24,4 +24,6 @@ cp -R "$here/overlay/src/advisor" src/advisor
 grep -q "AdvisorContextHeader dashboardId" src/routes/tab.tsx
 grep -q "resolveCrossBackendSource(source, widgetId)" src/lib/utils/createTemplates.ts
 grep -q "isImportFileParam(inputParam)" src/components/DraggableCard/FormParamDef.tsx
+grep -q "SHOW_SHARED_WITH_ME && (" src/components/LayoutAuth/AuthSidebar.tsx
+grep -q "FeedbackButton dashboardId" src/advisor/AdvisorContextHeader.tsx
 echo "workspace-patches: advisor overlay applied"

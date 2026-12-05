@@ -18,6 +18,10 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
 * ``secrets/import_wizard_token``: the import wizard's bearer token (#1488),
   generated the same way; mounted only into import-wizard and added by
   seed_workspace.py to the Document Import connection's headers.
+* ``secrets/siteping_inbox_key``: the feedback triage inbox key (#1490),
+  generated the same way; mounted only into siteping. ``secrets/
+  gitea_feedback_token`` is the owner's Gitea token: created EMPTY when
+  missing (so compose can start) and never written otherwise.
 * ``workspace/backend.env``: Workspace backend settings with the same
   overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
   the HTTPS gateway origin, with freshly generated JWT/AES/storage secrets.
@@ -88,6 +92,9 @@ SECRET_FILES = {
 # Generated (not derived from secrets.env), so render_runtime never rewrites it.
 PORTFOLIO_API_TOKEN_FILE = "portfolio_api_token"  # noqa: S105  # nosec B105
 IMPORT_WIZARD_TOKEN_FILE = "import_wizard_token"  # noqa: S105  # nosec B105
+# Feedback service (#1490): generated inbox key; the Gitea token is the owner's.
+SITEPING_INBOX_KEY_FILE = "siteping_inbox_key"
+GITEA_FEEDBACK_TOKEN_FILE = "gitea_feedback_token"  # noqa: S105  # nosec B105
 
 # Owned by compose.yaml (tunnel relay on the network gateway); a stale value in
 # secrets.env must not reach runtime.env.
@@ -182,6 +189,20 @@ def ensure_token_file(env_dir: Path, name: str) -> bool:
 
 
 PLACEHOLDER_HOST = "docker-host.example"
+
+
+def ensure_owner_file(env_dir: Path, name: str) -> bool:
+    """Create an EMPTY ``secrets/<name>`` (mode 600) when missing; never touch content.
+
+    Compose needs the file to exist to start the service; the owner writes
+    the value (the feedback service runs without Gitea while it is empty).
+    """
+    path = env_dir / "secrets" / name
+    if path.is_file():
+        path.chmod(0o600)
+        return False
+    _replace_private(path, "")
+    return True
 
 
 def public_address(env_dir: Path, key: str, default: str = "") -> str:
@@ -313,6 +334,10 @@ def main() -> int:
         created.append("secrets/portfolio_api_token")
     if ensure_token_file(env_dir, IMPORT_WIZARD_TOKEN_FILE):
         created.append("secrets/import_wizard_token")
+    if ensure_token_file(env_dir, SITEPING_INBOX_KEY_FILE):
+        created.append("secrets/siteping_inbox_key")
+    if ensure_owner_file(env_dir, GITEA_FEEDBACK_TOKEN_FILE):
+        created.append("secrets/gitea_feedback_token (EMPTY: owner must fill it)")
 
     template = (
         release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"
