@@ -24,8 +24,12 @@ version in force and the latest positions snapshot at that date) and
 (``ok``, ``stale``, ``unknown``, ``unavailable``). Unknown values are null,
 never 0. Unassigned holdings are a visible ``Unassigned`` row.
 
-Largest drift (AC-10, #1501) and harvestable losses (AC-15, #1506) are not
-built yet, so the KPI cards show them as ``unknown``.
+The Largest drift card (AC-10, #1501) is the first :func:`drift.drift_rows`
+row with a drift on the ``group_by`` pivot (out of band first, then largest
+absolute drift): its masked bucket and drift in pp. It is ``unknown`` only
+when no bucket has a drift (no target bands, or unknown weights).
+Harvestable losses (AC-15, #1506) are not built yet, so that card shows
+``unknown``.
 """
 
 from __future__ import annotations
@@ -372,7 +376,20 @@ def _caption(result: Rollup) -> str:
     )
 
 
-def _kpis(result: Rollup, _params: dict[str, str]) -> list[dict[str, Any]]:
+def _largest_drift(
+    result: Rollup, config: dict[str, list[dict[str, Any]]] | None
+) -> str:
+    for row in drift.drift_rows(result, config or {}):
+        if row["drift_pp"] is not None:
+            return f"{row['group']} {row['drift_pp']:+.2f} pp"
+    return "unknown"
+
+
+def _kpis(
+    result: Rollup,
+    _params: dict[str, str],
+    config: dict[str, list[dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
     un = result.unassigned
     total = result.total_value
     cards: list[dict[str, Any]] = [
@@ -389,7 +406,7 @@ def _kpis(result: Rollup, _params: dict[str, str]) -> list[dict[str, Any]]:
             "value": un.holdings if un else 0,
             "delta": f"{un.weight:.1%}" if un and un.weight is not None else None,
         },
-        {"label": "Largest drift", "value": "unknown"},
+        {"label": "Largest drift", "value": _largest_drift(result, config)},
         {"label": "Harvestable losses", "value": "unknown"},
         {
             "label": "Config version",
@@ -524,6 +541,9 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
         return drift.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
+    if view == "kpis":
+        inputs, result = drift.compute(target, params)
+        return _kpis(result, params, inputs.config)
     result = compute(
         target,
         group_by=params.get("group_by", ""),

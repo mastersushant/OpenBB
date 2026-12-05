@@ -13,11 +13,14 @@ Each holding gets a split over :data:`CLASSES` (the profile mix keys) plus
 6. the fmp_cached ``etf_holdings`` look-through: each constituent that the
    profile shows as a single stock counts as equity; the rest of the weight
    (bonds without a ticker, nested funds, missing data) stays unclassified.
+   Weights are percent, or fractions of 1 when they sum to at most 1.5.
 
 Anything else is ``unclassified``. A fund is never assumed to be equity.
 
 ``status`` tells why a holding is unclassified: ``unknown`` (the data was read
-and says nothing) or ``unavailable`` (no fund data source, or it failed).
+and says nothing) or ``unavailable`` (no fund data source, or it failed). After
+the first failure a :class:`Classifier` (one per request) stops reading fund
+data and marks the remaining symbols unavailable.
 
 Fund data is read through :class:`FundData`. :class:`SqlFundData` reads the
 fmp_cached tables (``data_json`` rows) read-only through a DB-API factory;
@@ -46,6 +49,8 @@ COLUMNS = (*CLASSES, UNCLASSIFIED)
 CASH_SYMBOL = "CASH"
 # Constituents read for a look-through (largest weights first).
 MAX_LOOK_THROUGH = 1000
+# Constituent weights summing to at most this are fractions (1.0 = 100 %).
+FRACTION_SUM_MAX = 1.5
 
 _WORD = re.compile(r"[a-z]+")
 # Whole words -> class. Multi-word phrases are matched as word sequences.
@@ -147,6 +152,9 @@ class Classifier:
         self.overrides = {s.upper(): c for s, c in overrides.items() if c in CLASSES}
         self.data = data
         self._cache: dict[str, Classification] = {}
+        # Set on the first fund-data failure: the rest of this request (one
+        # Classifier) stays unavailable instead of retrying a dead source.
+        self._data_down = False
 
     def classify(self, symbol: str, mapped_class: str | None = None) -> Classification:
         """Return the classification of ``symbol`` (cached per symbol)."""
@@ -163,7 +171,7 @@ class Classifier:
         return self._cache[sym]
 
     def _from_data(self, sym: str) -> Classification:
-        if self.data is None:
+        if self.data is None or self._data_down:
             return _none("unavailable")
         try:
             info = self.data.etf_info(sym)
@@ -177,6 +185,7 @@ class Classifier:
                 return _whole("equity", "profile")
             return self._look_through(sym, self.data)
         except Exception as exc:  # pylint: disable=broad-except
+            self._data_down = True
             LOG.warning("pm fund data unavailable: %s", type(exc).__name__)
             return _none("unavailable")
 
@@ -189,7 +198,9 @@ class Classifier:
         if not rows:
             return _none("unknown")
         rows.sort(key=lambda r: -r[1])
-        scale = max(100.0, sum(w for _, w in rows))
+        summed = sum(w for _, w in rows)
+        # Weights summing to at most 1.5 are fractions of 1, not percent.
+        scale = 1.0 if summed <= FRACTION_SUM_MAX else max(100.0, summed)
         top = rows[:MAX_LOOK_THROUGH]
         profiles = data.profiles(sorted({s for s, _ in top if s}))
         equity = sum(w for s, w in top if s and _is_single_stock(profiles.get(s)))

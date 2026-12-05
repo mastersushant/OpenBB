@@ -24,7 +24,9 @@ Semantics:
   ``classification`` says whether the fund data was read (ok), had nothing
   (unknown) or could not be read (unavailable).
 * A band is the owner's ``band_pp``; without one it is
-  :data:`DEFAULT_BAND_PP` and ``band_source`` is ``default``. Drift is listed
+  :data:`DEFAULT_BAND_PP` and ``band_source`` is ``default``. The household
+  mix (``target_drift``) has no drift (``unknown``) while classification is
+  not ``ok`` or the unclassified share is wider than the band. Drift is listed
   out-of-band first, largest absolute drift first; buckets without a target
   come last as ``no target``.
 * Group names leave through :func:`rollup.mask_label`; logs carry counts only.
@@ -265,6 +267,8 @@ def _target_doc(result: Rollup, inputs: Inputs, clf: Classifier) -> dict[str, An
     targets = {
         str(t["asset_class"]): t for t in inputs.config.get("asset_class_target", [])
     }
+    classification = worst(statuses)
+    unclassified = cells[UNCLASSIFIED] / total if total else None
     rows = []
     for cls in COLUMNS:
         if cls == UNCLASSIFIED and cells[cls] <= 0 and cls not in targets:
@@ -273,7 +277,14 @@ def _target_doc(result: Rollup, inputs: Inputs, clf: Classifier) -> dict[str, An
         row = {"asset_class": cls, "actual": actual, "value": round(cells[cls], 2)}
         if total is None:
             row["value"] = None
-        rows.append(_band(row, targets.get(cls)))
+        row = _band(row, targets.get(cls))
+        band_pp = row["band_pp"]
+        if isinstance(band_pp, float) and (
+            classification != "ok" or (unclassified or 0.0) * 100 > band_pp
+        ):
+            # The mix itself is uncertain: no drift, so no false alert.
+            row |= {"drift_pp": None, "band_status": "unknown"}
+        rows.append(row)
     notes = list(result.notes)
     if not targets:
         notes.append(
@@ -282,7 +293,7 @@ def _target_doc(result: Rollup, inputs: Inputs, clf: Classifier) -> dict[str, An
     return {
         "as_of": result.as_of,
         "status": result.status,
-        "classification": worst(statuses),
+        "classification": classification,
         "total_value": total,
         "rows": _sort(rows, "asset_class"),
         "notes": notes,
@@ -320,9 +331,10 @@ def _target_figure(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 # -- entry points -------------------------------------------------------------------
-def _compute(
+def compute(
     target: Any, params: dict[str, str], group_by: str | None = None
 ) -> tuple[Inputs, Rollup]:
+    """Load the inputs and roll them up on the params' pivot and scope."""
     dim = check_dimension(group_by or params.get("group_by", ""))
     scope = check_scope(params.get("account_scope", ""))
     inputs = load(
@@ -337,7 +349,7 @@ def target_drift(
     target: Any, params: dict[str, str], data: FundData | None = None
 ) -> dict[str, Any]:
     """Household asset-class mix vs ``asset_class_targets`` (AI context rows)."""
-    inputs, result = _compute(target, params)
+    inputs, result = compute(target, params)
     data = data if data is not None else fund_data_from_env()
     return _target_doc(result, inputs, _classifier(inputs, data))
 
@@ -348,7 +360,7 @@ def render(
     """Output of one view. KeyError: unknown view; ValueError: bad params."""
     if view not in VIEWS:
         raise KeyError(view)
-    inputs, result = _compute(target, params)
+    inputs, result = compute(target, params)
     out: Any
     if view in ("drift", "drift_bands"):
         rows = drift_rows(result, inputs.config)

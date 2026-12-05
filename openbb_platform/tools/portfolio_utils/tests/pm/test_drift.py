@@ -215,6 +215,40 @@ def test_look_through_splits_a_mixed_fund() -> None:
     assert dict(got.shares) == {"equity": 0.6, UNCLASSIFIED: 0.4}
 
 
+def test_look_through_reads_fractional_weights_as_fractions() -> None:
+    funds = StubFunds()
+    funds.info["SPYX"] = {}
+    funds.prof["SPYX"] = {"isEtf": True, "isFund": False}
+    funds.holdings["SPYX"] = [  # weights as fractions of 1, not percent
+        {"symbol": "AAPL", "weight": 0.07},
+        {"symbol": "MSFT", "weight": 0.93},
+    ]
+    got = Classifier({}, funds).classify("SPYX")
+    assert got.basis == "look_through"
+    assert dict(got.shares)["equity"] == pytest.approx(1.0)
+
+
+class CountingFunds(StubFunds):
+    """Fund data that is down and counts every attempt to reach it."""
+
+    def __init__(self) -> None:
+        super().__init__(fail=True)
+        self.calls = 0
+
+    def _check(self) -> None:
+        self.calls += 1
+        super()._check()
+
+
+def test_fund_data_outage_stops_further_lookups_in_a_request() -> None:
+    funds = CountingFunds()
+    clf = Classifier({}, funds)
+    got = [clf.classify(s) for s in ("VTI", "BND", "AOR", "FUNDX")]
+    assert funds.calls == 1
+    assert {g.status for g in got} == {"unavailable"}
+    assert {g.shares for g in got} == {((UNCLASSIFIED, 1.0),)}
+
+
 def test_fund_data_unavailable_is_not_unknown() -> None:
     got = Classifier({}, StubFunds(fail=True)).classify("VTI")
     assert got.shares == ((UNCLASSIFIED, 1.0),) and got.status == "unavailable"
@@ -406,6 +440,35 @@ def test_drift_bands_chart_and_target_drift(loaded) -> None:
     assert doc["rows"][0]["asset_class"] == "equity"
     fig = view(loaded, "target_drift")
     assert [t["name"] for t in fig["data"]] == ["Current %", "Target %"]
+
+
+ASSET_TARGETS = [
+    _item("asset_class_target", {"asset_class": "equity", "target_pct": 60}),
+    _item("asset_class_target", {"asset_class": "bonds", "target_pct": 40}),
+]
+
+
+def test_target_drift_is_unknown_when_fund_data_is_unavailable(target) -> None:
+    publish(target, config_items(extra=ASSET_TARGETS))
+    add_positions(target, [("Brokerage (****0001)", "VTI", 10, 1000.0)])
+    doc = drift.target_drift(target, {"as_of": AS_OF}, data=StubFunds(fail=True))
+    rows = {r["asset_class"]: r for r in doc["rows"]}
+    assert doc["classification"] == "unavailable"
+    for cls in ("equity", "bonds"):
+        assert rows[cls]["band_status"] == "unknown" and rows[cls]["drift_pp"] is None
+    fig = view(target, "target_drift", data=StubFunds(fail=True))
+    assert "out of band" not in fig["layout"]["title"]["text"]
+
+
+def test_target_drift_is_unknown_when_unclassified_exceeds_the_band(target) -> None:
+    # AOR's look-through leaves 40 % unclassified (status ok): wider than 5 pp.
+    publish(target, config_items(extra=ASSET_TARGETS))
+    add_positions(target, [("Brokerage (****0001)", "AOR", 10, 1000.0)])
+    doc = drift.target_drift(target, {"as_of": AS_OF}, data=StubFunds())
+    rows = {r["asset_class"]: r for r in doc["rows"]}
+    assert doc["classification"] == "ok"
+    assert rows["equity"]["band_status"] == "unknown"
+    assert rows["equity"]["drift_pp"] is None
 
 
 def test_target_drift_without_targets_says_so(loaded) -> None:

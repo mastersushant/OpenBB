@@ -168,6 +168,7 @@ def bank_items(cash: list[dict], *labels: str) -> list[dict]:
 
 def publish(target, *, as_of="2026-01-01", receipt="r1", review=365, items=None):
     kinds = ["member_role", "account", "goal", "sleeve", "holding_map"]
+    kinds += sorted({i["kind"] for i in items or []} - set(kinds))
     config_store.publish_config(
         target,
         household=HOUSEHOLD,
@@ -590,6 +591,36 @@ def test_bucket_list_follows_group_by_over_http(client: TestClient) -> None:
     assert unassigned["holdings"] == 2 and unassigned["symbols"] == "JPM, XOM"
 
 
+def _bands(**targets: float) -> list[dict]:
+    names = {"near_term": "Near-term goals"}
+    return [
+        _item(
+            "target_band",
+            {"dimension": "goal", "bucket": names.get(k, k), "target_pct": v},
+        )
+        for k, v in targets.items()
+    ]
+
+
+def test_largest_drift_kpi_comes_from_the_drift_rows(target, tmp_path) -> None:
+    # Weights: Retirement 60.56 %, Growth 8.45 %, Income 22.54 %, Near-term 4.23 %.
+    # Retirement +10.56 pp is the largest out-of-band drift.
+    bands = _bands(Retirement=50, Growth=10, Income=30, near_term=10)
+    publish(target, items=config_items() + bands)
+    add_positions(target)
+    kpis = {c["label"]: c for c in render(target, "kpis", {"as_of": AS_OF})}
+    assert kpis["Largest drift"]["value"] == "Retirement +10.56 pp"
+    # All in band: still the largest drift (Growth -1.55 pp), never "unknown".
+    other = sandbox_target(str(tmp_path / "in_band.sqlite"))
+    publish(
+        other,
+        items=config_items() + _bands(Retirement=62, Growth=10, Income=24, near_term=4),
+    )
+    add_positions(other)
+    kpis = {c["label"]: c for c in render(other, "kpis", {"as_of": AS_OF})}
+    assert kpis["Largest drift"]["value"] == "Growth -1.55 pp"
+
+
 def test_widget_outputs(client: TestClient) -> None:
     def get(view, **params):
         params.setdefault("as_of", AS_OF)
@@ -597,6 +628,7 @@ def test_widget_outputs(client: TestClient) -> None:
 
     kpis = {c["label"]: c["value"] for c in get("kpis")}
     assert kpis["Managed assets"] == "3,550" and kpis["Unassigned holdings"] == 2
+    # No target bands configured: no bucket has a drift yet.
     assert kpis["Largest drift"] == "unknown" == kpis["Harvestable losses"]
     sunburst = get("sunburst")["data"][0]
     assert sum(sunburst["values"]) == TOTAL and UNASSIGNED in sunburst["labels"]
