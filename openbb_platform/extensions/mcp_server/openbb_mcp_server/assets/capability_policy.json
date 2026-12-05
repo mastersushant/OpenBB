@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "f907b47a8448f56aec0f75e08794aebb56aa8382db9e687878945faea3a5c16a"
+    "sha256": "57fab21ca9423b21c98caf787c4660a7a8997eb8e65ed02edc76ab739abf621d"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -14,6 +14,7 @@
     "live-intelligence-custom": ["/pi/", "/tt/"],
     "live-portfolio-custom": [
       "/portfolio/",
+      "/advisor/",
       "/espp/",
       "/equity/",
       "/market/",
@@ -447,8 +448,8 @@
       "scopes": ["live-portfolio-custom"],
       "methods": ["GET"],
       "paths": [
-        "/portfolio/advisor/cashflow/monthly",
-        "/portfolio/advisor/obligations"
+        "/advisor/cashflow/monthly",
+        "/advisor/obligations"
       ],
       "disposition": "restricted",
       "access_class": "private_portfolio_read",
