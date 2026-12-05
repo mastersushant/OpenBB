@@ -199,6 +199,10 @@ REAL: dict[str, Real] = {
     # viewer carries disableRetrievalForCopilot (raw documents, source rows).
     "adv_doc_review": Real(IMPORT, 22, 16, (UPLOAD, "pdf_anchor")),
     "adv_doc_evidence": Real(IMPORT, 18, 16, ("pdf_anchor",)),
+    # Report list and input manifest (#1516, AC-25 part a): ids, hashes, dates
+    # and masked labels only. The export preview and approval queue stay MOCK.
+    "adv_rep_list": Real(IMPORT, 24, 9, ("household_id",)),
+    "adv_rep_manifest": Real(IMPORT, 16, 9, (OWNER, SNAPSHOT, "household_id")),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.

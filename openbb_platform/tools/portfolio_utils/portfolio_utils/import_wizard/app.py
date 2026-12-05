@@ -51,6 +51,7 @@ from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
 from .intake_routes import register as register_intake
 from .publish import SqlTarget, mysql_target, sandbox_target
+from .report_routes import register as register_reports
 from .service import UploadRequest, Wizard, WizardError
 from .store import EvidenceStore, StoreError, check_upload_id
 from .validate import Limits
@@ -433,6 +434,7 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
         )
 
     register_intake(app, get_wizard)
+    register_reports(app, get_wizard)
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

@@ -43,6 +43,7 @@ from .migrate_fidelity_history import (
     DDL as HISTORY_DDL,
     ddl_columns,
 )
+from .migrate_report_runs import REPORT_SANDBOX_DDL
 
 PROVENANCE_COLUMNS = (
     "source_file_sha256",
@@ -142,6 +143,8 @@ SANDBOX_DDL: tuple[str, ...] = (
     + CONFIG_SANDBOX_DDL
     # The owner's account register (#1492) lives beside the facts in the sandbox.
     + (REGISTER_DDL_SQLITE,)
+    # Advisor report runs and their input manifests (#1516).
+    + REPORT_SANDBOX_DDL
 )
 
 

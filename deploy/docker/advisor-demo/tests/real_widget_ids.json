@@ -468,6 +468,8 @@
   "adv_ov_networth",
   "adv_plan_drift",
   "adv_plan_vesting",
+  "adv_rep_list",
+  "adv_rep_manifest",
   "import_duplicates",
   "import_history",
   "import_preview",

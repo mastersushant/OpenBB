@@ -137,6 +137,11 @@ def _receipt_docs(store: EvidenceStore) -> list[dict[str, Any]]:
     return sorted(docs, key=lambda d: (d["accepted_at"], _written(store, d)))
 
 
+def accepted_documents(store: EvidenceStore) -> list[dict[str, Any]]:
+    """Return accepted documents (one per receipt, masked account), oldest first."""
+    return _receipt_docs(store)
+
+
 def _written(store: EvidenceStore, doc: dict[str, Any]) -> int:
     """Receipt file write time (ns): orders receipts accepted in one second."""
     try:
