@@ -47,6 +47,17 @@ blend. Without any entry the default is SPY 60 / AGG 40 (the owner decision
 between 60/40 and 70/30 is still open). Prices come read-only from the
 fmp_cached `equity_historical` table (`PM_FMP_CACHE_DATABASE`).
 
+`stress_scenarios.csv` holds the owner's stress shocks for AC-12 (#1503,
+`pm_rk_stress`). Import it through the import wizard as "Stress scenarios
+(CSV)" (or add the same rows under `stress_scenarios:` in
+`household_config.yaml`). Each row is one shock of a named scenario, in
+percent (-100 to 1000), on exactly one asset class (`equity`, `bonds`, `cash`,
+`other`) or one symbol; a symbol shock wins over its asset class. Holdings with
+no matching shock show as "not shocked", never as a 0% move. Three labelled
+default scenarios (2008, 2020-03, 2022 rates) are always shown; an owner
+scenario with the same name replaces a default. The example rows are
+synthetic.
+
 ## Tax inputs (AC-14 #1505)
 
 Synthetic templates for the owner configuration imported through Document

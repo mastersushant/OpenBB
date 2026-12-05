@@ -40,8 +40,7 @@ from typing import Any
 
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
-from . import drift, rebalance
-from . import drift, performance
+from . import drift, factor, performance, rebalance, risk, stress
 from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
@@ -416,6 +415,81 @@ PERFORMANCE_WIDGETS: dict[str, dict[str, Any]] = {
     ),
 }
 
+# Risk analytics on real holdings (#1503, AC-12), served by pm.risk.
+RISK = "Portfolio Manager · Risk & Analytics"
+LEVEL_PARAM = {
+    "paramName": "level",
+    "label": "Level",
+    "type": "text",
+    "value": "bucket",
+    "description": "Correlate the Group-by buckets, or the largest holdings.",
+    "options": [{"label": lv, "value": lv} for lv in risk.LEVELS],
+}
+RISK_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_rk_corr": _spec(
+        "Correlation Matrix",
+        "Pairwise correlation of 1y daily returns of the Group-by buckets (or the "
+        "largest holdings), at current weights; unknown where history is short.",
+        "chart",
+        "risk_correlation",
+        (13, 10),
+        RISK,
+        params=PARAMS + [LEVEL_PARAM],
+    ),
+    "pm_rk_dd": _spec(
+        "Drawdown",
+        "Drawdown from the running peak of managed assets (Total) and each "
+        "Group-by bucket: today's holdings at current weights over 1y of daily "
+        "closes; partial/unknown when prices are missing.",
+        "chart",
+        "risk_drawdown",
+        (20, 10),
+        RISK,
+    ),
+    "pm_rk_factor": _spec(
+        "Factor Exposures",
+        "OLS betas of each Group-by bucket and the Total on market (SPY), size "
+        "(IWM-SPY) and value (IWD-IWF) over 1y of daily split-adjusted price "
+        "returns, with R² and the observation count; unknown below 60 returns.",
+        "table",
+        "risk_factors",
+        (14, 10),
+        RISK,
+        [
+            _col("series", "Series"),
+            _col("beta_market", "Beta market", cellDataType="number"),
+            _col("beta_size", "Beta size", cellDataType="number"),
+            _col("beta_value", "Beta value", cellDataType="number"),
+            _col("r2", "R²", cellDataType="number"),
+            _col("observations", "Observations", cellDataType="number"),
+            _col("status", "Status", width=90),
+            _col("reason", "Reason", width=220),
+            _col("basis", "Basis", width=220),
+        ],
+    ),
+    "pm_rk_stress": _spec(
+        "Stress Scenarios",
+        "Owner-defined and labelled default shocks per asset class or symbol "
+        "applied to current holdings; holdings with no matching shock are "
+        "'not shocked', never 0.",
+        "table",
+        "risk_stress",
+        (40, 8),
+        RISK,
+        [
+            _col("scenario", "Scenario", width=200),
+            _col("source", "Source", width=80),
+            _money("impact", "Impact"),
+            _col("impact_pct", "Impact (%)", cellDataType="number"),
+            _money("shocked_value", "Shocked value"),
+            _money("not_shocked_value", "Not shocked value"),
+            _col("worst", "Worst bucket"),
+            _col("status", "Status", width=90),
+            _col("reason", "Reason", width=220),
+        ],
+    ),
+}
+
 VIEWS = (
     "kpis",
     "sunburst",
@@ -450,6 +524,12 @@ def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
         {
             wid: dict(spec, category=CATEGORY, source="pm-performance")
             for wid, spec in PERFORMANCE_WIDGETS.items()
+        }
+    )
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-risk")
+            for wid, spec in RISK_WIDGETS.items()
         }
     )
     return out
@@ -663,6 +743,12 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
         return rebalance.render(target, view, params)
     if view in performance.VIEWS:
         return performance.render(target, view, params)
+    if view in risk.VIEWS:
+        return risk.render(target, view, params)
+    if view in factor.VIEWS:
+        return factor.render(target, view, params)
+    if view in stress.VIEWS:
+        return stress.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     if view == "kpis":

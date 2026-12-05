@@ -1,0 +1,9 @@
+scenario,asset_class,symbol,shock_pct,note
+Equity bear market,equity,,-35,Broad equities fall 35%
+Equity bear market,bonds,,3,High-grade bonds rally slightly
+Equity bear market,cash,,0,Cash holds its value
+Equity bear market,other,,-15,
+Rates up 200 bp,equity,,-10,
+Rates up 200 bp,bonds,,-12,Intermediate duration about 6 years
+Rates up 200 bp,cash,,0,
+Single stock halves,,EXMP,-50,Concentrated position falls by half

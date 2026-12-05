@@ -513,6 +513,10 @@
   "pm_pr_models",
   "pm_pr_people",
   "pm_pr_profiles",
+  "pm_rk_corr",
+  "pm_rk_dd",
+  "pm_rk_factor",
+  "pm_rk_stress",
   "pm_tx_kpis",
   "pm_tx_tlh"
  ]

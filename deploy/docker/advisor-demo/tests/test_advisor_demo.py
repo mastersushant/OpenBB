@@ -872,6 +872,31 @@ def test_rebalance_widgets_are_real_preview_only_and_follow_the_header(client):
     assert "preview only" in served["pm_al_rebal"]["name"].lower()
 
 
+def test_risk_widgets_are_real_and_follow_the_header(client):
+    """#1503 (AC-12): correlation and drawdown on real holdings are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.RISK_WIDGETS) & set(REGISTRY)  # no mock left here
+    layouts = [_layout(a) for a in client.get("/apps.json").json()]
+    groups = [
+        {g.get("paramName"): g for g in a["groups"]}
+        for a in client.get("/apps.json").json()
+    ]
+    for wid in apps.RISK_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        assert set(apps.REAL[wid].params) <= names, wid
+        (n,) = [i for i, layout in enumerate(layouts) if wid in layout]
+        for param in apps.REAL[wid].params:
+            assert wid in groups[n][param]["widgetIds"], (wid, param)
+
+
 def test_agent_never_requests_the_import_preview():
     ctx = {
         "primary_widgets": [],

@@ -185,59 +185,9 @@ def pm_bk_fan(p: Params) -> dict[str, Any]:
 
 
 # === Risk & Analytics ========================================================
-@widget(
-    "pm_rk_factor",
-    "Factor Exposures",
-    "chart",
-    14,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Beta and style factor loadings of managed assets (synthetic).",
-)
-def pm_rk_factor(_: Params) -> dict[str, Any]:
-    f = ["Market", "Size", "Value", "Momentum", "Quality", "Low vol"]
-    trace = {"type": "bar", "x": f, "y": [0.92, -0.15, 0.08, 0.21, 0.18, -0.06]}
-    return figure([trace], "Factor loadings")
-
-
-@widget(
-    "pm_rk_corr",
-    "Correlation Matrix",
-    "chart",
-    13,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Pairwise return correlations of the largest holdings (synthetic).",
-)
-def pm_rk_corr(_: Params) -> dict[str, Any]:
-    s = ["VTI", "VXUS", "BND", "NVDA", "EXMP"]
-    z = [
-        [1.0, 0.82, -0.1, 0.71, 0.55],
-        [0.82, 1.0, -0.05, 0.58, 0.47],
-        [-0.1, -0.05, 1.0, -0.12, -0.08],
-        [0.71, 0.58, -0.12, 1.0, 0.49],
-        [0.55, 0.47, -0.08, 0.49, 1.0],
-    ]
-    trace = {"type": "heatmap", "x": s, "y": s, "z": z, "zmin": -1, "zmax": 1}
-    return figure([trace], "Correlation (1y daily)")
-
-
-@widget(
-    "pm_rk_dd",
-    "Drawdown",
-    "chart",
-    20,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Drawdown of managed assets from the running peak.",
-)
-def pm_rk_dd(_: Params) -> dict[str, Any]:
-    dd = [0, -1.2, -3.8, -2.1, -0.4, -5.6, -8.9, -6.2, -2.7, -1.1, -0.3, -1.9]
-    trace = {"x": data.MONTHS, "y": dd, "mode": "lines", "fill": "tozeroy"}
-    return figure([trace], "Drawdown (%)", yaxis={"ticksuffix": "%"})
+# pm_rk_corr, pm_rk_dd, pm_rk_factor and pm_rk_stress are real since #1503
+# (AC-12): Document Import backend, /pm/risk_correlation, /pm/risk_drawdown,
+# /pm/risk_factors and /pm/risk_stress.
 
 
 @widget(
@@ -254,36 +204,6 @@ def pm_rk_mc(_: Params) -> dict[str, Any]:
     goals = ["Retirement", "Growth", "Income", "Near-term goals"]
     trace = {"type": "bar", "x": goals, "y": [78, 64, 88, 93], "name": "P(success) %"}
     return figure([trace], "P(goal met) % (1,000 paths)", yaxis={"range": [0, 100]})
-
-
-@widget(
-    "pm_rk_stress",
-    "Stress Scenarios",
-    "table",
-    40,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Estimated impact of historical and hypothetical shocks.",
-    columns=[
-        col("scenario", "Scenario"),
-        col("impact_pct", "Impact (%)", "num"),
-        col("impact", "Impact", "money"),
-        col("worst", "Worst bucket"),
-    ],
-)
-def pm_rk_stress(p: Params) -> list[dict[str, Any]]:
-    total = sum(r["value"] for r in _holdings(p))
-    shocks = [
-        ("2008 GFC replay", -31.5, "Growth"),
-        ("2020 Covid crash", -19.8, "Growth"),
-        ("Rates +200 bp", -7.4, "Retirement"),
-        ("Employer stock -50%", -4.1, "Near-term goals"),
-    ]
-    return [
-        {"scenario": s, "impact_pct": i, "impact": amt(total * i / 100, p), "worst": w}
-        for s, i, w in shocks
-    ]
 
 
 # === Performance & Attribution ===============================================

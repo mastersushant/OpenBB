@@ -188,6 +188,11 @@ REAL: dict[str, Real] = {
     # /pm/returns and /pm/benchmark; the period and blend are widget params.
     "pm_pf_twr": Real(IMPORT, 24, 10, ROLLUP_PARAMS),
     "pm_pf_bench": Real(IMPORT, 16, 10, ROLLUP_PARAMS),
+    # Risk analytics on real holdings (#1503, AC-12), same backend.
+    "pm_rk_corr": Real(IMPORT, 13, 10, ROLLUP_PARAMS),
+    "pm_rk_dd": Real(IMPORT, 20, 10, ROLLUP_PARAMS),
+    "pm_rk_factor": Real(IMPORT, 14, 10, ROLLUP_PARAMS),
+    "pm_rk_stress": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -261,6 +266,8 @@ TAX_YEAR_WIDGETS = (
 )
 # The rebalancing preview widgets (#1507), in their app order.
 REBALANCE_WIDGETS = ("pm_ov_actions", "pm_al_rebal")
+# The risk widgets (#1503), in their app order.
+RISK_WIDGETS = ("pm_rk_factor", "pm_rk_corr", "pm_rk_dd", "pm_rk_stress")
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (
