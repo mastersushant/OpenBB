@@ -151,10 +151,11 @@ def test_kpi_tiles_are_tall_enough_for_two_rows(manifest):
             assert spec["gridData"]["h"] >= registry.METRIC_MIN_H, wid
 
 
-def test_unknown_is_not_zero(client):
-    rows = client.get("/w/adv_ov_obligations").json()
-    hsa = [r for r in rows if r["account"] == "DEMO-HSA-01"][0]
-    assert hsa["amount"] is None and hsa["state"] == "unknown"
+def test_cashflow_and_obligations_are_real_widgets(client):
+    for wid in ("adv_ov_cashflow", "adv_ov_obligations"):
+        assert wid not in REGISTRY
+        assert wid in apps.REAL and apps.REAL[wid].backend == "Portfolio"
+        assert client.get(f"/w/{wid}").status_code == 404
 
 
 def test_shared_context_changes_numbers(client):

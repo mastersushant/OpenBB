@@ -370,6 +370,8 @@
   "techtrade_simulate_custom_obb"
  ],
  "Portfolio": [
+  "adv_ov_cashflow",
+  "adv_ov_obligations",
   "equity_historical",
   "espp_purchases",
   "portfolio_allocation",

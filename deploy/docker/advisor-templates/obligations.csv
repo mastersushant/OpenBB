@@ -1,0 +1,4 @@
+item,account,frequency,due_day,due_date,amount,note
+Example mortgage,Checking (****0000),monthly,1,,,Leave the amount blank when it varies or is unknown: it shows as unknown
+Example insurance premium,Checking (****0000),annual,,2027-03-15,1200.00,Use due_date for annual and quarterly items
+Example estimated tax,,quarterly,,2027-01-15,,

@@ -86,37 +86,6 @@ def context_bar(p: Params) -> str:
 
 # --- Overview ------------------------------------------------------------
 @widget(
-    "adv_ov_cashflow",
-    "Cash Flow (12 months)",
-    "chart",
-    20,
-    10,
-    sub="Overview",
-    desc="Monthly inflow vs outflow; transfers and card repayments are excluded.",
-)
-def ov_cashflow(p: Params) -> dict[str, Any]:
-    h = hidden(p)
-    return figure(
-        [
-            {
-                "type": "bar",
-                "x": data.MONTHS,
-                "y": None if h else data.INFLOW,
-                "name": "Inflow",
-            },
-            {
-                "type": "bar",
-                "x": data.MONTHS,
-                "y": None if h else data.OUTFLOW,
-                "name": "Outflow",
-            },
-        ],
-        "Cash flow (USD, transfers excluded)",
-        barmode="relative",
-    )
-
-
-@widget(
     "adv_ov_allocation",
     "Allocation Snapshot",
     "chart",
@@ -143,33 +112,6 @@ def ov_allocation(p: Params) -> dict[str, Any]:
         ],
         "Allocation (% of invested)",
     )
-
-
-@widget(
-    "adv_ov_obligations",
-    "Upcoming Obligations",
-    "table",
-    26,
-    8,
-    sub="Overview",
-    desc="Bills, tax payments and contributions due in the next 60 days. Unknown "
-    "amounts stay 'unknown', never 0.",
-    columns=[
-        col("due", "Due", "date"),
-        col("item", "Item"),
-        col("account", "Account"),
-        col("amount", "Amount", "money"),
-        col("state", "State"),
-        col("note", "Note"),
-    ],
-)
-def ov_obligations(p: Params) -> list[dict[str, Any]]:
-    if sparse(p):
-        return []
-    return [
-        {"due": d, "item": i, "account": a, "amount": amt(v, p), "state": s, "note": n}
-        for d, i, a, v, s, n in data.OBLIGATIONS
-    ]
 
 
 @widget(
