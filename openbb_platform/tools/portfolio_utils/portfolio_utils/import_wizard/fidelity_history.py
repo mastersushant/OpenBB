@@ -70,6 +70,7 @@ from .importers import (
     extract as extract_base,
     importer_name,
 )
+from .masking import digit_count, mask_label, strip_digits
 from .validate import validate
 
 WILL_NOT_PUBLISH = "row will not publish"
@@ -105,9 +106,17 @@ def parse_amount(raw: str) -> tuple[Decimal | None, bool]:
     text = (raw or "").strip()
     if _norm(text) in _EMPTY:
         return None, False
-    negative = text.startswith("-") or (text.startswith("(") and text.endswith(")"))
-    cleaned = re.sub(r"(?i)\s*usd$", "", text.strip("()").strip())
-    cleaned = cleaned.lstrip("+-").lstrip("$").lstrip("+-").replace(",", "").strip()
+    opens, closes = text.startswith("("), text.endswith(")")
+    if opens != closes:  # unbalanced parentheses: never guess a sign
+        return None, True
+    body = re.sub(r"(?i)\s*usd$", "", text.strip("()").strip() if opens else text)
+    prefix = body[: len(body) - len(body.lstrip(" +-$"))]
+    if prefix.count("-") > 1 or (opens and "-" in prefix):
+        return None, True
+    negative = opens or "-" in prefix
+    cleaned = body[len(prefix) :].replace(",", "").strip()
+    if "_" in cleaned:
+        return None, True
     try:
         value = abs(Decimal(cleaned))
     except InvalidOperation:
@@ -217,7 +226,7 @@ def _label_account(ctx: Context, default: str) -> tuple[str, str]:
     if digits:
         # The owner usually types only the last 4 digits; keep at most those.
         masked = "****" + digits[-4:] if len(digits) >= 4 else "****"
-        text = re.sub(r"[\d\s-]{4,}", " ", label).strip(" -") or default
+        text = strip_digits(label) or default
         return f"{text} ({masked})"[:100], masked
     return (label or default)[:100], ""
 
@@ -230,8 +239,12 @@ def _row_account(
         if "account_number" in cols:
             name, number = cell("account_name"), cell("account_number")
         else:
-            name, _, number = cell("account_merged").rpartition(" - ")
-            name = name or cell("account_merged")
+            merged = cell("account_merged")
+            name, sep, number = merged.rpartition(" - ")
+            if not sep:  # no separator: the whole cell is the (digit-bearing) name
+                name, number = merged, merged if digit_count(merged) else ""
+        if digit_count(name) > 4 or number == name:
+            name = strip_digits(name)
         masked = mask_account_number(number) if number else ""
         if name or masked:
             account = f"{name} ({masked})" if masked else name
@@ -245,7 +258,10 @@ def _mask_source(row: list[str], cols: dict[str, int], keys: tuple[str, ...]) ->
     for key in keys:
         idx = cols.get(key)
         if idx is not None and idx < len(source) and source[idx].strip():
-            source[idx] = mask_account_number(source[idx])
+            if key == "account_merged":
+                source[idx] = mask_label(source[idx])
+            else:
+                source[idx] = mask_account_number(source[idx])
     return source
 
 
@@ -382,7 +398,10 @@ def extract_activity(rows: list[list[str]], ctx: Context) -> Extraction:
         account, name, masked = _row_account(cell, cols, ctx, "Fidelity account")
         action_text = re.sub(r"\s+", " ", cell("action"))[:255]
         rec = StagedRecord(
-            line, _mask_source(row, cols, ("account_number",)), ACTIVITY_TABLE, {}
+            line,
+            _mask_source(row, cols, ("account_number", "account_merged")),
+            ACTIVITY_TABLE,
+            {},
         )
         trade = _date_cell(rec, cell("run_date"), "run date", True)
         settle = _date_cell(rec, cell("settle_date"), "settlement date", False)
@@ -526,7 +545,10 @@ def extract_realized(rows: list[list[str]], ctx: Context) -> Extraction:
             continue
         account, name, masked = _row_account(cell, cols, ctx, "Fidelity account")
         rec = StagedRecord(
-            line, _mask_source(row, cols, ("account_number",)), REALIZED_TABLE, {}
+            line,
+            _mask_source(row, cols, ("account_number", "account_merged")),
+            REALIZED_TABLE,
+            {},
         )
         symbol, cusip = split_symbol_cusip(cell("symbol"))
         various = _norm(cell("date_acquired")) == "various"
@@ -669,7 +691,10 @@ def extract_open_lots(rows: list[list[str]], ctx: Context) -> Extraction:
             continue
         account, name, masked = _row_account(cell, cols, ctx, "Fidelity account")
         rec = StagedRecord(
-            line, _mask_source(row, cols, ("account_number",)), OPEN_LOTS_TABLE, {}
+            line,
+            _mask_source(row, cols, ("account_number", "account_merged")),
+            OPEN_LOTS_TABLE,
+            {},
         )
         symbol, _cusip = split_symbol_cusip(cell("symbol").rstrip("*"))
         acquired = _date_cell(rec, cell("date_acquired"), "date acquired", True)

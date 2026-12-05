@@ -198,11 +198,11 @@ def income_monthly(
     scope, params = _scope_sql(accounts)
     try:
         span = target.query(
-            f"SELECT MIN(trade_date), MAX(trade_date) FROM {ACTIVITY_TABLE} "  # noqa: S608
-            f"WHERE trade_date <= %s{scope}",
+            "SELECT account_name, account_type, MIN(trade_date), MAX(trade_date) "  # noqa: S608
+            f"FROM {ACTIVITY_TABLE} WHERE trade_date <= %s{scope} "
+            "GROUP BY account_name, account_type",
             (as_of.isoformat(), *params),
         )
-        first, last = (_day(span[0][0]), _day(span[0][1])) if span else (None, None)
         rows = target.query(
             "SELECT account_name, account_type, trade_date, action, amount "  # noqa: S608
             f"FROM {ACTIVITY_TABLE} WHERE trade_date >= %s AND trade_date <= %s{scope}",
@@ -210,7 +210,23 @@ def income_monthly(
         )
     except Exception as exc:  # pylint: disable=broad-except
         return _unavailable_income(meta, exc)
-    if first is None or last is None:
+
+    def series_key(acct: Any, acct_type: Any) -> str:
+        if by_account:
+            return str(acct)
+        return ACCOUNT_TYPE_LABELS.get(str(acct_type), str(acct_type))
+
+    # Coverage is per series (per account, or per account type): a series is
+    # unknown outside its own first/last imported day, not the global span.
+    coverage: dict[str, tuple[date, date]] = {}
+    for acct, acct_type, lo_raw, hi_raw in span:
+        lo, hi = _day(lo_raw), _day(hi_raw)
+        if lo is None or hi is None:
+            continue
+        key = series_key(acct, acct_type)
+        old = coverage.get(key)
+        coverage[key] = (min(lo, old[0]), max(hi, old[1])) if old else (lo, hi)
+    if not coverage:
         meta["status"] = "unknown"
         return _figure(
             [],
@@ -218,17 +234,17 @@ def income_monthly(
             meta,
             "Unknown: no Fidelity account history imported for this scope",
         )
-    covered = [
-        m for m in months if first.strftime("%Y-%m") <= m <= last.strftime("%Y-%m")
-    ]
+    first = min(lo for lo, _ in coverage.values())
+    last = max(hi for _, hi in coverage.values())
+
+    def covers(key: str, month: str) -> bool:
+        lo, hi = coverage[key]
+        return lo.strftime("%Y-%m") <= month <= hi.strftime("%Y-%m")
+
+    covered = [m for m in months if any(covers(k, m) for k in coverage)]
     sums: dict[str, dict[str, Decimal]] = defaultdict(dict)
     for acct, acct_type, trade_date, action, amount in rows:
-        key = (
-            str(acct)
-            if by_account
-            else ACCOUNT_TYPE_LABELS.get(str(acct_type), str(acct_type))
-        )
-        series = sums[key]
+        series = sums[series_key(acct, acct_type)]
         day = _day(trade_date)
         value = _dec(amount)
         if day is None or action not in INCOME_ACTIONS or value is None:
@@ -241,8 +257,8 @@ def income_monthly(
     for key in sorted(sums):
         y: list[float | None] = []
         for month in months:
-            if month not in covered:
-                y.append(None)  # unknown: outside the imported history
+            if key not in coverage or not covers(key, month):
+                y.append(None)  # unknown: outside this series' own history
                 continue
             amount_m = sums[key].get(month, Decimal(0))
             month_sums[month] += amount_m
