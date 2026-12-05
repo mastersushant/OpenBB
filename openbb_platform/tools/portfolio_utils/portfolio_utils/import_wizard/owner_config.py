@@ -190,6 +190,9 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         ("symbol", "replacements"),
         symbol=_SYMBOL,
         replacements={"type": "array", "items": _SYMBOL, "minItems": 1, "maxItems": 5},
+        # AC-15 (#1506): symbols the owner treats as substantially identical
+        # for the wash-sale preview (matched as whole symbols).
+        identical={"type": "array", "items": _SYMBOL, "maxItems": 10},
     ),
     "obligation": _obj(
         ("name", "amount"),
@@ -256,7 +259,12 @@ TOP_SCHEMA: dict[str, Any] = _obj(
 )
 
 # CSV document types -> the kind each row becomes.
-CSV_KINDS = {"holding_map_csv": "holding_map", "account_register_csv": "account"}
+CSV_KINDS = {
+    "holding_map_csv": "holding_map",
+    "account_register_csv": "account",
+    "tlh_replacements_csv": "tlh_replacement",  # #1506
+    "tax_inputs_csv": "tax_input",  # #1506 (gains_budget per year)
+}
 DEFAULT_HOUSEHOLD = "household"
 _DIGIT_RUN = re.compile(r"\d{5,}")
 _TRUE = ("true", "yes", "y", "1")

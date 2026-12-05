@@ -24,6 +24,7 @@ from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .fidelity_history import staged_summary as history_summary
 from .importers import DOC_TYPES, FACT_TABLES, HISTORY_TABLES, INSTITUTION_LABELS
 from .service import STEPS
+from .tax_lots import widgets_manifest_entries as tax_widget_entries
 
 CATEGORY = "Documents & Review"
 UPLOAD_PARAM = {
@@ -148,6 +149,16 @@ AS_OF_PARAM = {
     "type": "date",
     "value": None,
     "optional": True,
+}
+HOUSEHOLD_PARAM = {
+    "paramName": "household_id",
+    "label": "Household",
+    "description": "Household of the owner configuration (gains budget, TLH "
+    "map); a store with one configured household always uses it.",
+    "type": "text",
+    "value": "",
+    "optional": True,
+    "show": False,
 }
 GROUP_BY_PARAM = {
     "paramName": "group_by",
@@ -327,6 +338,11 @@ def widgets_manifest() -> dict[str, Any]:
         out[wid] = entry
     # Owner configuration readouts (#1493): Portfolio Manager widgets.
     out.update(config_widget_entries())
+    # Tax lots and harvesting (#1506): Portfolio Manager widgets.
+    tax = tax_widget_entries(
+        [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM, HOUSEHOLD_PARAM, GROUP_BY_PARAM]
+    )
+    out.update({wid: dict(spec, source="import-wizard") for wid, spec in tax.items()})
     return out
 
 

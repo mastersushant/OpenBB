@@ -464,6 +464,8 @@
   "pm_pr_compare",
   "pm_pr_models",
   "pm_pr_people",
-  "pm_pr_profiles"
+  "pm_pr_profiles",
+  "pm_tx_kpis",
+  "pm_tx_tlh"
  ]
 }

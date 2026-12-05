@@ -737,68 +737,9 @@ def pm_pf_bench(_: Params) -> dict[str, Any]:
 
 
 # === Tax Lots & Harvesting ===================================================
-@widget(
-    "pm_tx_kpis",
-    "Gains Budget",
-    "metric",
-    40,
-    4,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Realized short/long-term gains YTD, harvestable losses and the remaining "
-    "gains budget.",
-)
-def pm_tx_kpis(p: Params) -> list[dict[str, Any]]:
-    k = scale(p)
-    return [
-        metric("Realized ST gains YTD", money(1_240 * k, p)),
-        metric("Realized LT gains YTD", money(8_910 * k, p)),
-        metric("Harvestable losses", money(None if sparse(p) else 3_420 * k, p)),
-        metric("Gains budget left", money(15_000 - 10_150 * k, p)),
-    ]
-
-
-@widget(
-    "pm_tx_tlh",
-    "Harvest Candidates (preview only)",
-    "table",
-    40,
-    7,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Lots with unrealized losses, wash-sale flags and a replacement. Previews "
-    "only: nothing is sold.",
-    columns=[
-        col("lot", "Lot"),
-        col("symbol", "Symbol"),
-        col("loss", "Unrealized loss", "money"),
-        col("term", "Term"),
-        col("wash_sale", "Wash-sale check"),
-        col("replacement", "Replacement"),
-    ],
-)
-def pm_tx_tlh(p: Params) -> list[dict[str, Any]]:
-    if sparse(p):
-        return []
-    k = scale(p)
-    return [
-        {
-            "lot": "L-BND-002",
-            "symbol": "BND",
-            "loss": amt(-2_310 * k, p),
-            "term": "LT",
-            "wash_sale": "✅ clear (no buys ±30 days)",
-            "replacement": "AGG",
-        },
-        {
-            "lot": "L-VXUS-003",
-            "symbol": "VXUS",
-            "loss": amt(-1_110 * k, p),
-            "term": "ST",
-            "wash_sale": "⚠️ dividend reinvest in 401(k) within 30 days",
-            "replacement": "IXUS",
-        },
-    ]
+# pm_tx_kpis and pm_tx_tlh are real since #1506 (AC-15): served by the
+# import-wizard backend from imported lots, realized gains and activity plus
+# the owner's gains budget and TLH map (apps.REAL).
 
 
 # === Trading Accounts (walled off) ===========================================

@@ -846,3 +846,23 @@ def test_agent_metadata_log_line_reaches_the_container_log():
     before = len(package.handlers)
     app_module._configure_logging()  # noqa: SLF001  # idempotent
     assert len(package.handlers) == before >= 1
+
+
+def test_tax_widgets_are_real_and_follow_the_header(client):
+    """#1506 (AC-15): gains budget and harvest candidates are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    pm = client.get("/apps.json").json()[2]
+    layout = _layout(pm)
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in ("pm_tx_kpis", "pm_tx_tlh"):
+        assert wid not in REGISTRY  # no mock left
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        for param in ("owner", "account", "snapshot_date", "household_id"):
+            assert param in {p["paramName"] for p in served[wid]["params"]}
+        for param in ("household_id", "group_by"):
+            assert wid in groups[param]["widgetIds"], (wid, param)

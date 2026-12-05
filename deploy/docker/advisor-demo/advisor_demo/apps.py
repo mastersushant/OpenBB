@@ -145,6 +145,15 @@ REAL: dict[str, Real] = {
     "pm_pr_models": Real(IMPORT, 24, 8, CONFIG_PARAMS),
     "pm_pr_people": Real(IMPORT, 16, 8, CONFIG_PARAMS),
     "pm_bk_sleeves": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    # Tax lots and harvesting (#1506, AC-15): gains budget and harvest
+    # candidates (preview only) over imported lots, realized gains and
+    # activity plus the owner configuration's budget and TLH map.
+    "pm_tx_kpis": Real(
+        IMPORT, 40, 4, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
+    ),
+    "pm_tx_tlh": Real(
+        IMPORT, 40, 7, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
+    ),
 }
 
 # The owner-config widgets (#1493), in their Profiles & Models order.

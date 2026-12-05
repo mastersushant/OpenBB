@@ -20,7 +20,9 @@ Besides the wizard's own widgets, the app serves two advisor widgets over the
 accepted Fidelity history (#1495): ``GET /advisor/income/monthly``
 (``pm_pf_income``) and ``GET /advisor/equity_comp/vesting``
 (``adv_plan_vesting``), plus their ``/options/owners`` and
-``/options/accounts`` choices. They sit behind the same token gate.
+``/options/accounts`` choices. They sit behind the same token gate, as do
+the tax widgets (#1506): ``GET /pm/tax/gains_budget`` (``pm_tx_kpis``) and
+``GET /pm/tax/harvest_candidates`` (``pm_tx_tlh``), previews only.
 
 No access log, and the app logs ids, states, counts and hashes only.
 """
@@ -41,7 +43,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import IMPORTER_VERSION, advisor_reads
+from . import IMPORTER_VERSION, advisor_reads, tax_lots
 from .config_widgets import readout
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
@@ -278,6 +280,42 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
             owner=owner.strip(),
             account=account.strip(),
             as_of=advisor_reads.parse_as_of(snapshot_date),
+        )
+
+    # -- Tax lots and harvesting (#1506, AC-15); preview only ----------------
+    def tax_params(
+        owner: str, account: str, snapshot_date: str, household_id: str
+    ) -> dict[str, Any]:
+        return {
+            "owner": owner.strip(),
+            "account": account.strip(),
+            "as_of": advisor_reads.parse_as_of(snapshot_date),
+            "household": household_id.strip(),
+        }
+
+    @app.get("/pm/tax/gains_budget")
+    def tax_gains_budget(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        household_id: str = "",
+    ) -> list[dict[str, Any]]:
+        return tax_lots.gains_budget(
+            read_target(), **tax_params(owner, account, snapshot_date, household_id)
+        )
+
+    @app.get("/pm/tax/harvest_candidates")
+    def tax_harvest_candidates(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        household_id: str = "",
+        group_by: str = "",
+    ) -> list[dict[str, Any]]:
+        return tax_lots.harvest_candidates(
+            read_target(),
+            **tax_params(owner, account, snapshot_date, household_id),
+            group_by=group_by.strip(),
         )
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
