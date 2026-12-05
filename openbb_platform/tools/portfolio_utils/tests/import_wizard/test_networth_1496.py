@@ -240,7 +240,9 @@ def test_missing_month_carries_forward_flagged_stale(household: Wizard) -> None:
     # September: the brokerage had no snapshot yet (unknown, not zero)
     assert sep[BROKERAGE].status == "unknown" and sep[BROKERAGE].value is None
     assert sep[ROTH].value == 1.0  # its own older snapshot, never a global MAX
-    assert months[2].stale == 1 and months[0].unknown >= 1
+    # the Roth and the Home (valued 2025-01-01, carried forward) are stale
+    assert nov[HOME].status == "stale"
+    assert months[2].stale == 2 and months[0].unknown >= 1
 
 
 def test_per_account_latest_snapshot_not_one_global_max(household: Wizard) -> None:
@@ -439,3 +441,91 @@ def test_mortgage_counts_only_payments_already_due() -> None:
     assert line.value == pytest.approx(mortgage_balance(22), abs=0.01)
     networth._manual(line, terms, date(2024, 12, 31))  # before the first payment
     assert line.value == 300000.0
+
+
+# -- review fixes -------------------------------------------------------------------
+def test_unknown_sub_totals_are_unknown_not_zero(wizard: Wizard) -> None:
+    # F1: checking with no bank rows, card with no anchor, brokerage snapshot
+    accept_config(
+        wizard,
+        household_yaml(
+            accounts=[
+                account(BROKERAGE, "fidelity", "brokerage", "taxable"),
+                account(CHECKING, "bofa", "checking", "taxable"),
+                account(CARD, "bofa", "credit_card", "none", liability=True),
+            ],
+            manual=[],
+        ),
+    )
+    execute(
+        wizard,
+        "INSERT INTO Portfolio_Positions (snapshot_date, account_name, symbol, "
+        "current_value) VALUES (?, ?, ?, ?)",
+        [("2026-11-28", BROKERAGE, "VTI", 160000.0)],
+    )
+    execute(
+        wizard,
+        "INSERT INTO bank_transactions (institution, account_type, account_name, "
+        "posted_date, amount, running_balance, txn_fingerprint, source_file_sha256, "
+        "source_line, import_receipt_id, importer, importer_version) "
+        "VALUES ('bofa', 'credit_card', ?, '2026-11-10', '-200.00', NULL, 'c', "
+        "'sha', 1, 'r', 'bofa', '1')",
+        [(CARD,)],
+    )
+    result = networth.compute(wizard.target, AS_OF)
+    assert result.status == "partial"
+    assert result.liquid_cash is None and result.liabilities is None
+    assert result.invested == pytest.approx(160000.0)
+    cards = {c["label"]: c for c in networth.kpi_cards(result)}
+    assert cards["Liquid cash"]["value"] == "unknown"
+    assert cards["Liabilities"]["value"] == "unknown"
+    assert cards["Invested"]["value"] == pytest.approx(160000.0)
+    assert "Net worth (partial)" in cards
+
+
+def test_partial_sub_total_is_marked_on_its_own_kpi(wizard: Wizard) -> None:
+    # F1: one liquid account unknown, one known -> Liquid cash is partial
+    accept_config(
+        wizard,
+        household_yaml(
+            accounts=[
+                account(BROKERAGE, "fidelity", "brokerage", "taxable"),
+                account(CHECKING, "bofa", "checking", "taxable"),
+                account("Savings ****0007", "bofa", "savings", "taxable"),
+            ],
+            manual=[],
+        ),
+    )
+    seed_facts(wizard)
+    cards = {
+        c["label"]: c
+        for c in networth.kpi_cards(networth.compute(wizard.target, AS_OF))
+    }
+    assert cards["Liquid cash (partial)"]["value"] == pytest.approx(7400.50)
+    assert "Invested" in cards and "Invested (partial)" not in cards
+    assert "Liabilities" in cards  # no liabilities registered: a true empty sum
+
+
+def test_carried_forward_manual_balance_is_stale_in_history(wizard: Wizard) -> None:
+    # F2: a home value dated 2026-06-30 is stale at the 2026-11-30 month-end
+    home = {
+        "label": HOME,
+        "category": "asset",
+        "type": "home",
+        "balance": 500000.0,
+        "balance_date": "2026-06-30",
+        "cadence_days": 3660,
+    }
+    accept_config(wizard, household_yaml(accounts=[], manual=[home]))
+    months = networth.history(wizard.target, AS_OF, months=6)
+    june, nov = by_label(months[0])[HOME], by_label(months[-1])[HOME]
+    assert june.status == "fresh" and june.value == 500000.0
+    assert nov.status == "stale" and nov.value == 500000.0
+    assert months[-1].stale == 1
+
+
+def test_template_labels_carry_at_most_four_digits() -> None:
+    text = (TEMPLATES / "manual_balances.csv").read_text(encoding="utf-8")
+    for row in text.splitlines()[1:]:
+        label = row.split(",", 1)[0]
+        assert sum(ch.isdigit() for ch in label) <= 4, label

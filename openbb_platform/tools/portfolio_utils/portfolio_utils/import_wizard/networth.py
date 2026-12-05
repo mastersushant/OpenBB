@@ -95,6 +95,8 @@ class NetWorth:  # pylint: disable=too-many-instance-attributes
     liquid_cash: float | None = None
     invested: float | None = None
     liabilities: float | None = None
+    # per sub-total: "ok", "partial", "unknown" or "unavailable"
+    parts: dict[str, str] = field(default_factory=dict)
 
     def count(self, status: str) -> int:
         """Lines counted in net worth with this status."""
@@ -268,7 +270,9 @@ def _mortgage_owed(entry: dict[str, Any], at: date) -> float:
     )
 
 
-def _manual(line: Line, entry: dict[str, Any], at: date) -> None:
+def _manual(
+    line: Line, entry: dict[str, Any], at: date, start: date | None = None
+) -> None:
     if "loan_amount" in entry:
         line.value = _mortgage_owed(entry, at)
         line.status, line.data_date = FRESH, at.isoformat()
@@ -278,7 +282,8 @@ def _manual(line: Line, entry: dict[str, Any], at: date) -> None:
         return
     line.value, line.data_date = round(float(entry["balance"]), 2), day
     cadence = int(entry.get("cadence_days", MANUAL_CADENCE_DAYS))
-    line.status = _status(day, at, cadence, None)
+    # in the history a value dated before the month is carried forward: stale
+    line.status = _status(day, at, cadence, start)
 
 
 def _household(target: Any, wanted: str) -> str:
@@ -355,7 +360,7 @@ def _register_line(  # pylint: disable=too-many-arguments
         _deposit(line, bank, at, int(cadence), start)
     elif entry:
         line.source = "manual"
-        _manual(line, entry, at)
+        _manual(line, entry, at, start)
     else:
         expect_positions = str(inst) == "fidelity" or kind in INVESTED_TYPES
         failed = src.positions is None if expect_positions else src.bank is None
@@ -380,13 +385,24 @@ def _lines(target: Any, at: date, household: str, src: _Sources, start: date | N
             invested=bool(entry.get("invested", kind in INVESTED_TYPES)),
             in_net_worth=bool(entry.get("in_net_worth", True)),
         )
-        _manual(line, entry, at)
+        _manual(line, entry, at, start)
         lines.append(line)
     return lines, rows is not None
 
 
-def _total(lines: list[Line], keep: Any) -> float:
-    return round(sum(x.value or 0.0 for x in lines if keep(x)), 2)
+def _total(lines: list[Line], keep: Any) -> tuple[float | None, str]:
+    """Sub-total over the counted lines that ``keep`` selects, with its status.
+
+    No matching line is a true empty sum (0.0). Matching lines that are all
+    unknown give None, never 0; some unknown give a ``partial`` total.
+    """
+    matching = [x for x in lines if keep(x)]
+    known = [x.value for x in matching if x.value is not None]
+    if not known and matching:
+        down = any(x.status == UNAVAILABLE for x in matching)
+        return None, UNAVAILABLE if down else UNKNOWN
+    status = "ok" if len(known) == len(matching) else "partial"
+    return round(sum(known), 2), status
 
 
 def _summarise(result: NetWorth, register_ok: bool) -> NetWorth:
@@ -401,9 +417,15 @@ def _summarise(result: NetWorth, register_ok: bool) -> NetWorth:
         return result
     result.status = "ok" if len(known) == len(counted) else "partial"
     result.net_worth = round(sum(x.signed or 0.0 for x in known), 2)
-    result.liquid_cash = _total(known, lambda x: x.liquid and not x.is_liability)
-    result.invested = _total(known, lambda x: x.invested and not x.is_liability)
-    result.liabilities = _total(known, lambda x: x.is_liability)
+    result.liquid_cash, result.parts["liquid_cash"] = _total(
+        counted, lambda x: x.liquid and not x.is_liability
+    )
+    result.invested, result.parts["invested"] = _total(
+        counted, lambda x: x.invested and not x.is_liability
+    )
+    result.liabilities, result.parts["liabilities"] = _total(
+        counted, lambda x: x.is_liability
+    )
     return result
 
 
@@ -518,16 +540,27 @@ def kpi_cards(result: NetWorth) -> list[dict[str, Any]]:
     fallback = result.status if result.net_worth is None else None
     summary = _coverage_text(result) if result.lines else "no accounts configured"
 
-    def card(label: str, value: float | None, delta: str) -> dict[str, Any]:
-        shown: Any = fallback or value
+    def card(
+        label: str, value: float | None, delta: str, part: str = ""
+    ) -> dict[str, Any]:
+        status = result.parts.get(part, result.status) if part else result.status
+        shown: Any = fallback or (status if value is None else value)
+        if not fallback and status == "partial":
+            label += " (partial)"
         return {"label": label, "value": shown, "delta": delta, **meta}
 
-    head = "Net worth" + (" (partial)" if result.status == "partial" else "")
     return [
-        card(head, result.net_worth, summary),
-        card("Liquid cash", result.liquid_cash, "checking, savings, cash"),
-        card("Invested", result.invested, "brokerage and retirement"),
-        card("Liabilities", result.liabilities, "owed (cards, loans, mortgage)"),
+        card("Net worth", result.net_worth, summary),
+        card(
+            "Liquid cash", result.liquid_cash, "checking, savings, cash", "liquid_cash"
+        ),
+        card("Invested", result.invested, "brokerage and retirement", "invested"),
+        card(
+            "Liabilities",
+            result.liabilities,
+            "owed (cards, loans, mortgage)",
+            "liabilities",
+        ),
         {
             "label": "Savings rate (12m)",
             "value": UNKNOWN,
