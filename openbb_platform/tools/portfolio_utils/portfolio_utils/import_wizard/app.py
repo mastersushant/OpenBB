@@ -36,6 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import IMPORTER_VERSION
+from .config_widgets import readout
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
@@ -207,6 +208,17 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     @app.get("/w/quarantine")
     def quarantine_widget() -> list[dict[str, Any]]:
         return quarantine_rows(get_wizard().store.list_quarantine())
+
+    @app.get("/pm/config/{view}")
+    def config_view(view: str, request: Request) -> Any:
+        """Owner configuration readouts (#1493); the version in force at as_of."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return readout(get_wizard().target, view, params)
+        except KeyError as exc:
+            raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
 
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:

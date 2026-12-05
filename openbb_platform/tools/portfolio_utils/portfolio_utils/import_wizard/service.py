@@ -14,10 +14,11 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
-from . import IMPORTER_VERSION
+from . import IMPORTER_VERSION, config_store, owner_config
+from .config_store import ConfigPublishError
 from .importers import (
     BANK_TABLE,
     DOC_TYPES,
@@ -33,7 +34,7 @@ from .importers import (
 )
 from .publish import BANK_COLUMNS, PublishError, SqlTarget
 from .store import EvidenceStore, StoreError, check_upload_id, utc_now
-from .validate import Limits, safe_extension, validate
+from .validate import Limits, Validated, safe_extension, validate
 
 LOG = logging.getLogger("portfolio_utils.import_wizard")
 
@@ -199,6 +200,12 @@ class Wizard:
             state["importer"] = importer_name(state["institution"], "statement_pdf")
             state["counts"] = {"staged": 0}
             return self._ready(state)
+        if state["institution"] == owner_config.OWNER:
+            return self._stage_config(state, checked)
+        if checked.kind == "yaml":
+            return self._quarantine(
+                state, "extract", "YAML is accepted only for owner configuration"
+            )
         if state["doc_type"] == "statement_pdf":
             return self._quarantine(state, "extract", "statement type expects a PDF")
         ctx = Context(
@@ -236,6 +243,91 @@ class Wizard:
             ),
         }
         return self._ready(state)
+
+    def _config_household(self) -> str:
+        known = config_store.households(self.target)
+        return known[0] if len(known) == 1 else owner_config.DEFAULT_HOUSEHOLD
+
+    def _stage_config(self, state: dict[str, Any], checked: Validated) -> dict:
+        """Owner configuration (#1493): validate, diff against the newest version."""
+        ctx = Context(
+            institution=state["institution"],
+            doc_type=state["doc_type"],
+            as_of=date.fromisoformat(state["as_of"]) if state["as_of"] else None,
+        )
+        result = owner_config.extract_config(state["doc_type"], checked, ctx)
+        if result.problem:
+            return self._quarantine(state, "extract", result.problem)
+        cfg = dict(result.config)
+        new = [r.values for r in result.records]
+        try:
+            household = cfg.get("household") or self._config_household()
+            base_version, base = config_store.latest_items(self.target, household)
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("config target unavailable: %s", type(exc).__name__)
+            state["messages"].append(
+                "publish target unavailable: carried-over items not checked"
+            )
+            household = cfg.get("household") or owner_config.DEFAULT_HOUSEHOLD
+            base_version, base = None, []
+        problem = owner_config.check_merged(
+            owner_config.merge(base, cfg["covered"], new)
+        )
+        if problem:
+            return self._quarantine(state, "extract", problem)
+        status, removed = owner_config.diff(base, cfg["covered"], new)
+        for rec, flag in zip(result.records, status):
+            rec.flags.insert(0, (flag, f"{flag} compared with the current version"))
+        if not cfg.get("as_of"):
+            cfg["as_of"] = datetime.now(timezone.utc).date().isoformat()
+            state["messages"].append("as-of not given: the upload date applies")
+        if "review_every_days" not in cfg and base_version:
+            cfg["review_every_days"] = base_version.get("review_every_days")
+        if removed:
+            state["messages"].append(f"{removed} items removed from the covered kinds")
+        state["importer"] = result.importer
+        state["config"] = {
+            "household": household,
+            "as_of": cfg["as_of"],
+            "review_every_days": cfg.get("review_every_days"),
+            "covered": cfg["covered"],
+        }
+        state["records"] = [
+            {
+                "line": r.line,
+                "source": r.source,
+                "table": r.table,
+                "values": r.values,
+                "flags": [list(f) for f in r.flags],
+            }
+            for r in result.records
+        ]
+        state["counts"] = {
+            "staged": len(result.records),
+            "skipped_rows": result.skipped_rows,
+            **{k: status.count(k) for k in ("new", "changed", "unchanged")},
+            "removed": removed,
+        }
+        return self._ready(state)
+
+    def _publish_config(self, state: dict[str, Any], receipt_id: str) -> dict:
+        cfg = state["config"]
+        try:
+            return config_store.publish_config(
+                self.target,
+                household=cfg["household"],
+                as_of=cfg["as_of"],
+                review_every_days=cfg.get("review_every_days"),
+                covered=cfg["covered"],
+                new_items=[r["values"] for r in state["records"]],
+                receipt_id=receipt_id,
+                source_sha256=state["sha256"],
+            )
+        except ConfigPublishError as exc:
+            state["messages"].append(str(exc))
+            self.store.save_state(state)
+            LOG.error("upload %s config publish failed", state["upload_id"])
+            raise WizardError(str(exc)) from exc
 
     def _ready(self, state: dict[str, Any]) -> dict[str, Any]:
         state.update(state="blocked", step="preview")
@@ -338,16 +430,10 @@ class Wizard:
                     upload_id, state["sha256"], state["ext"]
                 )
                 return self._complete(state, receipt_id, existing)
-            positions, bank = self._publishable(state, receipt_id)
-            try:
-                counts = self.target.publish(
-                    positions, bank, [tuple(x) for x in state.get("owner_links", [])]
-                )
-            except PublishError as exc:
-                state["messages"].append(str(exc))
-                self.store.save_state(state)
-                LOG.error("upload %s publish failed", upload_id)
-                raise WizardError(str(exc)) from exc
+            if state.get("config"):
+                counts = self._publish_config(state, receipt_id)
+            else:
+                counts = self._publish_facts(state, receipt_id)
             # Receipt before moving the original: if anything fails after the
             # commit, the retry re-publishes nothing (rows are skipped as
             # already present) and then writes the receipt.
@@ -359,6 +445,18 @@ class Wizard:
                 upload_id, state["sha256"], state["ext"]
             )
             return self._complete(state, receipt_id, receipt)
+
+    def _publish_facts(self, state: dict[str, Any], receipt_id: str) -> dict:
+        positions, bank = self._publishable(state, receipt_id)
+        try:
+            return self.target.publish(
+                positions, bank, [tuple(x) for x in state.get("owner_links", [])]
+            )
+        except PublishError as exc:
+            state["messages"].append(str(exc))
+            self.store.save_state(state)
+            LOG.error("upload %s publish failed", state["upload_id"])
+            raise WizardError(str(exc)) from exc
 
     def _publishable(
         self, state: dict[str, Any], receipt_id: str
@@ -394,9 +492,15 @@ class Wizard:
         original: str,
     ) -> dict[str, Any]:
         dates = sorted(
-            str(r["values"].get("posted_date") or r["values"].get("snapshot_date"))[:10]
-            for r in state["records"]
+            d
+            for d in (
+                str(v.get("posted_date") or v.get("snapshot_date") or "")[:10]
+                for v in (r["values"] for r in state["records"])
+            )
+            if d
         )
+        if state.get("config"):
+            dates = [state["config"]["as_of"]]
         return {
             "receipt_id": receipt_id,
             "upload_id": state["upload_id"],

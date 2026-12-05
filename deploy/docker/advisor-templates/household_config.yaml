@@ -1,0 +1,116 @@
+# Owner configuration template (#1493 AC-02), schema_version 1.
+#
+# Upload through the import wizard: Document Import -> "Owner · Household
+# configuration (YAML)". The wizard validates the file strictly, shows a
+# preview (new / changed / unchanged / removed items) and, on Accept, publishes
+# a new configuration VERSION with a receipt. Nothing is ever edited in place.
+#
+# Rules:
+# * Unknown keys, unknown sections or a different schema_version are quarantined.
+# * Percentages are 0-100. A profile mix, each model's weights, and the
+#   target bands of one dimension must each sum to 100, else quarantine.
+# * Members are ROLES ONLY (Owner, Spouse, Partner, Co-owner, Joint, Child,
+#   Dependent, Trust, Beneficiary, Other), optionally numbered (`ordinal: 2`
+#   -> "Child 2"). Never put a person's name anywhere in this file.
+# * Account labels keep at most the last 4 digits ("Brokerage ****1234").
+#   Longer digit runs are masked on import.
+# * A section you include REPLACES that kind in the new version; a section you
+#   leave out is carried over from the previous version. An empty list
+#   (`watchlist: []`) clears that kind.
+# * as_of is the date this configuration takes effect. Widgets show the
+#   version in force at the header's as-of date.
+# * The account register can also be uploaded on its own as
+#   account_register.csv, and the holding map as holding_map.csv.
+schema_version: 1
+household: household          # a short id (lowercase, digits, - or _), not a name
+as_of: 2026-01-01
+review_every_days: 365        # after this many days a version reads as "stale"
+
+members:
+  - role: Owner
+  - role: Spouse
+  - role: Joint
+
+# Account register (shared with AC-01 #1492). type and institution are short ids.
+# tax_type: taxable | tax_deferred | tax_free | hsa | education | none
+accounts:
+  - label: "Brokerage ****0001"
+    institution: fidelity
+    type: brokerage
+    tax_type: taxable
+    owner_role: Owner
+    is_liability: false
+    in_net_worth: true
+    cadence_days: 30
+    goal: Retirement
+  - label: "Checking ****0002"
+    institution: bofa
+    type: checking
+    tax_type: taxable
+    owner_role: Joint
+    is_liability: false
+    in_net_worth: true
+    cadence_days: 7
+
+goals:
+  - name: Retirement
+    priority: 1
+    member_roles: [Owner, Spouse]
+    profile: Balanced
+  - name: Near-term goals
+    priority: 2
+    target_date: 2028-06-30
+    profile: Conservative
+
+profiles:
+  - name: Conservative
+    mix: {equity: 30, bonds: 60, cash: 10}
+    max_drawdown_pct: 12
+  - name: Balanced
+    mix: {equity: 60, bonds: 35, cash: 5}
+    max_drawdown_pct: 22
+
+models:
+  - name: Core 60/40
+    expense_ratio_pct: 0.04
+    weights: {VTI: 40, VXUS: 20, BND: 40}
+  - name: Capital preservation
+    weights: {BND: 70, CASH: 30}
+
+# dimension: goal | sleeve | account | tag (the Portfolio Manager Group-by pivot)
+buckets:
+  - name: Retirement
+    dimension: goal
+    profile: Balanced
+    model: Core 60/40
+    member_role: Owner
+  - name: Near-term goals
+    dimension: goal
+    profile: Conservative
+    model: Capital preservation
+    member_role: Joint
+
+sleeves:
+  - name: Core equity
+    mandate: Broad market beta
+    model: Core 60/40
+    rebalance_rule: 5 pp band
+    band_pp: 5
+
+# Target weight per bucket of one dimension (sums to 100) and its drift band.
+target_bands:
+  - dimension: goal
+    bucket: Retirement
+    target_pct: 80
+    band_pp: 5
+  - dimension: goal
+    bucket: Near-term goals
+    target_pct: 20
+    band_pp: 5
+
+# Optional sections (schema v1; their owning components may extend them):
+# holding_map:      [{symbol, account?, goal?, sleeve?, tag?, asset_class?}]
+# watchlist:        [{symbol, note?}]
+# tlh_replacements: [{symbol, replacements: [symbol, ...]}]
+# obligations:      [{name, amount, due_date?, cadence?, member_role?}]
+# tax_inputs:       [{year, field, value}]

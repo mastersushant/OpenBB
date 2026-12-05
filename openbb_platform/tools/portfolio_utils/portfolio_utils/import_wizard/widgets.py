@@ -20,6 +20,7 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
 from .service import STEPS
 
@@ -76,7 +77,7 @@ UPLOAD_FORM = {
         },
         {
             "paramName": "file",
-            "label": "File (.csv, .xlsx, .zip, .pdf; max 10 MB)",
+            "label": "File (.csv, .xlsx, .zip, .pdf, .yaml; max 10 MB)",
             "type": "text",
             "roles": ["importFile"],
         },
@@ -234,6 +235,8 @@ def widgets_manifest() -> dict[str, Any]:
             spec, category=CATEGORY, subCategory="Import", source="import-wizard"
         )
         out[wid] = entry
+    # Owner configuration readouts (#1493): Portfolio Manager widgets.
+    out.update(config_widget_entries())
     return out
 
 
@@ -413,6 +416,8 @@ def render_wizard(states: list[dict[str, Any]], selected: dict[str, Any] | None)
 
 
 def _staged_summary(values: dict[str, Any]) -> tuple[str, Any]:
+    if "kind" in values and "payload" in values:  # owner configuration item
+        return f'{values["kind"]} · {values["key"]}', None
     if "symbol" in values:
         text = (
             f'{values["account_name"]} · {values["symbol"]} · qty {values["quantity"]}'
