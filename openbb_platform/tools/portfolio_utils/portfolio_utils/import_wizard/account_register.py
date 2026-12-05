@@ -35,7 +35,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import masking
+from .masking import is_masked_ok, mask_label
 
 TABLE = "advisor_account_register"
 
@@ -70,19 +70,22 @@ _TRUE = frozenset({"1", "true", "yes", "y"})
 _FALSE = frozenset({"0", "false", "no", "n"})
 MAX_CADENCE_DAYS = 400
 MAX_ROWS = 500
-# Masking is the shared AC-02 helper (``masking.py``): at most the last four
-# digits, counted over the whole label so separators cannot hide a number.
-MAX_LABEL_DIGITS = masking.MAX_LABEL_DIGITS
+# Labels are masked by the shared helper (AC-02 ``masking.py``): at most the
+# last four numerals over the whole label, so separators cannot hide a number.
+label_is_masked = is_masked_ok
+safe_label = mask_label
 
-
-def label_is_masked(label: str) -> bool:
-    """Return True when ``label`` carries at most 4 digits in total."""
-    return masking.is_masked_ok(label)
-
-
-def safe_label(label: str) -> str:
-    """``label`` unchanged when masked, else ``Account (****NNNN)`` (last 4 digits)."""
-    return masking.mask_label(label)
+# The shared template (``account_register.csv``) is also imported into the AC-02
+# owner-config store, which names the type column ``type`` and capitalises roles.
+COLUMN_ALIASES = {"type": "account_type"}
+ROLE_ALIASES = {
+    "owner": "primary",
+    "partner": "spouse",
+    "co-owner": "joint",
+    "child": "dependent",
+    "trust": "other",
+    "beneficiary": "other",
+}
 
 
 DDL_MYSQL = f"""
@@ -124,11 +127,16 @@ def _flag(raw: str) -> bool | None:
     return None
 
 
+def _column(name: str | None) -> str:
+    key = (name or "").strip().lower()
+    return COLUMN_ALIASES.get(key, key)
+
+
 def parse_register(text: str) -> RegisterResult:
     """Validate register CSV text. Never echoes cell values in errors."""
     result = RegisterResult()
     reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-    header = [(h or "").strip().lower() for h in (reader.fieldnames or [])]
+    header = [_column(h) for h in (reader.fieldnames or [])]
     missing = [c for c in COLUMNS if c not in header]
     if missing:
         result.errors.append((1, f"missing column(s): {', '.join(missing)}"))
@@ -141,7 +149,9 @@ def parse_register(text: str) -> RegisterResult:
         if raw.get(None):  # DictReader keys cells beyond the header under None
             result.errors.append((line, "too many columns"))
             continue
-        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
+        row = {_column(k): (v or "").strip() for k, v in raw.items()}
+        role = row.get("owner_role", "").lower()
+        row["owner_role"] = ROLE_ALIASES.get(role, role)
         if not any(row.values()):
             continue
         problems = _row_problems(row)

@@ -536,12 +536,12 @@ class Wizard:
             "tables": counts,
             "row_counts": dict(state["counts"]),
             "period": period,
-            # Owner-config records (#1493) carry no account_name; skip them.
+            # Config uploads (#1493) carry no account_name; facts always do.
             "accounts": sorted(
                 {
-                    r["values"]["account_name"]
+                    str(r["values"]["account_name"])
                     for r in state["records"]
-                    if "account_name" in r["values"]
+                    if r["values"].get("account_name")
                 }
             ),
             "reconciliation": state.get("reconciliation") or {},

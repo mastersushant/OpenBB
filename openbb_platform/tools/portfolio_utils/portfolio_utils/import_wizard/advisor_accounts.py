@@ -24,6 +24,7 @@ from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from . import config_store
 from .account_register import COLUMNS, TABLE, label_is_masked, safe_label
 from .importers import BANK_TABLE, FACT_TABLES, POSITIONS_TABLE
 from .publish import SqlTarget
@@ -83,11 +84,69 @@ def _query(target: SqlTarget, sql: str, params: tuple = ()) -> list[tuple] | Non
         return None
 
 
-def load_snapshot(target: SqlTarget, as_of: date, account: str = "") -> Snapshot:
+LIABILITY_TYPES = frozenset({"credit_card", "loan", "mortgage"})
+DEFAULT_CADENCE_DAYS = 30
+
+
+def _config_accounts(
+    target: SqlTarget, as_of: date, household: str = ""
+) -> list[tuple] | None:
+    """Register rows from the AC-02 owner-config store, or ``None`` if it has none.
+
+    The household is the one asked for, else the only one configured. Optional
+    flags default from the account type (cards, loans and mortgages are
+    liabilities; every account counts toward net worth unless it says not to).
+    """
+    try:
+        known = config_store.households(target)
+        pick = household if household in known else ""
+        if not pick and len(known) == 1:
+            pick = known[0]
+        if not pick:
+            return None
+        found = config_store.items_in_force(target, pick, as_of.isoformat(), "account")
+    except Exception as exc:  # pylint: disable=broad-except
+        LOG.info("advisor accounts: config store unreadable (%s)", type(exc).__name__)
+        return None
+    rows: list[tuple] = []
+    for item in found:
+        p = item["payload"]
+        kind = str(p.get("type", "other"))
+        rows.append(
+            (
+                str(p.get("label", "")),
+                str(p.get("institution", "")),
+                kind,
+                str(p.get("tax_type", "none")),
+                str(p.get("owner_role", "")),
+                bool(p.get("is_liability", kind in LIABILITY_TYPES)),
+                bool(p.get("in_net_worth", True)),
+                int(p.get("cadence_days", DEFAULT_CADENCE_DAYS)),
+            )
+        )
+    return sorted(rows) or None
+
+
+def register_rows(
+    target: SqlTarget, as_of: date, household: str = ""
+) -> list[tuple] | None:
+    """Register rows (``COLUMNS`` order): the owner-config store, else the table.
+
+    ``None`` means the register cannot be read (never an empty register).
+    """
+    rows = _config_accounts(target, as_of, household)
+    if rows is not None:
+        return rows
+    cols = ", ".join(COLUMNS)
+    return _query(target, f"SELECT {cols} FROM {TABLE} ORDER BY label")  # noqa: S608
+
+
+def load_snapshot(
+    target: SqlTarget, as_of: date, account: str = "", household: str = ""
+) -> Snapshot:
     """Read the register and the latest data date per account at ``as_of``."""
     snap = Snapshot(as_of=as_of)
-    cols = ", ".join(COLUMNS)
-    rows = _query(target, f"SELECT {cols} FROM {TABLE} ORDER BY label")  # noqa: S608
+    rows = register_rows(target, as_of, household)
     if rows is None:
         snap.register_ok = False
         return snap

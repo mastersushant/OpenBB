@@ -355,12 +355,12 @@ def test_partial_csv_upload_carries_other_kinds(wizard: Wizard) -> None:
 
 def test_account_register_csv_feeds_account_items(wizard: Wizard) -> None:
     wizard.accept(upload(wizard, config_bytes())["upload_id"])
-    data = (TEMPLATES / "owner_config_accounts.csv").read_bytes()
+    data = (TEMPLATES / "account_register.csv").read_bytes()
     state = upload(
         wizard,
         data,
         "account_register_csv",
-        "owner_config_accounts.csv",
+        "account_register.csv",
         as_of=date(2026, 3, 1),
     )
     assert state["state"] == "blocked", state.get("reason")

@@ -128,7 +128,7 @@ def seed(wizard: Wizard, ending: str = "2,850.00") -> dict:
 # -- register ----------------------------------------------------------------
 def test_template_parses_and_register_rejects_bad_rows() -> None:
     parsed = account_register.parse_register(TEMPLATE.read_text(encoding="utf-8"))
-    assert len(parsed.rows) == 3 and not parsed.errors
+    assert len(parsed.rows) == 4 and not parsed.errors
     assert {r["account_type"] for r in parsed.rows} >= {"brokerage", "credit_card"}
     bad = (
         "label,institution,account_type,tax_type,owner_role,is_liability,in_net_worth,cadence_days\n"
@@ -159,7 +159,7 @@ def test_register_cli_dry_run_changes_nothing(capsys) -> None:
         "dry run" in out
         and "CREATE TABLE IF NOT EXISTS advisor_account_register" in out
     )
-    assert "valid: 3" in out
+    assert "valid: 4" in out
 
 
 # -- token gate --------------------------------------------------------------
@@ -471,3 +471,22 @@ def test_statement_period_is_used_and_empty_period_is_unavailable(env) -> None:
     }
     out = advisor_accounts.reconcile_receipt(wizard.target, broken)
     assert out["status"] == advisor_accounts.UNAVAILABLE
+
+
+def test_register_reads_the_owner_config_store_when_configured(env) -> None:
+    wizard, _client = env
+    load_register(wizard)  # legacy table rows must be ignored once a config exists
+    data = (FIX / "household_config_synthetic.yaml").read_bytes()
+    upload_id = wizard.submit(
+        UploadRequest(
+            institution="owner", doc_type="config_yaml", filename="c.yaml", data=data
+        )
+    )
+    assert wizard.process(upload_id)["state"] == "blocked"
+    wizard.accept(upload_id)
+    rows = advisor_accounts.register_rows(wizard.target, date(2026, 3, 1))
+    assert rows and {r[0] for r in rows} >= {"Brokerage ****0001", "Checking ****0002"}
+    assert not {r[0] for r in rows} & {"Synth Brokerage (****0001)"}
+    # before the config's as_of nothing is in force: fall back to the table
+    early = advisor_accounts.register_rows(wizard.target, date(2025, 1, 1))
+    assert early and {r[0] for r in early} >= {"Synth Brokerage (****0001)"}
