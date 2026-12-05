@@ -433,7 +433,8 @@
         "/portfolio/positions",
         "/portfolio/allocation",
         "/portfolio/cost_basis",
-        "/portfolio/tax_summary"
+        "/portfolio/tax_summary",
+        "/portfolio/get_snapshot_dates"
       ],
       "disposition": "restricted",
       "access_class": "private_portfolio_read",
