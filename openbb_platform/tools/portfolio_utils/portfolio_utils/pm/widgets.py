@@ -36,6 +36,8 @@ from typing import Any
 
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
+from . import drift
+from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
     DIMENSION_LABELS,
@@ -228,6 +230,80 @@ ROLLUP_WIDGETS: dict[str, dict[str, Any]] = {
         GROUP_COLS + [_col("symbols", "Holdings", width=240)],
     ),
 }
+# Allocation, drift and asset location (#1501, AC-10), served by pm.drift.
+ALLOC = "Portfolio Manager · Allocation & Drift"
+PLANS = "Plans & Goals"
+NO_PIVOT = [p for p in PARAMS if p["paramName"] != "group_by"]
+_CLASS_DEFS = [_money(c, c.capitalize()) for c in COLUMNS] + [
+    _money("total", "Total"),
+    _col("unknown_values", "Unknown values", cellDataType="number"),
+    _col("classification", "Classification", width=110),
+]
+_DRIFT_DEFS = [
+    _col("group", "Group"),
+    _pct("actual", "Actual"),
+    _pct("target", "Target"),
+    _col("drift_pp", "Drift (pp)", cellDataType="number"),
+    _col("band_pp", "Band ± (pp)", cellDataType="number"),
+    _col("band_source", "Band source", width=100),
+    _col("band_status", "Drift status", width=110),
+]
+DRIFT_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_ov_drift": _spec(
+        "Drift Alerts",
+        "Each bucket of the Group-by pivot against its target band (owner band, "
+        "or ±5 pp labelled default): out of band first, largest drift first.",
+        "table",
+        "drift",
+        (22, 8),
+        OVERVIEW,
+        _DRIFT_DEFS,
+    ),
+    "pm_al_matrix": _spec(
+        "Allocation Matrix (pivot × asset class)",
+        "Market value per Group-by bucket and asset class; funds nobody "
+        "classified are 'unclassified'. Rows sum to the Total row.",
+        "table",
+        "allocation_matrix",
+        (40, 9),
+        ALLOC,
+        [_col("group", "Group")] + _CLASS_DEFS,
+    ),
+    "pm_al_bands": _spec(
+        "Drift vs Band",
+        "Drift (pp) of each Group-by bucket against its band (owner band or "
+        "the ±5 pp default).",
+        "chart",
+        "drift_bands",
+        (16, 12),
+        ALLOC,
+    ),
+    "pm_bk_location": _spec(
+        "Asset Location (account/tax × asset class)",
+        "Market value per account tax bucket and asset class, for tax-aware "
+        "asset location. Rows sum to the Total row.",
+        "table",
+        "asset_location",
+        (40, 12),
+        BUCKETS,
+        [_col("tax_bucket", "Account / tax bucket")] + _CLASS_DEFS,
+        params=NO_PIVOT,
+    ),
+    "adv_plan_drift": dict(
+        _spec(
+            "Target Allocation & Drift",
+            "Household asset-class mix vs the owner's asset-class targets; drift "
+            "beyond the band (default ±5 pp) is flagged.",
+            "chart",
+            "target_drift",
+            (16, 10),
+            PLANS,
+            params=NO_PIVOT,
+        ),
+        endpoint="advisor/target_drift",
+    ),
+}
+
 VIEWS = (
     "kpis",
     "sunburst",
@@ -242,10 +318,17 @@ VIEWS = (
 
 def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
     """Manifest entries for the import-wizard backend's widgets.json."""
-    return {
+    out = {
         wid: dict(spec, category=CATEGORY, source="pm-rollup")
         for wid, spec in ROLLUP_WIDGETS.items()
     }
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-drift")
+            for wid, spec in DRIFT_WIDGETS.items()
+        }
+    )
+    return out
 
 
 def _as_of(value: str) -> str:
@@ -437,6 +520,8 @@ _RENDER: dict[str, Callable[[Rollup, dict[str, str]], Any]] = {
 
 def render(target: Any, view: str, params: dict[str, str]) -> Any:
     """Output of one view. KeyError: unknown view; ValueError: bad params."""
+    if view in drift.VIEWS:
+        return drift.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     result = compute(

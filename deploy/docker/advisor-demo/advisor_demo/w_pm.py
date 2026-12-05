@@ -73,7 +73,6 @@ TARGETS: dict[str, dict[str, float]] = {
     "tag": {"core": 0.68, "satellite": 0.10, "income": 0.16, "employer": 0.06},
 }
 BAND = 0.05  # +/- drift band, fraction of managed assets
-ASSET_CLASSES = ("US equity", "Intl equity", "Bonds", "Balanced fund")
 
 
 def _dim(p: Params) -> str:
@@ -148,29 +147,9 @@ def _drift(p: Params) -> list[dict[str, Any]]:
 # === Overview ================================================================
 # Real since #1500 (AC-09): pm_ov_kpis, pm_ov_sunburst and pm_ov_groups are
 # served from the bucket rollup engine by the Document Import backend (/pm/*).
-DRIFT_COLS = [
-    col("group", "Group"),
-    col("actual", "Actual", "pct"),
-    col("target", "Target", "pct"),
-    col("drift_pp", "Drift (pp)", "num"),
-    col("band_pp", "Band ± (pp)", "num"),
-    col("status", "Status"),
-]
 
 
-@widget(
-    "pm_ov_drift",
-    "Drift Alerts",
-    "table",
-    22,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Groups whose weight is outside the ±5 pp drift band, largest first.",
-    columns=DRIFT_COLS,
-)
-def pm_ov_drift(p: Params) -> list[dict[str, Any]]:
-    return _drift(p)
+# pm_ov_drift is real since #1501 (AC-10): Document Import backend, /pm/drift.
 
 
 @widget(
@@ -229,29 +208,7 @@ def pm_bk_fan(p: Params) -> dict[str, Any]:
     return figure(traces, "Retirement bucket projection (USD, synthetic)")
 
 
-@widget(
-    "pm_bk_location",
-    "Asset Location (account/tax × asset class)",
-    "table",
-    40,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Where each asset class sits by account/tax bucket, for tax-aware location.",
-    columns=[col("tax", "Account / tax bucket")]
-    + [col(a.lower().replace(" ", "_"), a, "money") for a in ASSET_CLASSES],
-)
-def pm_bk_location(p: Params) -> list[dict[str, Any]]:
-    grid: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    for r in _holdings(p):
-        grid[r["tax"]][r["asset"]] += r["value"]
-    return [
-        {
-            "tax": t,
-            **{a.lower().replace(" ", "_"): amt(row[a], p) for a in ASSET_CLASSES},
-        }
-        for t, row in sorted(grid.items())
-    ]
+# pm_bk_location is real since #1501 (AC-10): /pm/asset_location.
 
 
 # === Profiles & Models ======================================================
@@ -261,54 +218,8 @@ def pm_bk_location(p: Params) -> list[dict[str, Any]]:
 
 
 # === Allocation & Drift ======================================================
-@widget(
-    "pm_al_matrix",
-    "Allocation Matrix (pivot × asset class)",
-    "table",
-    40,
-    9,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Rows follow the header's Group-by pivot; columns are asset classes.",
-    columns=[col("group", "Group")]
-    + [col(a.lower().replace(" ", "_"), a, "money") for a in ASSET_CLASSES]
-    + [col("total", "Total", "money")],
-)
-def pm_al_matrix(p: Params) -> list[dict[str, Any]]:
-    dim = _dim(p)
-    grid: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    for r in _holdings(p):
-        grid[_key(r, dim)][r["asset"]] += r["value"]
-    return [
-        {
-            "group": g,
-            **{a.lower().replace(" ", "_"): amt(row[a], p) for a in ASSET_CLASSES},
-            "total": amt(sum(row.values()), p),
-        }
-        for g, row in sorted(grid.items())
-    ]
-
-
-@widget(
-    "pm_al_bands",
-    "Drift vs Band",
-    "chart",
-    16,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Drift of each group against its ±5 pp band.",
-)
-def pm_al_bands(p: Params) -> dict[str, Any]:
-    d = _drift(p)
-    trace = {
-        "type": "bar",
-        "orientation": "h",
-        "y": [r["group"] for r in d],
-        "x": [r["drift_pp"] for r in d],
-        "name": "Drift (pp)",
-    }
-    return figure([trace], "Drift (pp); band ±5", xaxis={"ticksuffix": " pp"})
+# Real since #1501 (AC-10): pm_al_matrix (/pm/allocation_matrix) and
+# pm_al_bands (/pm/drift_bands), Document Import backend.
 
 
 @widget(

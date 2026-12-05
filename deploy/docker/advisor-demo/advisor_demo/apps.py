@@ -150,6 +150,12 @@ REAL: dict[str, Real] = {
     "pm_bk_detail": Real(IMPORT, 26, 18, ROLLUP_PARAMS),
     "pm_bk_holdings": Real(IMPORT, 20, 12, ROLLUP_PARAMS),
     "pm_bk_tags": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
+    # Allocation, drift and asset location (#1501, AC-10), same backend.
+    "pm_ov_drift": Real(IMPORT, 22, 8, ROLLUP_PARAMS),
+    "pm_al_matrix": Real(IMPORT, 40, 9, ROLLUP_PARAMS),
+    "pm_al_bands": Real(IMPORT, 16, 12, ROLLUP_PARAMS),
+    "pm_bk_location": Real(IMPORT, 40, 12, ROLLUP_PARAMS[:3]),
+    "adv_plan_drift": Real(IMPORT, 16, 10, ROLLUP_PARAMS[:3]),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -167,6 +173,15 @@ ROLLUP_WIDGETS = (
     "pm_bk_detail",
     "pm_bk_holdings",
     "pm_bk_tags",
+)
+
+# The allocation and drift widgets (#1501), in their app order.
+DRIFT_WIDGETS = (
+    "pm_ov_drift",
+    "pm_al_matrix",
+    "pm_al_bands",
+    "pm_bk_location",
+    "adv_plan_drift",
 )
 
 # The owner-config widgets (#1493), in their Profiles & Models order.

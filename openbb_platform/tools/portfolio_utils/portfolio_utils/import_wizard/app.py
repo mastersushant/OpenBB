@@ -291,6 +291,15 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(422, {"message": str(exc)}) from exc
 
+    @app.get("/advisor/target_drift")
+    def target_drift_view(request: Request) -> Any:
+        """Household asset-class mix vs the owner's targets (#1501, AC-10)."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, "target_drift", params)
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:
         return duplicate_rows(get_wizard().store.list_states())

@@ -288,12 +288,13 @@ def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
     # Trading Accounts never pivots with the long-term buckets.
     assert not walled & set(group["widgetIds"])
     pm_mocks = {w for w in _layout(pm) if w.startswith("pm_") and w not in walled}
-    assert pm_mocks - {"pm_pr_profiles", "pm_pr_models"} <= set(group["widgetIds"])
-    # Mocks honour the pivot (the bucket list itself is real since #1500).
-    matrix = client.get("/w/pm_al_matrix", params={"group_by": "tag"}).json()
-    assert {r["group"] for r in matrix} >= {"core", "satellite"}
-    by_tax = client.get("/w/pm_al_matrix", params={"group_by": "account"}).json()
-    assert {r["group"] for r in by_tax} >= {"Taxable", "Tax-deferred"}
+    # Asset location is always on the account/tax pivot (#1501).
+    fixed = {"pm_pr_profiles", "pm_pr_models", "pm_bk_location"}
+    assert pm_mocks - fixed <= set(group["widgetIds"])
+    # Mocks honour the pivot (the matrix itself is real since #1501).
+    by_tag = client.get("/w/pm_ov_actions", params={"group_by": "tag"}).json()
+    by_goal = client.get("/w/pm_ov_actions", params={"group_by": "goal"}).json()
+    assert by_tag != by_goal
 
 
 def test_trading_accounts_are_walled_off_and_read_only(client, manifest):
@@ -790,6 +791,31 @@ def test_rollup_widgets_are_real_and_follow_the_header(client):
         names = {p["paramName"] for p in served[wid]["params"]}
         for param in ("household_id", "account_scope", "as_of", "group_by"):
             assert param in names and wid in groups[param]["widgetIds"], (wid, param)
+
+
+def test_drift_widgets_are_real_and_follow_the_header(client):
+    """#1501 (AC-10): allocation, drift and asset location are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.DRIFT_WIDGETS) & set(REGISTRY)  # no mock left here
+    layouts = [_layout(a) for a in client.get("/apps.json").json()]
+    groups = [
+        {g.get("paramName"): g for g in a["groups"]}
+        for a in client.get("/apps.json").json()
+    ]
+    for wid in apps.DRIFT_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        assert set(apps.REAL[wid].params) <= names, wid
+        (n,) = [i for i, layout in enumerate(layouts) if wid in layout]
+        for param in apps.REAL[wid].params:
+            assert wid in groups[n][param]["widgetIds"], (wid, param)
 
 
 def test_agent_never_requests_the_import_preview():
