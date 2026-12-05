@@ -81,6 +81,9 @@ REAL: dict[str, Real] = {
     "portfolio_tax_summary": Real(PORTFOLIO, 40, 12, (OWNER,)),
     "portfolio_performance": Real(PORTFOLIO, 20, 15, (OWNER,)),
     "portfolio_snapshots": Real(PORTFOLIO, 40, 12),
+    # Bank cash flow and obligations from bank_transactions (#1497, AC-06).
+    "adv_ov_cashflow": Real(PORTFOLIO, 20, 10, (OWNER, SNAPSHOT)),
+    "adv_ov_obligations": Real(PORTFOLIO, 26, 8, (OWNER, SNAPSHOT)),
     "espp_purchases": Real(PORTFOLIO, 40, 15),
     "stock_fundamentals": Real(PORTFOLIO, 20, 14, (EP_SYMBOL,)),
     "stock_valuation": Real(PORTFOLIO, 20, 14, (EP_SYMBOL,)),

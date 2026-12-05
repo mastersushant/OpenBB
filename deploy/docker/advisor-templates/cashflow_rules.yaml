@@ -1,0 +1,51 @@
+# Cash-flow classification rules for the Advisor widgets (#1497, AC-06).
+#
+# Edit this file, then point the Portfolio API at it:
+#   ADVISOR_CASHFLOW_RULES_FILE=/path/to/cashflow_rules.yaml
+# Without the variable the same defaults are built in. Matching is
+# deterministic: the same transactions and the same file always give the
+# same answer. Never put account numbers or other identifiers in this file.
+#
+# How a bank transaction is classified (checking, savings and card rows):
+#   1. payee_rules, first match wins. A rule matches when the payee or
+#      description CONTAINS any phrase (case-insensitive); `direction` limits
+#      it to credits (money in), debits (money out) or any.
+#   2. Pairing: a debit and a credit of the same amount on two different owned
+#      accounts within `pairing.window_days` days are one movement of your own
+#      money. It is a card_payment when either account is a credit card, else
+#      a transfer. Both legs are excluded from spending and income.
+#   3. Rows left over are income (credit) or spending (debit). A credit on a
+#      credit-card account, or a credit that repeats an earlier debit of the
+#      same payee and amount within `refund_lookback_days`, is a refund.
+#
+# Categories: transfer, card_payment, refund, income, spending.
+#   transfer and card_payment are excluded from both sides.
+#   refund is shown on its own line, never netted into spending or income.
+#   income / spending in a rule FORCE the row to count (use them to stop a
+#   phrase or the pairing from excluding something that is real).
+version: 1
+pairing:
+  window_days: 3
+refund_lookback_days: 90
+payee_rules:
+  - id: card-payment
+    category: card_payment
+    contains: ["PAYMENT THANK YOU", "ONLINE PAYMENT", "CREDIT CARD PAYMENT", "AUTOPAY PAYMENT", "CARD PAYMENT"]
+  - id: transfer
+    category: transfer
+    contains: ["ONLINE BANKING TRANSFER", "TRANSFER TO", "TRANSFER FROM", "WIRE TRANSFER BETWEEN"]
+  - id: refund
+    category: refund
+    direction: credit
+    contains: ["REFUND", "RETURN", "REVERSAL", "CREDIT ADJUSTMENT"]
+  # Example override, put it ABOVE the rule it should beat (rules are first-match):
+  # - id: rent-from-roommate
+  #   category: income
+  #   direction: credit
+  #   contains: ["ZELLE FROM ROOMMATE"]
+# Detection of recurring payees for the obligations widget.
+recurring:
+  min_occurrences: 3
+  amount_tolerance_pct: 15
+  cadence_days: [26, 35]
+  lookback_months: 7

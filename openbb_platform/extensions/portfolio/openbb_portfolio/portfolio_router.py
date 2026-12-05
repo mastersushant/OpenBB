@@ -63,6 +63,7 @@ from openbb_portfolio import (
 )
 from openbb_portfolio._cache import cached
 from openbb_portfolio.access import authorized
+from openbb_portfolio.advisor_cashflow import router as advisor_cashflow_router
 from openbb_portfolio.data import (
     check_db,
     df_to_records,
@@ -812,3 +813,7 @@ async def health():
         "database_name": DBConfig().database,
         "openbb_sdk": True,  # SDK is always available in-process
     }
+
+
+# Advisor cash flow and obligations (#1497) live in their own module.
+router.include_router(advisor_cashflow_router)
