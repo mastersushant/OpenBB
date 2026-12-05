@@ -25,8 +25,9 @@ Semantics:
   (unknown) or could not be read (unavailable).
 * A band is the owner's ``band_pp``; without one it is
   :data:`DEFAULT_BAND_PP` and ``band_source`` is ``default``. The household
-  mix (``target_drift``) has no drift (``unknown``) while classification is
-  not ``ok`` or the unclassified share is wider than the band. Drift is listed
+  mix (``target_drift``) has no drift (``unknown``) while fund data is
+  ``unavailable`` or the unclassified share is wider than the band; a smaller
+  unclassified share still gives drift, with a note of its pp. Drift is listed
   out-of-band first, largest absolute drift first; buckets without a target
   come last as ``no target``.
 * Group names leave through :func:`rollup.mask_label`; logs carry counts only.
@@ -269,7 +270,10 @@ def _target_doc(result: Rollup, inputs: Inputs, clf: Classifier) -> dict[str, An
     }
     classification = worst(statuses)
     unclassified = cells[UNCLASSIFIED] / total if total else None
+    share_pp = (unclassified or 0.0) * 100
+    unclassified_pp = round(share_pp, 1)
     rows = []
+    computed = False
     for cls in COLUMNS:
         if cls == UNCLASSIFIED and cells[cls] <= 0 and cls not in targets:
             continue
@@ -279,13 +283,19 @@ def _target_doc(result: Rollup, inputs: Inputs, clf: Classifier) -> dict[str, An
             row["value"] = None
         row = _band(row, targets.get(cls))
         band_pp = row["band_pp"]
-        if isinstance(band_pp, float) and (
-            classification != "ok" or (unclassified or 0.0) * 100 > band_pp
-        ):
-            # The mix itself is uncertain: no drift, so no false alert.
-            row |= {"drift_pp": None, "band_status": "unknown"}
+        if isinstance(band_pp, float):
+            if classification == "unavailable" or share_pp > band_pp:
+                # The mix itself is uncertain: no drift, so no false alert.
+                row |= {"drift_pp": None, "band_status": "unknown"}
+            else:
+                computed = True
         rows.append(row)
     notes = list(result.notes)
+    if computed and unclassified_pp > 0:
+        notes.append(
+            f"{unclassified_pp} pp unclassified (within band): drift computed "
+            "without it"
+        )
     if not targets:
         notes.append(
             "no asset_class_targets configured: import asset_class_targets.csv"
