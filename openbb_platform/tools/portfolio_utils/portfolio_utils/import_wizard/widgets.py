@@ -21,6 +21,7 @@ import html
 from typing import Any
 
 from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
+from .intake_widgets import INTAKE_WIDGETS
 from .service import STEPS
 
 CATEGORY = "Documents & Review"
@@ -229,7 +230,7 @@ WIDGETS: dict[str, dict[str, Any]] = {
 def widgets_manifest() -> dict[str, Any]:
     """widgets.json for this backend (no private values)."""
     out = {}
-    for wid, spec in WIDGETS.items():
+    for wid, spec in {**WIDGETS, **INTAKE_WIDGETS}.items():
         entry = dict(
             spec, category=CATEGORY, subCategory="Import", source="import-wizard"
         )

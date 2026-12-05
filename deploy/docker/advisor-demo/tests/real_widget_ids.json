@@ -452,6 +452,10 @@
   "tt_validation_verdict"
  ],
  "Document Import": [
+  "adv_doc_kpis",
+  "adv_doc_lineage",
+  "adv_doc_missing",
+  "adv_doc_queue",
   "import_duplicates",
   "import_history",
   "import_preview",

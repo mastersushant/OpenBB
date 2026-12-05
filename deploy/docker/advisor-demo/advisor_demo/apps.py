@@ -128,6 +128,15 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Document intake register (#1498): derived from the same evidence store.
+    # The header's household drives `owner`; the checklist also takes the
+    # as-of date (`snapshot_date`). `adv_doc_duplicates` is retired:
+    # import_duplicates shows the same duplicates and the lineage shows
+    # corrections.
+    "adv_doc_kpis": Real(IMPORT, 28, 9, (OWNER,)),
+    "adv_doc_queue": Real(IMPORT, 40, 9, (OWNER,)),
+    "adv_doc_lineage": Real(IMPORT, 20, 6, (OWNER,)),
+    "adv_doc_missing": Real(IMPORT, 20, 8, (OWNER, SNAPSHOT)),
 }
 
 # The import wizard's widgets, in their Documents & Review order.
@@ -137,6 +146,13 @@ IMPORT_WIDGETS = (
     "import_quarantine",
     "import_duplicates",
     "import_history",
+)
+# The intake register's widgets (#1498), in their Documents & Review order.
+INTAKE_WIDGETS = (
+    "adv_doc_kpis",
+    "adv_doc_queue",
+    "adv_doc_missing",
+    "adv_doc_lineage",
 )
 
 # Real widgets whose params the header cannot drive, with the reason. They
@@ -265,11 +281,7 @@ ADVISOR = App(
                 *IMPORT_WIDGETS,
                 "adv_doc_review",
                 "adv_doc_evidence",
-                "adv_doc_kpis",
-                "adv_doc_queue",
-                "adv_doc_missing",
-                "adv_doc_duplicates",
-                "adv_doc_lineage",
+                *INTAKE_WIDGETS,
             ],
         ),
         (

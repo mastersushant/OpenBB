@@ -818,3 +818,20 @@ def test_agent_metadata_log_line_reaches_the_container_log():
     before = len(package.handlers)
     app_module._configure_logging()  # noqa: SLF001  # idempotent
     assert len(package.handlers) == before >= 1
+
+
+def test_intake_register_widgets_are_real_and_match_their_backend():
+    """AC-07 (#1498): the intake widgets are served by the import wizard."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert set(apps.INTAKE_WIDGETS) <= set(served)
+    for wid in apps.INTAKE_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        assert not served[wid]["name"].startswith("MOCK"), wid
+    assert "adv_doc_duplicates" not in apps.placed_ids()
+    assert "adv_doc_duplicates" not in apps.REAL
