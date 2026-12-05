@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "bb8574c71bc5b4d48b2dcd844aa44312b66fe5481ebf87a14f935400be6d06c0"
+    "sha256": "d038af1bb7e15d6524605495b06a38edb5c601287a72f8bc1fdcdef0b5192ad8"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -444,7 +444,8 @@
         "/portfolio/positions",
         "/portfolio/allocation",
         "/portfolio/cost_basis",
-        "/portfolio/tax_summary"
+        "/portfolio/tax_summary",
+        "/portfolio/get_snapshot_dates"
       ],
       "disposition": "restricted",
       "access_class": "private_portfolio_read",
@@ -754,7 +755,7 @@
       },
       "portfolio-custom-api": {
         "owner_issues": ["#2172 Implement Portfolio adapter", "#2173 Verify Portfolio boundaries"],
-        "rationale": "The reviewed adapter admits 15 sanitized analytics operations, permanently denies four raw private-data operations, and excludes six Workspace manifest, health, and selector helpers.",
+        "rationale": "The reviewed adapter admits 15 sanitized analytics operations, permanently denies five raw private-data operations (including the snapshot-dates helper from #1486), and excludes six Workspace manifest, health, and selector helpers.",
         "source_evidence": ["openbb_platform/extensions/portfolio/openbb_portfolio/portfolio_router.py"],
         "review_triggers": ["custom route added", "privacy disposition changed", "adapter profile changed"],
         "implementation_state": "implemented_product"
