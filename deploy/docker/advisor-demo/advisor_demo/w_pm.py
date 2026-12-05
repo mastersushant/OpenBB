@@ -122,28 +122,6 @@ def _rollup(p: Params) -> list[tuple[str, float, float, int]]:
     return sorted(out, key=lambda t: -t[1])
 
 
-def _drift(p: Params) -> list[dict[str, Any]]:
-    dim = _dim(p)
-    targets = TARGETS[dim]
-    weights = {g: w for g, _v, w, _n in _rollup(p)}
-    rows = []
-    for g in sorted(set(targets) | set(weights)):
-        actual, target = weights.get(g, 0.0), targets.get(g, 0.0)
-        drift = actual - target
-        status = "outside band" if abs(drift) > BAND else "within band"
-        rows.append(
-            {
-                "group": g,
-                "actual": round(actual, 4),
-                "target": round(target, 4),
-                "drift_pp": round(drift * 100, 2),
-                "band_pp": BAND * 100,
-                "status": ("⚠️ " if abs(drift) > BAND else "✅ ") + status,
-            }
-        )
-    return sorted(rows, key=lambda r: -abs(r["drift_pp"]))
-
-
 # === Overview ================================================================
 # Real since #1500 (AC-09): pm_ov_kpis, pm_ov_sunburst and pm_ov_groups are
 # served from the bucket rollup engine by the Document Import backend (/pm/*).
@@ -152,27 +130,8 @@ def _drift(p: Params) -> list[dict[str, Any]]:
 # pm_ov_drift is real since #1501 (AC-10): Document Import backend, /pm/drift.
 
 
-@widget(
-    "pm_ov_actions",
-    "Next Actions",
-    "markdown",
-    18,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Suggested next actions. Previews only: nothing is traded.",
-)
-def pm_ov_actions(p: Params) -> str:
-    drift = [r for r in _drift(p) if "outside" in r["status"]]
-    lines = [f"**Next actions** (grouped by {DIM_LABEL[_dim(p)].lower()})", ""]
-    lines += [f"- Rebalance **{r['group']}**: {r['drift_pp']:+.1f} pp" for r in drift]
-    lines += [
-        "- Review 2 EXMP lots with missing basis before any sale",
-        "- Harvest candidate: BND (loss, no wash-sale conflict)",
-        "",
-        "_Previews only. The Portfolio Manager never places orders._",
-    ]
-    return "\n".join(lines)
+# pm_ov_actions is real since #1507 (AC-16): Document Import backend,
+# /pm/next_actions.
 
 
 # === Buckets =================================================================
@@ -222,44 +181,7 @@ def pm_bk_fan(p: Params) -> dict[str, Any]:
 # pm_al_bands (/pm/drift_bands), Document Import backend.
 
 
-@widget(
-    "pm_al_rebal",
-    "Rebalancing Proposal (preview only)",
-    "table",
-    24,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Tax-aware, cash-flow-first rebalancing proposal. PREVIEW ONLY: there is "
-    "no order button and nothing is sent to any broker.",
-    columns=[
-        col("step", "Step", "num"),
-        col("action", "Action"),
-        col("symbol", "Symbol"),
-        col("amount", "Amount", "money"),
-        col("tax", "Est. tax", "money"),
-        col("why", "Why"),
-    ],
-)
-def pm_al_rebal(p: Params) -> list[dict[str, Any]]:
-    k = scale(p)
-    steps = [
-        ("Direct new cash", "BND", 4_000, 0, "cash flow first: bonds underweight"),
-        ("Sell (tax-deferred)", "TDF2050", 6_500, 0, "no tax in 401(k)"),
-        ("Buy (tax-deferred)", "BND", 6_500, 0, "restore bond band"),
-        ("Trim (taxable)", "NVDA", 3_000, 520, "satellite above 8% cap; LT lot"),
-    ]
-    return [
-        {
-            "step": i,
-            "action": a,
-            "symbol": s,
-            "amount": amt(v * k, p),
-            "tax": amt(t * k, p),
-            "why": w,
-        }
-        for i, (a, s, v, t, w) in enumerate(steps, start=1)
-    ]
+# pm_al_rebal is real since #1507 (AC-16): /pm/rebalance_preview, preview only.
 
 
 # === Risk & Analytics ========================================================

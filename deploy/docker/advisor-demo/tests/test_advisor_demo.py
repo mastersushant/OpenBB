@@ -305,8 +305,8 @@ def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
     fixed = {"pm_pr_profiles", "pm_pr_models", "pm_bk_location"}
     assert pm_mocks - fixed <= set(group["widgetIds"])
     # Mocks honour the pivot (the matrix itself is real since #1501).
-    by_tag = client.get("/w/pm_ov_actions", params={"group_by": "tag"}).json()
-    by_goal = client.get("/w/pm_ov_actions", params={"group_by": "goal"}).json()
+    by_tag = client.get("/w/pm_pf_twr", params={"group_by": "tag"}).json()
+    by_goal = client.get("/w/pm_pf_twr", params={"group_by": "goal"}).json()
     assert by_tag != by_goal
 
 
@@ -836,6 +836,29 @@ def test_drift_widgets_are_real_and_follow_the_header(client):
         (n,) = [i for i, layout in enumerate(layouts) if wid in layout]
         for param in apps.REAL[wid].params:
             assert wid in groups[n][param]["widgetIds"], (wid, param)
+
+
+def test_rebalance_widgets_are_real_preview_only_and_follow_the_header(client):
+    """#1507 (AC-16): rebalancing proposal and next actions are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.REBALANCE_WIDGETS) & set(REGISTRY)  # no mock left here
+    assert not set(apps.REBALANCE_WIDGETS) & apps.ORDER_WIDGETS
+    pm = client.get("/apps.json").json()[2]
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in apps.REBALANCE_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in _layout(pm)
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        assert set(apps.REAL[wid].params) <= names, wid
+        for param in apps.REAL[wid].params:
+            assert wid in groups[param]["widgetIds"], (wid, param)
+    assert "preview only" in served["pm_al_rebal"]["name"].lower()
 
 
 def test_agent_never_requests_the_import_preview():
