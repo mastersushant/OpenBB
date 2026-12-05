@@ -148,7 +148,16 @@ services:
     restart: unless-stopped
     init: true
     env_file: *openbb-env-file
-    secrets: *openbb-secrets
+    # The shared secrets plus the Portfolio API bearer token (#1494): the
+    # account widgets read positions over the compose network from
+    # portfolio-api, so this service holds no database mapping of its own.
+    secrets:
+      - db_password
+      - fmp_api_key
+      - fmp_cached_api_key
+      - litellm_api_key
+      - copilot_proxy_api_key
+      - portfolio_api_token
     environment:
       DB_PASSWORD_FILE: /run/secrets/db_password
       FMP_API_KEY_FILE: /run/secrets/fmp_api_key
@@ -160,8 +169,20 @@ services:
       HOME: /data
       OPENBB_AUTO_BUILD: "false"
       OPENBB_INSTALLED_SERVICE: "true"
+      PORTFOLIO_API_TOKEN_FILE: /run/secrets/portfolio_api_token
+      PI_PORTFOLIO_API_URL: http://portfolio-api:6902
+      # OPTIONAL host secret (#1494): a file of the principal's account names
+      # (comma or newline separated). Set PI_PRINCIPAL_ACCOUNTS_HOST_FILE to
+      # its host path to restrict the visible accounts; unset, every account
+      # of the owner is allowed. See deploy/docker/README.md.
+      PI_PRINCIPAL_ACCOUNTS_FILE: ${PI_PRINCIPAL_ACCOUNTS_HOST_FILE:+/run/secrets/pi_principal_accounts}
       PI_WIDGET_BACKEND_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
-    volumes: *openbb-volumes
+    volumes:
+      - openbb-data:/data
+      - type: bind
+        source: ${PI_PRINCIPAL_ACCOUNTS_HOST_FILE:-/dev/null}
+        target: /run/secrets/pi_principal_accounts
+        read_only: true
     networks: *openbb-networks
     logging: *logging
     container_name: openbb-portfolio-intel-ux

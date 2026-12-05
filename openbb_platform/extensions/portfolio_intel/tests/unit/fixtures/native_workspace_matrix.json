@@ -259,6 +259,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": null,
@@ -590,6 +602,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": null,
@@ -1290,6 +1314,18 @@
           "type": "text",
           "default": "14",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": null,
@@ -1449,6 +1485,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": null,
@@ -1519,6 +1567,18 @@
           "type": "text",
           "default": "7",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": null,
@@ -2101,6 +2161,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": null,
@@ -2149,6 +2221,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": {
@@ -2533,6 +2617,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": {
@@ -2574,6 +2670,18 @@
           "type": "text",
           "default": "demo",
           "show": null
+        },
+        {
+          "name": "owner",
+          "type": "endpoint",
+          "default": "",
+          "show": true
+        },
+        {
+          "name": "account",
+          "type": "endpoint",
+          "default": "",
+          "show": true
         }
       ],
       "chart": {

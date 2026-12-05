@@ -10,6 +10,8 @@ import pytest
 # (also the backend default) explicitly; tests that need ``off`` or ``only``
 # set it with ``monkeypatch``.
 os.environ.setdefault("PI_DEMO_MODE", "fallback")
+# The synthetic demo account is served only in tests (#1494).
+os.environ.setdefault("PI_ALLOW_DEMO_ACCOUNT", "1")
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -46,6 +48,37 @@ def paper_store_backend(request, monkeypatch, tmp_path):
                     ),
                 )
     return request.param
+
+
+@pytest.fixture(autouse=True)
+def _unselected_account_alias(monkeypatch):
+    """Read ``account_id=NOT_WIRED*`` as "no account selected" (#1494).
+
+    Before #1494 a made-up account id meant "not wired". Now an unknown id is
+    a 403, and the not-wired answer is what a widget serves when the header
+    has selected nothing and the demo account is off. The older contract
+    tests keep their URLs; this maps the alias onto that state.
+    """
+    # pylint: disable=import-outside-toplevel
+    import re
+
+    from starlette.testclient import TestClient
+
+    original = TestClient.request
+    alias = re.compile(
+        r"^/pi/(xray/|lookthrough/|concentration|risk/|events/calendar|news|alerts)"
+        r".*account_id=NOT_WIRED\w*"
+    )
+
+    def request(self, method, url, *args, **kwargs):
+        if alias.search(str(url)):
+            url = re.sub(r"account_id=NOT_WIRED\w*", "account_id=demo", str(url))
+            with monkeypatch.context() as scoped:
+                scoped.delenv("PI_ALLOW_DEMO_ACCOUNT", raising=False)
+                return original(self, method, url, *args, **kwargs)
+        return original(self, method, url, *args, **kwargs)
+
+    monkeypatch.setattr(TestClient, "request", request)
 
 
 @pytest.fixture(autouse=True)

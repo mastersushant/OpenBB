@@ -28,6 +28,7 @@ importer. This module reads from the store; it never persists new PII.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -176,3 +177,108 @@ def _row_field(row: Any, key: str) -> Any:
         return row[key]
     except (KeyError, IndexError, TypeError):
         return None
+
+
+# ---------------------------------------------------------------------------
+# Owner / account scopes over the Portfolio_Positions latest snapshots (#1494)
+# ---------------------------------------------------------------------------
+
+
+class ScopeNotAuthorizedError(PermissionError):
+    """The owner or account is unknown or outside the principal's accounts.
+
+    Unknown and unauthorized deliberately look the same to the caller, so a
+    response never confirms that an identifier exists.
+    """
+
+
+@dataclass(frozen=True)
+class ScopeWeights:
+    """Weights of one owner/account scope's latest position snapshots.
+
+    ``weights`` are fractions of the priced, non-cash book and sum to 1.
+    ``unpriced`` counts rows dropped because their value is unknown (not zero).
+    ``as_of`` is the oldest snapshot date among the accounts in scope, so a
+    stale account is never hidden by a fresh one.
+    """
+
+    weights: tuple[tuple[str, str, float], ...]  # (symbol, description, weight)
+    as_of: str | None
+    n_accounts: int
+    unpriced: int
+
+
+def _snapshot_day(value: Any) -> str | None:
+    text = str(value or "")[:10]
+    return text or None
+
+
+def scope_weights(
+    rows: list[dict[str, Any]],
+    *,
+    owner: str = "",
+    accounts: frozenset[str] | None = None,
+    allowed_accounts: frozenset[str] | None = None,
+) -> ScopeWeights:
+    """Aggregate latest-snapshot position rows into scope weights.
+
+    Args:
+        rows: ``Portfolio_Positions`` rows joined with their owner (keys
+            ``account_name``, ``owner``, ``symbol``, ``description``,
+            ``current_value``, ``snapshot_date``), already the latest
+            snapshot per account.
+        owner: Keep only this owner's accounts (``""`` for every owner).
+        accounts: Keep only these account names (``None`` for all).
+        allowed_accounts: The principal's account list (``None`` for all).
+            Rows outside it are invisible, so naming them is not authorized.
+
+    Raises:
+        ScopeNotAuthorizedError: nothing in scope (unknown, or not allowed).
+        BasketNotFoundError: the scope has no priced, non-cash position.
+    """
+    visible = [
+        r
+        for r in rows
+        if allowed_accounts is None or r.get("account_name") in allowed_accounts
+    ]
+    if owner:
+        visible = [r for r in visible if r.get("owner") == owner]
+    if accounts is not None:
+        visible = [r for r in visible if r.get("account_name") in accounts]
+    if not visible:
+        raise ScopeNotAuthorizedError("no authorized accounts in scope")
+
+    names = {r.get("account_name") for r in visible}
+    days = [d for d in (_snapshot_day(r.get("snapshot_date")) for r in visible) if d]
+    totals: dict[str, float] = {}
+    labels: dict[str, str] = {}
+    unpriced = 0
+    for r in visible:
+        symbol = str(r.get("symbol") or "").upper()
+        if not symbol or symbol in _CASH_SYMBOLS:
+            continue
+        try:
+            value = float(r["current_value"])
+        except (KeyError, TypeError, ValueError):
+            unpriced += 1
+            continue
+        if math.isnan(value) or value <= 0:  # not a weight
+            unpriced += 1
+            continue
+        totals[symbol] = totals.get(symbol, 0.0) + value
+        labels.setdefault(symbol, str(r.get("description") or symbol))
+    book = sum(totals.values())
+    if book <= 0:
+        raise BasketNotFoundError("scope has no priced non-cash positions")
+    weights = tuple(
+        sorted(
+            ((s, labels[s], v / book) for s, v in totals.items()),
+            key=lambda item: (-item[2], item[0]),
+        )
+    )
+    return ScopeWeights(
+        weights=weights,
+        as_of=min(days) if days else None,
+        n_accounts=len(names),
+        unpriced=unpriced,
+    )
