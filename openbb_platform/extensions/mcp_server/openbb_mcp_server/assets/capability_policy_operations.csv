@@ -194,6 +194,7 @@ portfolio-venv-core-in-process,POST,/api/v1/portfolio_intel/sentiment/rollup,act
 portfolio-venv-core-in-process,POST,/api/v1/portfolio_intel/backtest/run,activatable,portfolio_intel_backtest_run,True,
 portfolio-venv-core-in-process,POST,/api/v1/portfolio_intel/paper/alerts,activatable,portfolio_intel_paper_alerts,False,
 portfolio-venv-core-in-process,GET,/api/v1/regime/detect,activatable,regime_detect,True,
+portfolio-venv-core-in-process,GET,/api/v1/regime/history,activatable,regime_history,True,
 portfolio-venv-core-in-process,GET,/api/v1/regulators/sec/filing_headers,activatable,regulators_sec_filing_headers,False,SecFiling
 portfolio-venv-core-in-process,GET,/api/v1/regulators/sec/htm_file,activatable,regulators_sec_htm_file,False,SecHtmFile
 portfolio-venv-core-in-process,GET,/api/v1/regulators/sec/cik_map,activatable,regulators_sec_cik_map,False,CikMap
@@ -578,3 +579,4 @@ portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/house_trades_by_name,activ
 portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/senate_trades_by_name,activatable,fmp_cached_senate_trades_by_name,True,SenateTradesByName
 portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/employee_count,activatable,fmp_cached_employee_count,True,EmployeeCount
 portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/financial_reports_xlsx,excluded,,True,FinancialReportsXlsx
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/market_breadth,activatable,fmp_cached_market_breadth,False,
