@@ -27,7 +27,7 @@ from portfolio_utils.import_wizard.validate import validate
 from portfolio_utils.import_wizard.widgets import widgets_manifest
 from portfolio_utils.pm import factor, stress
 from portfolio_utils.pm.asset_class import Classifier
-from portfolio_utils.pm.rollup import Inputs, Position, build
+from portfolio_utils.pm.rollup import Inputs, Position, build, mask_label
 from portfolio_utils.pm.widgets import RISK_WIDGETS
 
 from .test_drift import (
@@ -216,7 +216,7 @@ def test_stress_hand_checked_and_unshocked_holding_is_not_zero() -> None:
     (row,) = [r for r in doc["rows"] if r["scenario"] == "Owner crash"]
     # VTI 600 * -20% = -120; BND 340 * +5% = +17; FUNDX 60 not shocked.
     assert row["impact"] == pytest.approx(-103.0)
-    assert row["impact_pct"] == pytest.approx(-10.3)
+    assert row["impact_pct"] == pytest.approx(-10.96)  # -103 / 940 shocked only
     assert row["shocked_value"] == pytest.approx(940.0)
     assert row["not_shocked_value"] == pytest.approx(60.0)
     assert row["status"] == "partial" and "1 holding not shocked" in row["reason"]
@@ -227,6 +227,27 @@ def test_stress_hand_checked_and_unshocked_holding_is_not_zero() -> None:
     assert fundx["shock_pct"] is None and fundx["pnl"] is None
     vti = next(d for d in detail if d["symbol"] == "VTI")
     assert vti["pnl"] == pytest.approx(-120.0) and vti["shock_pct"] == -20
+
+
+def test_impact_pct_is_relative_to_shocked_value_only() -> None:
+    result = _result(
+        [
+            Position(ACCT, "VTI", 100.0, 1, SNAPSHOT),
+            Position(ACCT, "FUNDX", 100.0, 1, SNAPSHOT),
+        ],
+        [{"symbol": "VTI", "goal": "Growth", "asset_class": "equity"}],
+    )
+    config = {"stress_scenario": _owner("Half", equity=-50)}
+    doc = stress.analyse(result, config, Classifier({}, None))
+    (row,) = [r for r in doc["rows"] if r["scenario"] == "Half"]
+    assert row["impact"] == pytest.approx(-50.0)
+    assert row["impact_pct"] == pytest.approx(-50.0)
+    assert row["not_shocked_value"] == pytest.approx(100.0)
+
+
+def test_default_scenario_names_survive_label_masking() -> None:
+    for sc in stress.DEFAULTS:
+        assert mask_label(sc.name) == sc.name
 
 
 def test_symbol_shock_wins_over_asset_class() -> None:

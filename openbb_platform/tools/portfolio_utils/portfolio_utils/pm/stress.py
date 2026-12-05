@@ -60,7 +60,7 @@ DEFAULTS = (
         {"equity": -50.0, "bonds": 5.0, "cash": 0.0, "other": -25.0},
     ),
     Scenario(
-        "2020-03 Covid crash (default)",
+        "Covid crash, Mar 2020 (default)",
         "default",
         {"equity": -34.0, "bonds": -3.0, "cash": 0.0, "other": -20.0},
     ),
@@ -161,14 +161,13 @@ def _apply(  # pylint: disable=too-many-locals
         _plural(n_unknown, "holding", "with unknown value") if n_unknown else "",
     ]
     reason = "; ".join(n for n in notes if n)
-    known = shocked + unshocked
     worst = min(by_bucket.items(), key=lambda kv: kv[1], default=None)
     out: dict[str, Any] = {
         "scenario": label,
         "source": sc.source,
         "status": "partial" if reason else "ok",
         "impact": round(impact, 2),
-        "impact_pct": round(impact / known * 100.0, 2) if known else None,
+        "impact_pct": round(impact / shocked * 100.0, 2) if shocked else None,
         "shocked_value": round(shocked, 2),
         "not_shocked_value": round(unshocked, 2),
         "unknown_values": n_unknown,
