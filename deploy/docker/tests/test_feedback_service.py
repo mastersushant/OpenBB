@@ -145,7 +145,7 @@ def test_pr1491_no_owner_network_values_in_committed_defaults():
     owner_values = [
         "10\\.0\\.0" + "\\.",
         "masters" + "lab",
-        "daa" + "ji",
+        "da" + "aji",
         "pra" + "joria",
     ]
     pattern = re.compile("|".join(owner_values))
