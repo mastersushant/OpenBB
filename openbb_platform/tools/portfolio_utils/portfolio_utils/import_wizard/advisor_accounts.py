@@ -24,7 +24,7 @@ from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from .account_register import COLUMNS, TABLE
+from .account_register import COLUMNS, TABLE, label_is_masked, safe_label
 from .importers import BANK_TABLE, FACT_TABLES, POSITIONS_TABLE
 from .publish import SqlTarget
 from .store import EvidenceStore
@@ -115,6 +115,10 @@ def load_snapshot(target: SqlTarget, as_of: date, account: str = "") -> Snapshot
         label, inst, kind, _tax, _role, liab, in_nw, cadence = r
         if account and label != account:
             continue
+        if not label_is_masked(str(label)):
+            # Never emit an unmasked label, even one written around the loader.
+            LOG.warning("advisor accounts: register row skipped, label not masked")
+            continue
         state = AccountState(
             str(label), str(inst), str(kind), bool(in_nw), bool(liab), int(cadence)
         )
@@ -137,7 +141,7 @@ def _dec(value: Any) -> Decimal:
 def _published_bank_net(target: SqlTarget, receipt: dict[str, Any]) -> Decimal | None:
     accounts = receipt.get("accounts") or []
     period = receipt.get("period") or {}
-    if not accounts or not period:
+    if not accounts or not period.get("start") or not period.get("end"):
         return None
     marks = ", ".join(["%s"] * len(accounts))
     rows = _query(
@@ -193,7 +197,7 @@ def _label(receipt: dict[str, Any]) -> str:
     if not accounts:
         return "-"
     extra = f" +{len(accounts) - 1}" if len(accounts) > 1 else ""
-    return f"{accounts[0]}{extra}"
+    return f"{safe_label(str(accounts[0]))}{extra}"
 
 
 def _short(receipt_id: str) -> str:

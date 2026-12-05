@@ -441,16 +441,24 @@ def extract_bofa(rows: list[list[str]], ctx: Context) -> Extraction:
     return out
 
 
+_AS_OF = re.compile(r"as of\s+(\d{1,2}/\d{1,2}/\d{4})")
+
+
 def _check_summary(summary: list[list[str]], total: Decimal, out: Extraction) -> None:
     """Compare the statement summary (begin + credits/debits = end) to the rows."""
     begin = end = None
+    start_day = end_day = ""
     for row in summary:
         label = _norm(row[0]) if row else ""
         amount = _money(row[-1]) if row else None
+        found = _AS_OF.search(label)
+        day = parse_date_str(found.group(1)) if found else None
         if label.startswith("beginning balance"):
             begin = amount
+            start_day = day.isoformat() if day else ""
         elif label.startswith("ending balance"):
             end = amount
+            end_day = day.isoformat() if day else ""
     if begin is None or end is None:
         return
     out.reconciliation = {
@@ -459,6 +467,9 @@ def _check_summary(summary: list[list[str]], total: Decimal, out: Extraction) ->
         "statement_net": str(end - begin),
         "rows_net": str(total),
     }
+    if start_day and end_day and start_day <= end_day:
+        out.reconciliation["period_start"] = start_day
+        out.reconciliation["period_end"] = end_day
     if begin + total != end:
         out.notes.append("rows do not reconcile with the statement summary")
         for rec in out.records:

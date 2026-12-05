@@ -69,8 +69,24 @@ _TRUE = frozenset({"1", "true", "yes", "y"})
 _FALSE = frozenset({"0", "false", "no", "n"})
 MAX_CADENCE_DAYS = 400
 MAX_ROWS = 500
-# A masked label may carry at most the last four digits of an account number.
-_LONG_DIGITS = re.compile(r"\d{5,}")
+# A masked label may carry at most the last four digits of an account number,
+# counted over the whole label so separators (4111-1111-...) cannot hide a number.
+MAX_LABEL_DIGITS = 4
+_DIGIT = re.compile(r"\d")
+
+
+def label_is_masked(label: str) -> bool:
+    """Return True when ``label`` carries at most 4 digits in total."""
+    return len(_DIGIT.findall(label or "")) <= MAX_LABEL_DIGITS
+
+
+def safe_label(label: str) -> str:
+    """``label`` unchanged when masked, else ``Account (****NNNN)`` (last 4 digits)."""
+    if label_is_masked(label):
+        return label
+    digits = "".join(_DIGIT.findall(label))
+    return f"Account (****{digits[-4:]})"
+
 
 DDL_MYSQL = f"""
 CREATE TABLE IF NOT EXISTS {TABLE} (
@@ -125,6 +141,9 @@ def parse_register(text: str) -> RegisterResult:
         if len(result.rows) + len(result.errors) >= MAX_ROWS:
             result.errors.append((line, f"more than {MAX_ROWS} rows"))
             break
+        if raw.get(None):  # DictReader keys cells beyond the header under None
+            result.errors.append((line, "too many columns"))
+            continue
         row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw.items()}
         if not any(row.values()):
             continue
@@ -156,7 +175,7 @@ def _row_problems(row: dict[str, str]) -> list[str]:
     label = row.get("label", "")
     if not label:
         problems.append("label is empty")
-    elif _LONG_DIGITS.search(label):
+    elif not label_is_masked(label):
         problems.append("label carries more than the last 4 digits of a number")
     if not row.get("institution"):
         problems.append("institution is empty")

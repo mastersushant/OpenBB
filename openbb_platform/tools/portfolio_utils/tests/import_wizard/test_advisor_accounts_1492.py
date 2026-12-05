@@ -373,3 +373,101 @@ def test_one_unreadable_source_marks_accounts_unavailable_not_unknown(env) -> No
         f"/advisor/accounts/coverage?snapshot_date={AS_OF}", headers=AUTH
     ).json()
     assert "Unavailable (source unreadable)" in md
+
+
+# -- review findings (masking, ragged rows, dateless rows) --------------------
+HEADER = "label,institution,account_type,tax_type,owner_role,is_liability,in_net_worth,cadence_days\n"
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Visa 4111-1111-1111-1111", "Visa 4111 1111 1111 1111", "A 12 34 5"],
+)
+def test_separated_digit_runs_are_rejected(label: str) -> None:
+    result = account_register.parse_register(
+        HEADER + f"{label},bofa,checking,none,joint,false,true,7\n"
+    )
+    assert not result.rows and len(result.errors) == 1
+    assert "4111" not in result.errors[0][1]
+    ok = account_register.parse_register(
+        HEADER + "Visa (****1111),bofa,checking,none,joint,false,true,7\n"
+    )
+    assert len(ok.rows) == 1
+
+
+def test_unmasked_register_row_is_never_emitted(env) -> None:
+    wizard, client = env
+    load_register(wizard)
+    conn = wizard.target._connect()
+    try:  # a row written around the loader
+        conn.execute(
+            f"INSERT INTO {account_register.TABLE} VALUES "
+            "('Visa 4111-1111-1111-1111','bofa','credit_card','none','primary',1,1,7,'')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    for route in (
+        "/options/accounts",
+        f"/advisor/accounts/coverage?snapshot_date={AS_OF}",
+    ):
+        text = client.get(route, headers=AUTH).text
+        assert "4111" not in text and "1111-1111" not in text
+    assert "Synth Brokerage" in client.get("/options/accounts", headers=AUTH).text
+
+
+def test_receipt_label_is_masked_when_account_has_digit_run() -> None:
+    label = advisor_accounts._label({"accounts": ["Visa 4111-1111-1111-9999"]})
+    assert "4111" not in label and "9999" in label
+
+
+def test_row_with_extra_cells_is_a_line_error_not_a_crash() -> None:
+    text = (
+        HEADER
+        + "Ok (****0001),bofa,checking,none,joint,false,true,7\n"
+        + "Bad (****0002),bofa,checking,none,joint,false,true,7,SECRETEXTRA\n"
+    )
+    result = account_register.parse_register(text)
+    assert len(result.rows) == 1
+    assert result.errors == [(3, "too many columns")]
+
+
+def test_dateless_row_does_not_define_period_start() -> None:
+    wiz = Wizard.__new__(Wizard)
+    wiz.target = type("T", (), {"name": "t"})()
+
+    def rec(day: str) -> dict:
+        return {"values": {"posted_date": day, "account_name": "A (****1)"}}
+
+    state = {
+        "upload_id": "u",
+        "owner": "o",
+        "sha256": "x",
+        "size": 1,
+        "ext": ".csv",
+        "institution": "bofa",
+        "doc_type": "checking",
+        "importer": "i",
+        "counts": {},
+        "reconciliation": {},
+        "records": [rec(""), rec("garbage"), rec("2026-11-03"), rec("2026-11-05")],
+    }
+    assert wiz._receipt(state, "r", {}, "o")["period"] == {
+        "start": "2026-11-03",
+        "end": "2026-11-05",
+    }
+    state["records"] = state["records"][:2]
+    assert wiz._receipt(state, "r", {}, "o")["period"] == {}
+
+
+def test_statement_period_is_used_and_empty_period_is_unavailable(env) -> None:
+    wizard, _ = env
+    receipt = seed(wizard)
+    assert receipt["period"] == {"start": "2026-11-01", "end": "2026-11-30"}
+    broken = {
+        "accounts": ["Synth Checking (****5678)"],
+        "period": {"start": "", "end": "x"},
+        "reconciliation": {"kind": "bank", "statement_net": "1850.00"},
+    }
+    out = advisor_accounts.reconcile_receipt(wizard.target, broken)
+    assert out["status"] == advisor_accounts.UNAVAILABLE

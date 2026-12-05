@@ -50,6 +50,14 @@ ACTOR = "workspace-import-connection"
 _TEXT_FIELD = re.compile(r"^[\w .,'&/()#*-]{0,64}$")
 
 
+def _iso_day(value: Any) -> str:
+    """``YYYY-MM-DD`` for a parsable date value, else ``""`` (empty/None/garbage)."""
+    try:
+        return date.fromisoformat(str(value or "")[:10]).isoformat()
+    except ValueError:
+        return ""
+
+
 class WizardError(ValueError):
     """A request the wizard refuses (message is safe to show)."""
 
@@ -395,9 +403,22 @@ class Wizard:
         original: str,
     ) -> dict[str, Any]:
         dates = sorted(
-            str(r["values"].get("posted_date") or r["values"].get("snapshot_date"))[:10]
-            for r in state["records"]
+            day
+            for day in (
+                _iso_day(
+                    r["values"].get("posted_date") or r["values"].get("snapshot_date")
+                )
+                for r in state["records"]
+            )
+            if day
         )
+        recon = state.get("reconciliation") or {}
+        if recon.get("period_start") and recon.get("period_end"):
+            period = {"start": recon["period_start"], "end": recon["period_end"]}
+        elif dates:
+            period = {"start": dates[0], "end": dates[-1]}
+        else:
+            period = {}
         return {
             "receipt_id": receipt_id,
             "upload_id": state["upload_id"],
@@ -414,7 +435,7 @@ class Wizard:
             "target": self.target.name,
             "tables": counts,
             "row_counts": dict(state["counts"]),
-            "period": {"start": dates[0], "end": dates[-1]} if dates else {},
+            "period": period,
             "accounts": sorted({r["values"]["account_name"] for r in state["records"]}),
             "reconciliation": state.get("reconciliation") or {},
             "original": original,
