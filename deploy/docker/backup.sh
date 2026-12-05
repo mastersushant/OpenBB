@@ -11,6 +11,12 @@
 # owner's secrets.env is never copied. Volumes are read-only mounted into a
 # throwaway container; running services are not stopped (SQLite files are
 # copied live; jobs.db uses WAL, restore after stopping the stack).
+#
+# Every run appends "<UTC time> <ok|failed> <kind>" to
+# $backup_root/status/backup-status.log (kind: nightly, pre-deploy or manual;
+# no paths or secrets). advisor-demo mounts that folder read-only for the
+# Recovery & Backup widget (#1515). A restore drill is recorded by hand:
+#   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ok restore-drill" >> .../backup-status.log
 set -euo pipefail
 
 label=${1:-nightly}
@@ -28,6 +34,14 @@ esac
 
 mkdir -p "$backup_root"
 chmod 700 "$backup_root"
+status_dir="$backup_root/status"
+mkdir -p "$status_dir" && chmod 755 "$status_dir" || true
+case "$prefix" in nightly | pre-deploy) kind=$prefix ;; *) kind=manual ;; esac
+record_status() {
+  # Never fails the backup itself (a status line is best effort).
+  (umask 022 && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 $kind" >>"$status_dir/backup-status.log") 2>/dev/null || true
+}
+trap 'record_status failed' ERR
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 dest="$backup_root/${label}-${stamp}"
 mkdir -m 700 "$dest"
@@ -76,6 +90,8 @@ else
 fi
 
 echo "backup: $saved volume(s) -> $dest ($(du -sh "$dest" | cut -f1))"
+record_status ok
+trap - ERR
 
 # Retention: newest $keep snapshots of this kind.
 ls -1dt "$backup_root/${prefix}"-*/ 2>/dev/null | tail -n +$((keep + 1)) | while read -r old; do

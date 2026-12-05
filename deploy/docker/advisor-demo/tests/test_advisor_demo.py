@@ -87,7 +87,10 @@ def test_manifest_is_rich_and_well_formed(manifest):
     types = {w["type"] for w in manifest.values()}
     assert {"metric", "table", "chart", "markdown", "pdf"} <= types
     for wid, spec in manifest.items():
-        assert spec["endpoint"] == f"w/{wid}"
+        if wid in registry.LIVE:  # real stack status (#1515)
+            assert spec["endpoint"].startswith("ops/settings/"), wid
+        else:
+            assert spec["endpoint"] == f"w/{wid}"
         assert 1 <= spec["gridData"]["w"] <= 40, wid
         assert {p["paramName"] for p in spec["params"]} <= set(
             registry.PARAM_SPECS
@@ -266,9 +269,9 @@ def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
     # Real widgets are referenced by their own backend's id, never re-served here.
     assert real and not real & set(REGISTRY)
     assert mocks == set(manifest)
-    for wid in mocks - registry.CHROME:
+    for wid in mocks - registry.CHROME - registry.LIVE:
         assert manifest[wid]["name"].startswith("MOCK — not built yet"), wid
-    for wid in registry.CHROME & mocks:
+    for wid in (registry.CHROME | registry.LIVE) & mocks:
         assert not manifest[wid]["name"].startswith("MOCK"), wid
     # Real widgets per app (each app places some).
     for app_ in apps_json:

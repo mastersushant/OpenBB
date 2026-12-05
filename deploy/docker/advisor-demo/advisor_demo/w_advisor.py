@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import data, pdfs
+from . import data, pdfs, settings_status
 from .registry import (
     CTX,
     CTX_SYM,
@@ -1596,42 +1596,31 @@ def set_sources(_: Params) -> list[dict[str, Any]]:
     ]
 
 
+# Settings & Health, real (#1515 AC-24): read-only stack status served at
+# /ops/settings/*; secrets are reported as present or absent only.
+STATUS_COLS = [col("state", "State"), col("reason", "Reason")]
+
+
 @widget(
     "adv_set_access",
     "Access",
     "table",
-    16,
+    20,
     9,
+    params=(),
     sub="Settings & Health",
-    desc="Who and which devices can see which scope.",
+    desc="Which connection tokens and keys are configured (yes/no, never the "
+    "values) and whether each backend rejects anonymous calls.",
     columns=[
-        col("principal", "Principal"),
-        col("scope", "Scope"),
-        col("device", "Device"),
-        col("session", "Session"),
+        col("connection", "Connection"),
+        col("token", "Token configured"),
+        col("anonymous", "Anonymous calls"),
+        *STATUS_COLS,
     ],
+    extra={"endpoint": "ops/settings/access"},
 )
 def set_access(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "principal": "owner",
-            "scope": "all",
-            "device": "LAN laptop",
-            "session": "active",
-        },
-        {
-            "principal": "owner",
-            "scope": "read-only summaries",
-            "device": "LAN phone",
-            "session": "expired",
-        },
-        {
-            "principal": "partner (demo)",
-            "scope": "household, no documents",
-            "device": "LAN tablet",
-            "session": "none",
-        },
-    ]
+    return settings_status.section("access")
 
 
 @widget(
@@ -1639,42 +1628,24 @@ def set_access(_: Params) -> list[dict[str, Any]]:
     "Model Routing",
     "table",
     20,
-    8,
+    9,
+    params=(),
     sub="Settings & Health",
-    desc="Which model route each assistant task may use. Private tasks fail closed "
-    "if the local route is down.",
+    desc="The LiteLLM model alias the sidebar agent uses and whether the "
+    "proxy is reachable through the relay. Fails closed: no other route.",
     columns=[
         col("task", "Task"),
-        col("route", "Route"),
-        col("private", "Private data"),
+        col("route", "Model alias"),
+        col("mode", "Mode"),
+        col("proxy", "Proxy"),
+        col("key", "Key configured"),
         col("fallback", "Fallback"),
-        col("state", "State"),
+        *STATUS_COLS,
     ],
+    extra={"endpoint": "ops/settings/models"},
 )
 def set_models(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "task": "Advisor chat",
-            "route": "local model",
-            "private": "IDs only",
-            "fallback": "none (fail closed)",
-            "state": "🟢",
-        },
-        {
-            "task": "Document extraction",
-            "route": "local OCR",
-            "private": "yes",
-            "fallback": "none",
-            "state": "🟢",
-        },
-        {
-            "task": "Market research",
-            "route": "hosted allowed",
-            "private": "no",
-            "fallback": "local",
-            "state": "🟢",
-        },
-    ]
+    return settings_status.section("models")
 
 
 @widget(
@@ -1683,36 +1654,20 @@ def set_models(_: Params) -> list[dict[str, Any]]:
     "table",
     20,
     8,
+    params=(),
     sub="Settings & Health",
-    desc="Backup targets, last success and the last restore drill.",
+    desc="Last successful stack snapshot and restore drill, from backup.sh's "
+    "status log; unknown when no status has been recorded.",
     columns=[
         col("target", "Target"),
-        col("last", "Last backup"),
-        col("restore", "Last restore drill"),
-        col("state", "State"),
+        col("last", "Last success"),
+        col("location", "Location"),
+        *STATUS_COLS,
     ],
+    extra={"endpoint": "ops/settings/backup"},
 )
 def set_backup(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "target": "Private store",
-            "last": "2026-11-30 03:17",
-            "restore": "2026-11-02",
-            "state": "🟢 ok",
-        },
-        {
-            "target": "Document vault",
-            "last": "2026-11-30 03:20",
-            "restore": "never",
-            "state": "🟠 drill overdue",
-        },
-        {
-            "target": "Workspace state",
-            "last": "2026-11-30 03:17",
-            "restore": "2026-11-02",
-            "state": "🟢 ok",
-        },
-    ]
+    return settings_status.section("backup")
 
 
 @widget(
