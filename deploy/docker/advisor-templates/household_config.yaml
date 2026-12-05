@@ -54,7 +54,10 @@ accounts:
 
 # Goals (#1504 AC-13): target_amount and target_date drive the projection;
 # funding_buckets are goal-pivot buckets (default: the bucket named like the
-# goal); funding_assets are manual_balances asset labels (AC-05);
+# goal); funding_assets are manual_balances asset labels (AC-05) that must
+# already be defined (import manual_balances.csv first). A bucket or asset
+# may fund only one goal; target_amount must be above 0 (leave it out for
+# no target);
 # monthly_contribution is the planned saving (blank: none, said so);
 # retirement: true marks the goal the Retirement Projection shows.
 goals:
@@ -65,7 +68,7 @@ goals:
     target_amount: 2000000
     target_date: 2045-01-01
     monthly_contribution: 2000
-    funding_assets: ["Old plan ****0006"]
+    # funding_assets: ["Old plan ****0006"]   # once manual_balances.csv defines it
     retirement: true
   - name: Near-term goals
     priority: 2

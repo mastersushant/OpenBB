@@ -126,15 +126,25 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         name=_NAME,
         priority={"type": "integer", "minimum": 1, "maximum": 99},
         target_date=_DATE,
-        target_amount={"type": "number", "minimum": 0},
+        target_amount={"type": "number", "exclusiveMinimum": 0},
         member_roles={"type": "array", "items": _ROLE_REF, "maxItems": 10},
         profile=_NAME,
         # Goals and projections (#1504, AC-13): the goal-pivot buckets that
         # fund it (default: the bucket with the goal's own name), owner
         # manual-balance assets (AC-05) that also fund it, the planned
         # contribution and whether it is the retirement goal.
-        funding_buckets={"type": "array", "items": _NAME, "maxItems": 10},
-        funding_assets={"type": "array", "items": _LABEL, "maxItems": 10},
+        funding_buckets={
+            "type": "array",
+            "items": _NAME,
+            "maxItems": 10,
+            "uniqueItems": True,
+        },
+        funding_assets={
+            "type": "array",
+            "items": _LABEL,
+            "maxItems": 10,
+            "uniqueItems": True,
+        },
         monthly_contribution={"type": "number", "minimum": 0, "maximum": 1e9},
         retirement={"type": "boolean"},
     ),
@@ -378,7 +388,7 @@ def _check_object(schema: dict[str, Any], value: Any, path: str) -> str:
     return ""
 
 
-def _check_scalar(  # noqa: PLR0911
+def _check_scalar(  # noqa: PLR0911  # pylint: disable=too-many-return-statements
     schema: dict[str, Any], value: Any, path: str
 ) -> str:
     kind = schema.get("type")
@@ -402,6 +412,8 @@ def _check_scalar(  # noqa: PLR0911
             return f"{path}: expected {'a whole number' if kind == 'integer' else 'a number'}"
         if value < schema.get("minimum", float("-inf")):
             return f"{path}: below the minimum {schema['minimum']}"
+        if value <= schema.get("exclusiveMinimum", float("-inf")):
+            return f"{path}: must be above {schema['exclusiveMinimum']}"
         if value > schema.get("maximum", float("inf")):
             return f"{path}: above the maximum {schema['maximum']}"
     elif kind == "boolean" and not isinstance(value, bool):
@@ -421,6 +433,8 @@ def check(schema: dict[str, Any], value: Any, path: str = "config") -> str:
             return f"{path}: needs at least {schema['minItems']} entries"
         if len(value) > schema.get("maxItems", _MAX_ITEMS):
             return f"{path}: too many entries"
+        if schema.get("uniqueItems") and len({repr(v) for v in value}) < len(value):
+            return f"{path}: duplicate entries"
         for i, item in enumerate(value):
             err = check(schema["items"], item, f"{path}[{i}]")
             if err:
@@ -737,16 +751,39 @@ def _check_references(by: dict[str, list[dict[str, Any]]], models: set[str]) -> 
                 if fld in payload and payload[fld] not in defined:
                     noun = fld.replace("owner_role", "member role").replace("_", " ")
                     return f"{kind} #{n} refers to an undefined {noun}"
-    assets = {m["label"] for m in by["manual_balance"] if m["category"] == "asset"}
-    for n, goal in enumerate(by["goal"], start=1):
-        if any(b not in goals for b in goal.get("funding_buckets", [])):
-            return f"goal #{n} refers to an undefined funding bucket"
-        if assets and any(a not in assets for a in goal.get("funding_assets", [])):
-            return f"goal #{n} refers to an undefined manual-balance asset"
+    reason = _check_funding(by, goals)
+    if reason:
+        return reason
     if roles:
         for n, goal in enumerate(by["goal"], start=1):
             if any(r not in roles for r in goal.get("member_roles", [])):
                 return f"goal #{n} refers to an undefined member role"
+    return ""
+
+
+def _check_funding(by: dict[str, list[dict[str, Any]]], goals: set[str]) -> str:
+    """Funding sources must exist and each may fund at most one goal (#1504).
+
+    A goal without ``funding_buckets`` funds from the bucket with its own name,
+    so that default claim counts too. Otherwise one bucket or asset would be
+    added to two goals' progress and projections.
+    """
+    assets = {m["label"] for m in by["manual_balance"] if m["category"] == "asset"}
+    claimed: set[tuple[str, str]] = set()
+    for n, goal in enumerate(by["goal"], start=1):
+        buckets = goal.get("funding_buckets") or [goal["name"]]
+        if any(b not in goals for b in buckets):
+            return f"goal #{n} refers to an undefined funding bucket"
+        if any(a not in assets for a in goal.get("funding_assets", [])):
+            return f"goal #{n} refers to an undefined manual-balance asset"
+        for source in [("bucket", b) for b in buckets] + [
+            ("asset", a) for a in goal.get("funding_assets", [])
+        ]:
+            if source in claimed:
+                return (
+                    f"goal #{n}: a funding {source[0]} is claimed by more than one goal"
+                )
+            claimed.add(source)
     return ""
 
 

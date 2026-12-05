@@ -461,6 +461,8 @@ def _upload(wizard: Wizard, data: bytes, doc_type: str, name: str) -> dict:
 
 def test_templates_import_through_the_wizard(wizard) -> None:
     for doc_type, name in (
+        # The goals' funding_assets must already be defined manual balances.
+        ("manual_balances_csv", "manual_balances.csv"),
         ("config_yaml", "household_config.yaml"),
         ("goals_csv", "goals.csv"),
         ("market_assumptions_csv", "market_assumptions.csv"),
@@ -501,6 +503,66 @@ def test_yaml_sections_validate() -> None:
     result = owner_config.extract_config("config_yaml", checked, None)
     assert not result.problem, result.problem
     assert not owner_config.check_merged([r.values for r in result.records])
+
+
+def _funding_items(*goal_list: dict) -> list[dict]:
+    ira = {
+        "label": "IRA ****0001",
+        "category": "asset",
+        "balance": 10.0,
+        "balance_date": "2026-01-01",
+    }
+    return [_item("manual_balance", ira)] + [_item("goal", g) for g in goal_list]
+
+
+@pytest.mark.parametrize(
+    "goal_list",
+    [
+        # The review case: an asset claimed by two goals (and bucket B twice,
+        # since goal B funds from its own-name bucket by default).
+        (
+            {"name": "A", "funding_buckets": ["B"], "funding_assets": ["IRA ****0001"]},
+            {"name": "B", "funding_assets": ["IRA ****0001"]},
+        ),
+        # An asset only.
+        (
+            {"name": "A", "funding_assets": ["IRA ****0001"]},
+            {"name": "B", "funding_assets": ["IRA ****0001"]},
+        ),
+        # A bucket only: B's explicit claim on A's default own-name bucket.
+        ({"name": "A"}, {"name": "B", "funding_buckets": ["A"]}),
+    ],
+)
+def test_a_funding_source_cannot_fund_two_goals(goal_list) -> None:
+    reason = owner_config.check_merged(_funding_items(*goal_list))
+    assert "more than one goal" in reason, reason
+
+
+def test_distinct_funding_sources_pass() -> None:
+    ok = _funding_items(
+        {"name": "A", "funding_buckets": ["B"], "funding_assets": ["IRA ****0001"]},
+        {"name": "B", "funding_buckets": ["A"]},
+    )
+    assert not owner_config.check_merged(ok)
+
+
+@pytest.mark.parametrize("field", ["funding_buckets", "funding_assets"])
+def test_duplicate_funding_entries_are_rejected(field) -> None:
+    reason = owner_config.check(
+        owner_config.KIND_SCHEMAS["goal"], {"name": "A", field: ["X", "X"]}
+    )
+    assert "duplicate" in reason, reason
+
+
+def test_unknown_funding_asset_rejected_without_any_manual_asset() -> None:
+    items = [_item("goal", {"name": "A", "funding_assets": ["IRA ****0001"]})]
+    assert "undefined manual-balance asset" in owner_config.check_merged(items)
+
+
+def test_zero_target_amount_is_rejected() -> None:
+    schema = owner_config.KIND_SCHEMAS["goal"]
+    assert "above" in owner_config.check(schema, {"name": "A", "target_amount": 0})
+    assert not owner_config.check(schema, {"name": "A", "target_amount": 0.01})
 
 
 # -- HTTP and manifest ----------------------------------------------------------------

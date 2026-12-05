@@ -33,7 +33,9 @@ them as "Goals and planned contributions (CSV)" and "Capital-market
 assumptions (CSV)" (or use the `goals:` / `market_assumptions:` sections of
 `household_config.yaml`). A goal is funded by its goal-pivot buckets
 (`funding_buckets`, `;`-separated; default: the bucket named like the goal)
-plus owner manual-balance assets (`funding_assets`, AC-05 labels). Its
+plus owner manual-balance assets (`funding_assets`, AC-05 labels, which
+must already be imported). Each bucket or asset may fund only one goal, and
+`target_amount` must be above 0 (leave it blank for no target). Its
 projection uses its profile mix, else the household asset-class targets. The
 assumption rows shown are the labelled defaults
 (`portfolio_utils/pm/projection.py`, version `cma-default-2026-12`: annual,
