@@ -35,6 +35,8 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from portfolio_utils.pm.widgets import render as pm_render
+
 from . import IMPORTER_VERSION
 from .config_widgets import readout
 from .importers import FACT_TABLES
@@ -215,6 +217,17 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
         params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
         try:
             return readout(get_wizard().target, view, params)
+        except KeyError as exc:
+            raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
+    @app.get("/pm/{view}")
+    def pm_view(view: str, request: Request) -> Any:
+        """Bucket rollup views (#1500, AC-09) over positions and owner config."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, view, params)
         except KeyError as exc:
             raise HTTPException(404, {"message": "unknown view"}) from exc
         except ValueError as exc:

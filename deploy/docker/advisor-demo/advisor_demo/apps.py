@@ -73,6 +73,8 @@ OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_s
 UPLOAD = "upload_id"
 # Owner-config readouts (#1493) take the header's shared params by name.
 CONFIG_PARAMS = ("household_id", "as_of", "group_by")
+# Bucket rollup views (#1500) also take the header's account scope.
+ROLLUP_PARAMS = ("household_id", "account_scope", "as_of", "group_by")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -139,7 +141,27 @@ REAL: dict[str, Real] = {
     "pm_pr_models": Real(IMPORT, 24, 8, CONFIG_PARAMS),
     "pm_pr_people": Real(IMPORT, 16, 8, CONFIG_PARAMS),
     "pm_bk_sleeves": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    # Bucket rollup views (#1500, AC-09), same backend under /pm/*. They also
+    # follow the header's account scope.
+    "pm_ov_kpis": Real(IMPORT, 40, 9, ROLLUP_PARAMS),
+    "pm_ov_sunburst": Real(IMPORT, 20, 15, ROLLUP_PARAMS),
+    "pm_ov_groups": Real(IMPORT, 20, 15, ROLLUP_PARAMS),
+    "pm_bk_list": Real(IMPORT, 14, 18, ROLLUP_PARAMS),
+    "pm_bk_detail": Real(IMPORT, 26, 18, ROLLUP_PARAMS),
+    "pm_bk_holdings": Real(IMPORT, 20, 12, ROLLUP_PARAMS),
+    "pm_bk_tags": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
 }
+
+# The bucket rollup widgets (#1500), in their Overview / Buckets order.
+ROLLUP_WIDGETS = (
+    "pm_ov_kpis",
+    "pm_ov_sunburst",
+    "pm_ov_groups",
+    "pm_bk_list",
+    "pm_bk_detail",
+    "pm_bk_holdings",
+    "pm_bk_tags",
+)
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (
