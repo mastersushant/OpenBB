@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import data
+from . import data, settings_status
 from .registry import Params, col, figure, metric, widget
 
 ADV = ("household_id", "as_of")
@@ -1306,18 +1306,22 @@ def bt_nautilus(_: Params) -> str:
 # === Data & Operations ======================================================
 @widget(
     "ops_feedback",
-    "Feedback Inbox (placeholder)",
-    "markdown",
+    "Feedback Inbox",
+    "table",
     40,
-    6,
-    params=ADV,
+    8,
+    params=(),
     sub="Data & Ops",
-    desc="Placeholder for the feedback widget and triage inbox.",
+    desc="Open and recent SitePing feedback issues from the local Gitea "
+    "(#1490): title, labels, state and created date only.",
+    columns=[
+        col("title", "Title"),
+        col("labels", "Labels"),
+        col("state", "State"),
+        col("created", "Created", "date"),
+        col("reason", "Reason"),
+    ],
+    extra={"endpoint": "ops/settings/feedback"},
 )
-def ops_feedback(_: Params) -> str:
-    return (
-        "#### 💬 Feedback inbox (placeholder)\n"
-        "| When | View | Note | State |\n|---|---|---|---|\n"
-        "| 2026-11-30 | Portfolio > Concentration | 'Show soft limit on the chart' | new |\n"
-        "| 2026-11-29 | Documents & Review | 'Need keyboard accept' | triaged |\n"
-    )
+def ops_feedback(_: Params) -> list[dict[str, Any]]:
+    return settings_status.section("feedback")

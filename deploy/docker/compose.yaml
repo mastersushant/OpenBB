@@ -308,6 +308,9 @@ services:
     secrets:
       - litellm_api_key
       - advisor_demo_token
+      # #1515: read-only feedback inbox (Settings & Health), the same
+      # owner-created token SitePing uses; reported as present/absent only.
+      - gitea_feedback_token
     environment:
       # PR #1491 F1: every route but /health needs this bearer token
       # (seed_workspace.py saves it on the connection and the agent).
@@ -317,6 +320,14 @@ services:
       ADVISOR_AGENT_MODEL: ${ADVISOR_AGENT_MODEL:-claude-sonnet-5.5}
       LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
       LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+      # Settings & Health status views (#1515): /ops/settings/*.
+      GITEA_API_URL: ${OPENBB_GITEA_URL:-http://gitea.example:3000}/api/v1
+      GITEA_REPOSITORY: ${OPENBB_GITEA_FEEDBACK_REPO:-owner.example/openbb-feedback}
+      GITEA_TOKEN_FILE: /run/secrets/gitea_feedback_token
+      ADVISOR_BACKUP_STATUS_DIR: /backup-status
+    volumes:
+      # backup.sh's status log only (timestamps and kinds), read-only.
+      - ${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}/status:/backup-status:ro
     ports:
       - "${OPENBB_HTTP_BIND:-127.0.0.1}:6130:6130"
     networks:
