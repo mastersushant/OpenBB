@@ -13,7 +13,8 @@ Document status (disjoint, so the KPIs add up):
 * ``duplicate``     exact duplicate of an earlier upload (never deleted)
 * ``quarantined``   failed validation or rejected at review
 * ``correction``    accepted and supersedes an earlier accepted version of
-  the same document (same institution, type, account and period month)
+  the same document (same institution, type, non-empty account last 4 and
+  the same full period, start and end)
 * ``accepted``      accepted, not (or no longer reported as) a correction
 
 Missing checklist: driven by the owner's expected-document register
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from .importers import DOC_TYPES, INSTITUTION_LABELS
+from .masking import is_masked_ok, mask_label
 from .store import EvidenceStore
 
 LOG = logging.getLogger("portfolio_utils.import_wizard")
@@ -56,13 +58,12 @@ REGISTER_COLUMNS = (
     "priority",
 )
 _LAST4 = re.compile(r"^\d{4}$")
-
-
-def mask_label(label: str) -> str:
-    """Mask every run of 4+ digits in an account label to its last four."""
-    return re.sub(
-        r"\d{4,}", lambda m: "…" + m.group(0)[-4:], re.sub(r"[\s-]+(?=\d)", " ", label)
-    )
+MAX_REGISTER_BYTES = 256 * 1024
+MAX_CELL_CHARS = 200
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+# Same character set as the wizard's owner field (service._TEXT_FIELD).
+_OWNER = re.compile(r"^[\w .,'&/()#*-]{0,64}$")
+_BLOCKS = re.compile(r"^[\w .,'&/()#:;-]{0,160}$")
 
 
 def _last4(label: str) -> str:
@@ -87,13 +88,21 @@ def _month(day: str) -> str:
     return (day or "")[:7]
 
 
-def _doc_key(rec: dict[str, Any]) -> tuple[str, str, str, str]:
+def _doc_key(rec: dict[str, Any]) -> tuple[str, str, str, str, str]:
     return (
         rec["institution"],
         rec["doc_type"],
         rec["last4"],
-        _month(rec["period_end"]),
+        rec["period_start"],
+        rec["period_end"],
     )
+
+
+def _period_label(start: str, end: str) -> str:
+    """``YYYY-MM`` for a one-month period, else ``start – end``."""
+    if _month(start) == _month(end):
+        return _month(end)
+    return f"{start} – {end}"
 
 
 def _receipt_docs(store: EvidenceStore) -> list[dict[str, Any]]:
@@ -137,10 +146,15 @@ def _written(store: EvidenceStore, doc: dict[str, Any]) -> int:
 
 
 def chains(docs: list[dict[str, Any]]) -> dict[tuple, list[dict[str, Any]]]:
-    """Correction chains: accepted versions per document key (>= 2 files)."""
+    """Correction chains: accepted versions per document key (>= 2 files).
+
+    Positive evidence only: a document chains when its account last 4 is
+    known and its full period (start and end) matches; an unknown account or
+    a different period is never treated as a correction.
+    """
     groups: dict[tuple, list[dict[str, Any]]] = {}
     for doc in docs:
-        if not doc["period_end"]:
+        if not (doc["last4"] and doc["period_start"] and doc["period_end"]):
             continue
         group = groups.setdefault(_doc_key(doc), [])
         if all(d["sha256"] != doc["sha256"] for d in group):
@@ -242,7 +256,7 @@ def lineage_rows(store: EvidenceStore, owner: str = "") -> list[dict[str, Any]]:
             rows.append(
                 {
                     "document": f"{doc_name(key[0], key[1])} {chain[0]['account']}".strip(),
-                    "period": key[3],
+                    "period": _period_label(key[3], key[4]),
                     "version": f"v{n} → v{n + 1}",
                     "superseded_receipt": old["receipt_id"][:16] + "…",
                     "superseding_receipt": new["receipt_id"][:16] + "…",
@@ -271,21 +285,48 @@ def load_register(path: Path) -> list[dict[str, str]] | None:
     if not path.is_file():
         return None
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        size = path.stat().st_size
+        if size > MAX_REGISTER_BYTES:
+            raise RegisterError(f"register too large (over {MAX_REGISTER_BYTES} bytes)")
+        text = path.read_bytes().decode("utf-8-sig")
     except OSError as exc:
         raise RegisterError("expected-document register unreadable") from exc
-    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
-    reader = csv.DictReader(lines)
+    except UnicodeDecodeError as exc:
+        raise RegisterError("register is not UTF-8 text") from exc
+    lines = [
+        ln
+        for ln in text.splitlines(keepends=True)
+        if ln.strip() and not ln.startswith("#")
+    ]
+    try:
+        return _parse_register(csv.DictReader(lines))
+    except csv.Error as exc:
+        raise RegisterError("register is not valid CSV") from exc
+
+
+def _parse_register(reader: csv.DictReader) -> list[dict[str, str]]:
     if set(REGISTER_COLUMNS) - set(reader.fieldnames or ()):
         raise RegisterError("register is missing columns: use the template")
     items = []
     for n, raw in enumerate(reader, start=2):
-        row = {k: (raw.get(k) or "").strip() for k in REGISTER_COLUMNS}
-        problem = _register_problem(row)
+        cells = {k: raw.get(k) or "" for k in REGISTER_COLUMNS}
+        problem = _cell_problem(cells)
+        row = {k: v.strip() for k, v in cells.items()}
+        problem = problem or _register_problem(row)
         if problem:
             raise RegisterError(f"register line {n}: {problem}")
         items.append(row)
     return items
+
+
+def _cell_problem(cells: dict[str, str]) -> str:
+    """Length cap and spreadsheet-formula guard, on the raw (unstripped) cell."""
+    for name, value in cells.items():
+        if len(value) > MAX_CELL_CHARS:
+            return f"{name} is too long (over {MAX_CELL_CHARS} characters)"
+        if value.startswith(_FORMULA_START) or value.strip().startswith(_FORMULA_START):
+            return f"{name} looks like a spreadsheet formula"
+    return ""
 
 
 def _register_problem(row: dict[str, str]) -> str:
@@ -295,6 +336,12 @@ def _register_problem(row: dict[str, str]) -> str:
         return "cadence must be monthly, quarterly or annual"
     if row["account_last4"] and not _LAST4.match(row["account_last4"]):
         return "account_last4 must be exactly 4 digits"
+    if not _OWNER.match(row["owner"]) or not is_masked_ok(row["owner"]):
+        return "owner has unsupported characters or is too long"
+    if not _BLOCKS.match(row["blocks"]):
+        return "blocks has unsupported characters or is too long"
+    if not is_masked_ok(row["blocks"]):
+        return "blocks must not carry an account number (more than 4 digits)"
     if row["priority"] and row["priority"] not in PRIORITIES:
         return "priority must be high, medium or low"
     if row["start"]:
@@ -394,7 +441,7 @@ def missing_rows(
                 {
                     "document": doc_name(item["institution"], item["doc_type"]),
                     "account": (
-                        f"…{item['account_last4']}"
+                        f"****{item['account_last4']}"
                         if item["account_last4"]
                         else "(any account)"
                     ),
