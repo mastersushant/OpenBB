@@ -120,6 +120,27 @@ def _col(field: str, header: str, **kw: Any) -> dict[str, Any]:
     return {"field": field, "headerName": header, **kw}
 
 
+ACCOUNT_PARAMS = [
+    {
+        "paramName": "snapshot_date",
+        "label": "As of",
+        "description": "Valuation date; data after it is ignored.",
+        "type": "date",
+        "value": None,
+        "optional": True,
+        "show": True,
+    },
+    {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Account from the register; blank for all.",
+        "type": "endpoint",
+        "optionsEndpoint": "/options/accounts",
+        "value": "",
+        "optional": True,
+    },
+]
+
 WIDGETS: dict[str, dict[str, Any]] = {
     "import_wizard": {
         "name": "Import Wizard",
@@ -175,6 +196,70 @@ WIDGETS: dict[str, dict[str, Any]] = {
                     _col("importer", "Importer"),
                     _col("file_sha256", "File sha256"),
                     _col("receipt_id", "Receipt"),
+                ],
+            }
+        },
+    },
+    "adv_acct_kpis": {
+        "name": "Account Health",
+        "description": "Registered accounts by freshness (fresh, stale, unknown) "
+        "and open reconciliation breaks. Unknown is not zero.",
+        "type": "metric",
+        "endpoint": "advisor/accounts/health",
+        "gridData": {"w": 28, "h": 5},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+    },
+    "adv_ov_coverage": {
+        "name": "Coverage & As-of",
+        "description": "Which registered accounts feed the totals, how fresh they "
+        "are and what the register excludes.",
+        "type": "markdown",
+        "endpoint": "advisor/accounts/coverage",
+        "gridData": {"w": 12, "h": 5},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+    },
+    "adv_acct_recon": {
+        "name": "Reconciliation Issues",
+        "description": "Receipts whose statement or export total differs from the "
+        "published rows by more than $0.01, with the receipt id as evidence.",
+        "type": "table",
+        "endpoint": "advisor/accounts/reconciliation",
+        "gridData": {"w": 22, "h": 8},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("account", "Account"),
+                    _col("issue", "Issue", width=260),
+                    _col("status", "Status"),
+                    _col("delta", "Difference", cellDataType="number"),
+                    _col("evidence", "Evidence"),
+                    _col("next", "Next action", width=220),
+                ],
+            }
+        },
+    },
+    "adv_acct_refresh_log": {
+        "name": "Refresh Log",
+        "description": "Import attempts: completed, failed (quarantined), queued, "
+        "running or awaiting review.",
+        "type": "table",
+        "endpoint": "advisor/accounts/refresh_log",
+        "gridData": {"w": 18, "h": 8},
+        "refetchInterval": 15000,
+        "params": [ACCOUNT_PARAMS[1]],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("time", "Time (UTC)"),
+                    _col("account", "Account"),
+                    _col("state", "State"),
+                    _col("detail", "Detail", width=240),
                 ],
             }
         },

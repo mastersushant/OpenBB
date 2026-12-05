@@ -115,25 +115,6 @@ def ov_kpis(p: Params) -> list[dict[str, Any]]:
 
 
 @widget(
-    "adv_ov_coverage",
-    "Coverage & As-of",
-    "markdown",
-    12,
-    5,
-    sub="Overview",
-    desc="Which accounts feed the totals, how fresh they are and what is excluded.",
-)
-def ov_coverage(p: Params) -> str:
-    return (
-        f"**As of {p['as_of']}** (valuation date)  \n"
-        "✅ Included: 8 accounts · ⛔ Excluded: HSA (no statement)  \n"
-        "🟠 Stale: Rewards Card (4 days)  \n"
-        "Unpriced holdings: 0 · Unmapped: 0  \n"
-        "_Unknown ≠ zero: excluded accounts are not counted as $0._"
-    )
-
-
-@widget(
     "adv_ov_networth",
     "Net Worth Trend",
     "chart",
@@ -291,26 +272,6 @@ def ov_attention(p: Params) -> list[dict[str, Any]]:
 
 # --- Accounts ------------------------------------------------------------
 @widget(
-    "adv_acct_kpis",
-    "Account Health",
-    "metric",
-    28,
-    5,
-    sub="Accounts",
-    desc="Approved accounts, freshness and reconciliation counts.",
-)
-def acct_kpis(p: Params) -> list[dict[str, Any]]:
-    rows = _accounts(p)
-    return [
-        metric("Approved accounts", len(rows)),
-        metric("Fresh", sum(r[6] == "fresh" for r in rows)),
-        metric("Stale", sum(r[6] == "stale" for r in rows)),
-        metric("Unknown", sum(r[6] == "unknown" for r in rows)),
-        metric("Reconciliation issues", sum(r[8] != "reconciled" for r in rows)),
-    ]
-
-
-@widget(
     "adv_acct_table",
     "Approved Accounts",
     "table",
@@ -347,98 +308,6 @@ def acct_table(p: Params) -> list[dict[str, Any]]:
             "source": f"src://{a[0].lower()}/statements",
         }
         for a in _accounts(p)
-    ]
-
-
-@widget(
-    "adv_acct_recon",
-    "Reconciliation Issues",
-    "table",
-    22,
-    8,
-    sub="Accounts",
-    desc="Open reconciliation breaks with the evidence needed to close them.",
-    columns=[
-        col("account", "Account"),
-        col("issue", "Issue"),
-        col("delta", "Difference", "money"),
-        col("evidence", "Evidence"),
-        col("next", "Next action"),
-    ],
-)
-def acct_recon(p: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "account": "DEMO-CC-01",
-            "issue": "Unmatched charge 2026-11-24",
-            "delta": amt(-84.12, p),
-            "evidence": "DOC-0103 p.2",
-            "next": "Classify or dispute",
-        },
-        {
-            "account": "DEMO-ESPP-01",
-            "issue": "Cost basis missing (2 lots)",
-            "delta": None,
-            "evidence": "missing RSU confirmation",
-            "next": "Upload document",
-        },
-        {
-            "account": "DEMO-HSA-01",
-            "issue": "No statement on file",
-            "delta": None,
-            "evidence": "-",
-            "next": "Register source",
-        },
-    ]
-
-
-@widget(
-    "adv_acct_refresh_log",
-    "Refresh Log",
-    "table",
-    18,
-    8,
-    sub="Accounts",
-    desc="Recent source refresh attempts with queued/running/failed states.",
-    columns=[
-        col("time", "Time"),
-        col("account", "Account"),
-        col("state", "State"),
-        col("detail", "Detail"),
-    ],
-)
-def acct_refresh(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "time": "2026-11-30 06:10",
-            "account": "DEMO-CHK-01",
-            "state": "✅ completed",
-            "detail": "42 transactions, 0 duplicates",
-        },
-        {
-            "time": "2026-11-30 06:10",
-            "account": "DEMO-SAV-01",
-            "state": "✅ completed",
-            "detail": "1 transaction",
-        },
-        {
-            "time": "2026-11-29 22:15",
-            "account": "DEMO-BRK-01",
-            "state": "✅ completed",
-            "detail": "positions + 6 activity rows",
-        },
-        {
-            "time": "2026-11-27 21:02",
-            "account": "DEMO-CC-01",
-            "state": "❌ failed",
-            "detail": "statement not yet available; retry is safe",
-        },
-        {
-            "time": "2026-11-30 06:12",
-            "account": "DEMO-401K-01",
-            "state": "⏳ queued",
-            "detail": "waiting for monthly window",
-        },
     ]
 
 
