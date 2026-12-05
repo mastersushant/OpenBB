@@ -432,7 +432,12 @@ def test_http_summary_on_real_holdings(client: TestClient) -> None:
 
 def test_manifest_serves_the_risk_widgets() -> None:
     served = widgets_manifest()
-    assert set(RISK_WIDGETS) == {"pm_rk_corr", "pm_rk_dd"}
+    assert set(RISK_WIDGETS) == {
+        "pm_rk_corr",
+        "pm_rk_dd",
+        "pm_rk_factor",
+        "pm_rk_stress",
+    }
     for wid, spec in RISK_WIDGETS.items():
         assert served[wid]["endpoint"] == spec["endpoint"]
         assert "MOCK" not in served[wid]["name"]

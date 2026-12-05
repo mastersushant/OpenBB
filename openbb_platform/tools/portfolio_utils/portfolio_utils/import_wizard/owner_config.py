@@ -68,6 +68,7 @@ KINDS = (
     "manual_balance",
     "asset_class_override",
     "asset_class_target",
+    "stress_scenario",
 )
 # Asset classes (#1501, AC-10): the profile mix keys. "unclassified" is never
 # an owner input; it is what the classifier shows when nothing is known.
@@ -253,6 +254,16 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         target_pct=_PCT,
         band_pp=_PCT,
     ),
+    # Owner stress shocks (#1503, AC-12): one row per scenario and asset class
+    # or symbol (exactly one of the two, checked in check_merged).
+    "stress_scenario": _obj(
+        ("scenario", "shock_pct"),
+        scenario=_NAME,
+        asset_class={"type": "string", "enum": list(ASSET_CLASSES)},
+        symbol=_SYMBOL,
+        shock_pct={"type": "number", "minimum": -100, "maximum": 1000},
+        note=_TEXT,
+    ),
 }
 MORTGAGE_TERMS = ("loan_amount", "annual_rate_pct", "term_years", "first_payment_date")
 
@@ -274,6 +285,7 @@ SECTIONS: dict[str, str] = {
     "manual_balances": "manual_balance",
     "asset_class_overrides": "asset_class_override",
     "asset_class_targets": "asset_class_target",
+    "stress_scenarios": "stress_scenario",
 }
 _MODEL_ENTRY = dict(
     KIND_SCHEMAS["model"],
@@ -313,6 +325,7 @@ CSV_KINDS = {
     "asset_class_targets_csv": "asset_class_target",
     "tlh_replacements_csv": "tlh_replacement",  # #1506
     "tax_inputs_csv": "tax_input",  # #1506 (gains_budget per year)
+    "stress_scenarios_csv": "stress_scenario",  # #1503
 }
 DEFAULT_HOUSEHOLD = "household"
 _DIGIT_RUN = re.compile(r"\d{5,}")
@@ -434,6 +447,11 @@ def item_key(kind: str, p: dict[str, Any]) -> str:
         "manual_balance": lambda: p["label"],
         "asset_class_override": lambda: p["symbol"],
         "asset_class_target": lambda: p["asset_class"],
+        "stress_scenario": lambda: (
+            f"{p['scenario']}|{p['symbol']}"
+            if p.get("symbol")
+            else f"{p['scenario']}|class:{p.get('asset_class', '')}"
+        ),
     }
     return str(keys.get(kind, lambda: p["name"])())
 
@@ -669,7 +687,19 @@ def check_merged(items: list[dict[str, Any]]) -> str:
     mix = [float(t["target_pct"]) for t in by["asset_class_target"]]
     if mix and not _sums_to_100(mix):
         return "asset class targets: weights do not sum to 100%"
-    return _check_references(by, models) or _check_manual(by["manual_balance"])
+    return (
+        _check_references(by, models)
+        or _check_manual(by["manual_balance"])
+        or _check_stress(by["stress_scenario"])
+    )
+
+
+def _check_stress(entries: list[dict[str, Any]]) -> str:
+    """Each stress shock targets exactly one asset class or one symbol."""
+    for n, entry in enumerate(entries, start=1):
+        if ("asset_class" in entry) == ("symbol" in entry):
+            return f"stress scenario #{n}: needs exactly one of asset_class or symbol"
+    return ""
 
 
 def _check_manual(entries: list[dict[str, Any]]) -> str:

@@ -27,3 +27,14 @@ Asset classes are `equity`, `bonds`, `cash` and `other`. An override wins over
 the fmp_cached fund data; a fund with no class anywhere shows as
 `unclassified`. Targets must sum to 100; a blank `band_pp` means the default
 ±5 pp. Per-bucket targets and bands stay in `target_bands:` (AC-02).
+
+`stress_scenarios.csv` holds the owner's stress shocks for AC-12 (#1503,
+`pm_rk_stress`). Import it through the import wizard as "Stress scenarios
+(CSV)" (or add the same rows under `stress_scenarios:` in
+`household_config.yaml`). Each row is one shock of a named scenario, in
+percent (-100 to 1000), on exactly one asset class (`equity`, `bonds`, `cash`,
+`other`) or one symbol; a symbol shock wins over its asset class. Holdings with
+no matching shock show as "not shocked", never as a 0% move. Three labelled
+default scenarios (2008, 2020-03, 2022 rates) are always shown; an owner
+scenario with the same name replaces a default. The example rows are
+synthetic.

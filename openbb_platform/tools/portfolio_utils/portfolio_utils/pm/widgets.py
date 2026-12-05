@@ -40,7 +40,7 @@ from typing import Any
 
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
-from . import drift, risk
+from . import drift, factor, risk, stress
 from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
@@ -339,6 +339,48 @@ RISK_WIDGETS: dict[str, dict[str, Any]] = {
         (20, 10),
         RISK,
     ),
+    "pm_rk_factor": _spec(
+        "Factor Exposures",
+        "OLS betas of each Group-by bucket and the Total on market (SPY), size "
+        "(IWM-SPY) and value (IWD-IWF) over 1y of daily split-adjusted price "
+        "returns, with R² and the observation count; unknown below 60 returns.",
+        "table",
+        "risk_factors",
+        (14, 10),
+        RISK,
+        [
+            _col("series", "Series"),
+            _col("beta_market", "Beta market", cellDataType="number"),
+            _col("beta_size", "Beta size", cellDataType="number"),
+            _col("beta_value", "Beta value", cellDataType="number"),
+            _col("r2", "R²", cellDataType="number"),
+            _col("observations", "Observations", cellDataType="number"),
+            _col("status", "Status", width=90),
+            _col("reason", "Reason", width=220),
+            _col("basis", "Basis", width=220),
+        ],
+    ),
+    "pm_rk_stress": _spec(
+        "Stress Scenarios",
+        "Owner-defined and labelled default shocks per asset class or symbol "
+        "applied to current holdings; holdings with no matching shock are "
+        "'not shocked', never 0.",
+        "table",
+        "risk_stress",
+        (40, 8),
+        RISK,
+        [
+            _col("scenario", "Scenario", width=200),
+            _col("source", "Source", width=80),
+            _money("impact", "Impact"),
+            _col("impact_pct", "Impact (%)", cellDataType="number"),
+            _money("shocked_value", "Shocked value"),
+            _money("not_shocked_value", "Not shocked value"),
+            _col("worst", "Worst bucket"),
+            _col("status", "Status", width=90),
+            _col("reason", "Reason", width=220),
+        ],
+    ),
 }
 
 VIEWS = (
@@ -580,6 +622,10 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
         return drift.render(target, view, params)
     if view in risk.VIEWS:
         return risk.render(target, view, params)
+    if view in factor.VIEWS:
+        return factor.render(target, view, params)
+    if view in stress.VIEWS:
+        return stress.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     if view == "kpis":

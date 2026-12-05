@@ -263,24 +263,9 @@ def pm_al_rebal(p: Params) -> list[dict[str, Any]]:
 
 
 # === Risk & Analytics ========================================================
-@widget(
-    "pm_rk_factor",
-    "Factor Exposures",
-    "chart",
-    14,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Beta and style factor loadings of managed assets (synthetic).",
-)
-def pm_rk_factor(_: Params) -> dict[str, Any]:
-    f = ["Market", "Size", "Value", "Momentum", "Quality", "Low vol"]
-    trace = {"type": "bar", "x": f, "y": [0.92, -0.15, 0.08, 0.21, 0.18, -0.06]}
-    return figure([trace], "Factor loadings")
-
-
-# pm_rk_corr and pm_rk_dd are real since #1503 (AC-12): Document Import
-# backend, /pm/risk_correlation and /pm/risk_drawdown.
+# pm_rk_corr, pm_rk_dd, pm_rk_factor and pm_rk_stress are real since #1503
+# (AC-12): Document Import backend, /pm/risk_correlation, /pm/risk_drawdown,
+# /pm/risk_factors and /pm/risk_stress.
 
 
 @widget(
@@ -297,36 +282,6 @@ def pm_rk_mc(_: Params) -> dict[str, Any]:
     goals = ["Retirement", "Growth", "Income", "Near-term goals"]
     trace = {"type": "bar", "x": goals, "y": [78, 64, 88, 93], "name": "P(success) %"}
     return figure([trace], "P(goal met) % (1,000 paths)", yaxis={"range": [0, 100]})
-
-
-@widget(
-    "pm_rk_stress",
-    "Stress Scenarios",
-    "table",
-    40,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Estimated impact of historical and hypothetical shocks.",
-    columns=[
-        col("scenario", "Scenario"),
-        col("impact_pct", "Impact (%)", "num"),
-        col("impact", "Impact", "money"),
-        col("worst", "Worst bucket"),
-    ],
-)
-def pm_rk_stress(p: Params) -> list[dict[str, Any]]:
-    total = sum(r["value"] for r in _holdings(p))
-    shocks = [
-        ("2008 GFC replay", -31.5, "Growth"),
-        ("2020 Covid crash", -19.8, "Growth"),
-        ("Rates +200 bp", -7.4, "Retirement"),
-        ("Employer stock -50%", -4.1, "Near-term goals"),
-    ]
-    return [
-        {"scenario": s, "impact_pct": i, "impact": amt(total * i / 100, p), "worst": w}
-        for s, i, w in shocks
-    ]
 
 
 # === Performance & Attribution ===============================================

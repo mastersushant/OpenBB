@@ -43,8 +43,8 @@ The document is ``stale`` when the last shared close is more than
 chart titles) is that last close.
 
 Bucket labels are masked (:func:`rollup.mask_label`); logs carry counts only.
-Factor exposures (``pm_rk_factor``) and stress scenarios (``pm_rk_stress``)
-are not built yet.
+Factor exposures (``pm_rk_factor``) are in :mod:`.factor`, stress scenarios
+(``pm_rk_stress``) in :mod:`.stress`.
 """
 
 from __future__ import annotations
@@ -232,7 +232,8 @@ def aligned_returns(
 
 
 # -- baskets ---------------------------------------------------------------------------
-def _is_cash(h: Holding) -> bool:
+def is_cash(h: Holding) -> bool:
+    """Whether a holding is cash (the CASH symbol or a bank balance)."""
     return h.symbol == CASH_SYMBOL or h.source == "bank"
 
 
@@ -301,9 +302,9 @@ def basket(  # pylint: disable=too-many-locals
         return Series(name, market.status, market.reason)
     members = list(members)
     unknown = [h for h in members if h.value is None]
-    cash = sum(h.value for h in members if h.value is not None and _is_cash(h))
+    cash = sum(h.value for h in members if h.value is not None and is_cash(h))
     priced = [
-        h for h in members if h.value is not None and h.value > 0 and not _is_cash(h)
+        h for h in members if h.value is not None and h.value > 0 and not is_cash(h)
     ]
     missing = [h for h in priced if not market.returns.get(h.symbol)]
     unadjusted = [h for h in missing if h.symbol in market.unadjusted]
@@ -370,7 +371,10 @@ def basket(  # pylint: disable=too-many-locals
     )
 
 
-def _market(prices: PriceData | None, symbols: list[str], start: str, end: str):
+def read_market(
+    prices: PriceData | None, symbols: list[str], start: str, end: str
+) -> Market:
+    """Aligned daily returns of ``symbols`` (``unavailable`` when unreadable)."""
     if prices is None:
         return Market(
             {}, {}, "unavailable", "price data not configured (PM_FMP_CACHE_DATABASE)"
@@ -408,7 +412,7 @@ def _holdings(result: Rollup, market: Market) -> list[tuple[str, Series]]:
     """Return the largest holdings by value (symbols aggregated across accounts)."""
     values: dict[str, float] = {}
     for h in result.holdings:
-        if h.value is not None and h.value > 0 and not _is_cash(h):
+        if h.value is not None and h.value > 0 and not is_cash(h):
             values[h.symbol] = values.get(h.symbol, 0.0) + h.value
     top = sorted(values, key=lambda s: (-values[s], s))[:TOP_HOLDINGS]
     out = []
@@ -440,10 +444,10 @@ def analyse(
         {
             h.symbol
             for h in result.holdings
-            if h.value is not None and h.value > 0 and not _is_cash(h)
+            if h.value is not None and h.value > 0 and not is_cash(h)
         }
     )
-    market = _market(prices, symbols, start, end)
+    market = read_market(prices, symbols, start, end)
     total = basket(TOTAL, result.holdings, market)
     calendar = total.dates[1:] if total.known else None
     buckets: dict[str, list[Holding]] = {}
