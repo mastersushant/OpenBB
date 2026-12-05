@@ -25,6 +25,8 @@ _spec.loader.exec_module(seed_workspace)
 FAKE_TOKEN = "fake-pi-token"  # noqa: S105
 FAKE_PORTFOLIO_TOKEN = "fake-portfolio-token"  # noqa: S105
 FAKE_IMPORT_TOKEN = "fake-import-token"  # noqa: S105
+FAKE_ADVISOR_TOKEN = "fake-advisor-token"  # noqa: S105
+FAKE_REPORTER_TOKEN = "fake-reporter-token"  # noqa: S105
 
 
 def _generated(**extra: str) -> dict[str, str]:
@@ -33,6 +35,8 @@ def _generated(**extra: str) -> dict[str, str]:
         "PI_WIDGET_BACKEND_TOKEN": FAKE_TOKEN,
         "PORTFOLIO_API_TOKEN": FAKE_PORTFOLIO_TOKEN,
         "IMPORT_WIZARD_TOKEN": FAKE_IMPORT_TOKEN,
+        "ADVISOR_DEMO_TOKEN": FAKE_ADVISOR_TOKEN,
+        "SITEPING_REPORTER_TOKEN": FAKE_REPORTER_TOKEN,
         **extra,
     }
 
@@ -78,7 +82,20 @@ def test_frontend_origin_from_env():
 def test_pi_and_portfolio_backends_get_bearer_header_others_none():
     backends = {b["name"]: b for b in seed_workspace.build_backends({}, _generated())}
     assert backends["OpenBB Platform"]["endpointHeaders"] == []
-    assert backends["Advisor Demo (synthetic)"]["endpointHeaders"] == []
+    # PR #1491 F1/F2: the advisor demo is gated, and its connection also
+    # carries the feedback reporter token the Workspace overlay sends.
+    assert backends["Advisor Demo (synthetic)"]["endpointHeaders"] == [
+        {
+            "key": "Authorization",
+            "value": f"Bearer {FAKE_ADVISOR_TOKEN}",
+            "location": "headers",
+        },
+        {
+            "key": "X-OpenBB-Feedback-Token",
+            "value": FAKE_REPORTER_TOKEN,
+            "location": "headers",
+        },
+    ]
     assert backends["Portfolio"]["endpointHeaders"] == [
         {
             "key": "Authorization",
@@ -223,6 +240,10 @@ class FakeWorkspace:
                 ]
             return [{"name": "App"}]
         if url.endswith("/agents.json"):
+            # PR #1491 F1: agents.json is gated; the probe sends the token.
+            assert (headers or {}).get(
+                "Authorization"
+            ) == f"Bearer {FAKE_ADVISOR_TOKEN}"
             return {"demo_agent": {"name": "Demo"}}
         if url.endswith("/pro/login"):
             self.logins.append((headers or {}).get("Origin"))
@@ -249,7 +270,8 @@ class FakeWorkspace:
         if url.endswith("/pro/custom-copilot"):
             if method == "GET":
                 return list(self.copilots)
-            assert method == "PUT" and body["copilots"] == [] and body["headers"] == {}
+            assert method == "PUT" and body["copilots"] == []
+            assert body["headers"] == {"Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}"}
             self.posts += 1
             # like insert_or_update_custom_copilot: an update by uuid keeps the
             # stored URL (only headers/copilots change); otherwise insert.
@@ -273,6 +295,8 @@ def env_dir(tmp_path):
     # The Portfolio API token lives in its own file, as init_secrets.py writes it.
     portfolio_token = generated.pop("PORTFOLIO_API_TOKEN")
     import_token = generated.pop("IMPORT_WIZARD_TOKEN")
+    advisor_token = generated.pop("ADVISOR_DEMO_TOKEN")
+    reporter_token = generated.pop("SITEPING_REPORTER_TOKEN")
     (tmp_path / "generated.env").write_text(
         "".join(f"{k}={v}\n" for k, v in generated.items()), encoding="utf-8"
     )
@@ -282,6 +306,12 @@ def env_dir(tmp_path):
     )
     (tmp_path / "secrets" / "import_wizard_token").write_text(
         import_token, encoding="utf-8"
+    )
+    (tmp_path / "secrets" / "advisor_demo_token").write_text(
+        advisor_token, encoding="utf-8"
+    )
+    (tmp_path / "secrets" / "siteping_reporter_token").write_text(
+        reporter_token, encoding="utf-8"
     )
     (tmp_path / "workspace" / "admin-credentials.json").write_text(
         json.dumps({"Email": "a@example.com", "Password": "x"}), encoding="utf-8"
@@ -302,6 +332,7 @@ def test_seed_twice_is_idempotent(env_dir, monkeypatch, capsys):
     assert out.count("unchanged") == 6
     assert FAKE_TOKEN not in out and "session" not in out
     assert FAKE_PORTFOLIO_TOKEN not in out and FAKE_IMPORT_TOKEN not in out
+    assert FAKE_ADVISOR_TOKEN not in out and FAKE_REPORTER_TOKEN not in out
     portfolio = next(s for s in fake.sources.values() if s["name"] == "Portfolio")
     assert portfolio["endpointHeaders"][0]["value"] == f"Bearer {FAKE_PORTFOLIO_TOKEN}"
 
@@ -347,8 +378,55 @@ def test_agent_plan_reuses_existing_holder_and_creates_stable_uuid():
     plan = seed_workspace.plan_agents([], desired)
     assert plan[0][0] == "create"
     assert plan == seed_workspace.plan_agents([], desired), "uuid must be stable"
-    existing = [{"uuid": "c-1", "url": "https://LANHOST.example/advisor-demo/"}]
+    assert plan[0][2]["headers"] == {"Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}"}
+    existing = [
+        {
+            "uuid": "c-1",
+            "url": "https://LANHOST.example/advisor-demo/",
+            "headers": {"Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}"},
+        }
+    ]
     assert seed_workspace.plan_agents(existing, desired)[0][:2] == ("unchanged", "c-1")
+
+
+def test_agent_holder_without_the_token_is_updated_in_place():
+    """PR #1491 F1: a holder saved before the gate gets the bearer header."""
+    desired = seed_workspace.build_agents({}, _generated())
+    existing = [
+        {"uuid": "c-1", "url": "https://lanhost.example/advisor-demo", "headers": {}}
+    ]
+    ((action, uid, payload),) = seed_workspace.plan_agents(existing, desired)
+    assert (action, uid, payload["uuid"]) == ("update", "c-1", "c-1")
+    assert payload["headers"] == {"Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}"}
+
+
+def test_seed_adds_the_token_to_an_existing_agent_holder(env_dir, monkeypatch):
+    fake = FakeWorkspace()
+    url = "https://lanhost.example/advisor-demo"
+    fake.copilots = [{"uuid": "c-1", "url": url, "headers": {}}]
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.copilots == [
+        {
+            "uuid": "c-1",
+            "url": url,
+            "headers": {"Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}"},
+            "copilots": [],
+        }
+    ]
+    posts = fake.posts
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert fake.posts == posts, "second run must not write"
+
+
+def test_missing_advisor_or_reporter_token_is_an_error_without_value():
+    for var in ("ADVISOR_DEMO_TOKEN", "SITEPING_REPORTER_TOKEN"):
+        gen = _generated()
+        del gen[var]
+        with pytest.raises(seed_workspace.SeedError, match=var) as exc:
+            seed_workspace.build_backends({}, gen)
+        assert FAKE_ADVISOR_TOKEN not in str(exc.value)
+        assert FAKE_REPORTER_TOKEN not in str(exc.value)
 
 
 def test_seed_moves_legacy_agent_holder_to_gateway_url(env_dir, monkeypatch):
@@ -475,3 +553,66 @@ def test_workspace_slug_matches_the_frontend():
         "personal-financial-advisor"
     )
     assert seed_workspace.workspace_slug(" Trading & Intel ") == "trading--intel"
+
+
+# --- PR #1491 F1: dashboards keep a copy of each widget's request headers ----
+def _dash_widget(url: str, headers: dict) -> dict:
+    return {"id": "w", "endpoint": {"url": url, "method": "GET", "headers": headers}}
+
+
+def test_refresh_widget_headers_sets_only_gated_backend_widgets():
+    backends = seed_workspace.build_backends({}, _generated())
+    managed = seed_workspace._managed_headers(
+        backends
+    )  # pylint: disable=protected-access
+    content = {
+        "data": {
+            "widgets": [
+                _dash_widget("https://lanhost.example/advisor-demo/w/a", {}),
+                _dash_widget("https://lanhost.example/openbb/api/x", {}),
+                _dash_widget("https://lanhost.example/advisor-demoX/w/a", {}),
+                _dash_widget("https://elsewhere.example/advisor-demo/w", {}),
+                _dash_widget(
+                    "https://lanhost.example/portfolio-api/p",
+                    {"Authorization": f"Bearer {FAKE_PORTFOLIO_TOKEN}", "X-Keep": "1"},
+                ),
+            ]
+        }
+    }
+    new, changed = seed_workspace.refresh_widget_headers(content, managed)
+    assert changed == 1
+    widgets = new["data"]["widgets"]
+    assert widgets[0]["endpoint"]["headers"] == {
+        "Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}",
+        "X-OpenBB-Feedback-Token": FAKE_REPORTER_TOKEN,
+    }
+    assert [w["endpoint"]["headers"] for w in widgets[1:4]] == [{}, {}, {}]
+    assert widgets[4]["endpoint"]["headers"]["X-Keep"] == "1"
+    assert content["data"]["widgets"][0]["endpoint"]["headers"] == {}, "no mutation"
+    again, changed = seed_workspace.refresh_widget_headers(new, managed)
+    assert changed == 0 and again is new
+
+
+def test_seed_refreshes_stale_widget_headers_once_and_prints_no_value(
+    env_dir, monkeypatch, capsys
+):
+    fake = FakeWorkspace()
+    fake.dashboards = {
+        "d-1": {
+            "data": {
+                "widgets": [
+                    _dash_widget("https://lanhost.example/advisor-demo/w/adv_x", {})
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    headers = fake.dashboards["d-1"]["data"]["widgets"][0]["endpoint"]["headers"]
+    assert headers["Authorization"] == f"Bearer {FAKE_ADVISOR_TOKEN}"
+    out = capsys.readouterr().out
+    assert "refreshed headers of 1 widget(s) in 1 dashboard(s)" in out
+    assert FAKE_ADVISOR_TOKEN not in out and FAKE_REPORTER_TOKEN not in out
+    posts = len(fake.dashboard_posts)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert len(fake.dashboard_posts) == posts, "second run must not write"

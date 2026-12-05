@@ -54,6 +54,7 @@ ENCODINGS = ("utf-8-sig", "cp1252")
 
 _FORMULA_LIKE = re.compile(r"^\s*[=@]")
 _SIGNED_NUMERIC = re.compile(r"^\s*[+-]\s*\(?\$?\s*[\d,]*\.?\d*\s*%?\)?\s*$")
+_DASHES = re.compile(r"^-{2,3}$")
 _PDF_ACTIVE = re.compile(rb"/(?:JavaScript|JS|Launch|EmbeddedFile|RichMedia|XFA)\b")
 _XLSX_FORBIDDEN = (
     "vbaproject",
@@ -173,6 +174,8 @@ def formula_like(cell: str) -> bool:
     if _FORMULA_LIKE.match(cell):
         return True
     stripped = cell.strip()
+    if _DASHES.match(stripped):
+        return False  # Fidelity's "--" (no value): no formula can follow
     return stripped[:1] in ("+", "-") and not _SIGNED_NUMERIC.match(stripped)
 
 

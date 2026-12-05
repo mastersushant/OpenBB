@@ -55,6 +55,9 @@
 		reverse_proxy openbb-api:6900
 	}
 	handle_path /advisor-demo/* {
+		# The feedback reporter token rides on the Advisor Demo connection's
+		# saved headers (PR #1491 F2); it is for /feedback only.
+		request_header -X-OpenBB-Feedback-Token
 		reverse_proxy advisor-demo:6130
 	}
 	# Uploads arrive base64 inside a JSON body (10 MiB file -> ~14 MiB).
@@ -79,6 +82,12 @@
 		reverse_proxy mcp-server:8001
 	}
 	handle {
+		# PR #1491 F3: images only from this origin (and data:/blob: URLs the
+		# charts and exports build locally), so injected Markdown or HTML in
+		# the AI sidebar or an AI artifact cannot make the browser send data
+		# to another host. base-uri stops a <base> tag re-pointing relative
+		# URLs. Other directives stay open: widgets embed third-party frames.
+		header Content-Security-Policy "img-src 'self' data: blob:; base-uri 'self'"
 		reverse_proxy workspace:80
 	}
 }

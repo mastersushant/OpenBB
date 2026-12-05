@@ -9,7 +9,12 @@
 // exact identifiers (Workspace widget id, a stable selector / data-testid
 // and a short label - never table contents), shows the user the exact
 // payload and context, and sends only on "Send". The context travels in
-// the X-OpenBB-Feedback-Context header; tokens never reach the browser.
+// the X-OpenBB-Feedback-Context header. The Gitea token and the inbox key
+// never reach the browser; the reporter token (PR #1491 F2) comes from the
+// overlay (`__openbbFeedbackHost.reporterToken()`, read from the saved
+// Advisor Demo connection) and travels in X-OpenBB-Feedback-Token. Without
+// it the service refuses the report. Reporters cannot list reports, so the
+// widget shows no markers of earlier reports (the inbox does).
 import { initSiteping } from "@siteping/widget";
 import {
   encodeContext,
@@ -26,6 +31,12 @@ const LABELLED_ROLES = new Set(["button", "tab", "columnheader", "heading", "men
 const SKIP = '[data-siteping-ignore="true"]:not([data-widget-id]):not([data-widget-id] *), siteping-widget, #siteping-markers';
 
 let release = "";
+
+/** The overlay's reporter token header, or none (the service then refuses). */
+function reporterHeaders() {
+  const token = window.__openbbFeedbackHost?.reporterToken?.();
+  return token ? { "X-OpenBB-Feedback-Token": token } : {};
+}
 let pendingContext = null;
 let widget = null;
 
@@ -275,7 +286,10 @@ async function followIssue(response) {
   for (let attempt = 0; !status.done && attempt < ISSUE_POLL_TRIES; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, ISSUE_POLL_MS));
     try {
-      const reply = await fetch(`${BASE}/issue/${encodeURIComponent(response.id)}`, { cache: "no-store" });
+      const reply = await fetch(`${BASE}/issue/${encodeURIComponent(response.id)}`, {
+        cache: "no-store",
+        headers: reporterHeaders(),
+      });
       if (reply.ok) status = submitStatus({ giteaIssue: await reply.json() });
     } catch {
       // keep polling until the window ends
@@ -301,7 +315,10 @@ function start() {
     deepLink: false,
     identity: { name: "Advisor Workspace user", email: "feedback@openbb.invalid" },
     panelActions: [{ id: "inbox", label: "Open feedback inbox", href: `${BASE}/` }],
-    headers: () => (pendingContext ? { "X-OpenBB-Feedback-Context": encodeContext(pendingContext) } : {}),
+    headers: () => ({
+      ...reporterHeaders(),
+      ...(pendingContext ? { "X-OpenBB-Feedback-Context": encodeContext(pendingContext) } : {}),
+    }),
     beforeSubmit,
     onFeedbackSent: (response) => {
       pendingContext = null;

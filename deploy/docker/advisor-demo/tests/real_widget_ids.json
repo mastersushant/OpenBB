@@ -457,6 +457,7 @@
   "adv_acct_refresh_log",
   "adv_ov_coverage",
   "adv_plan_drift",
+  "adv_plan_vesting",
   "import_duplicates",
   "import_history",
   "import_preview",
@@ -474,10 +475,13 @@
   "pm_ov_groups",
   "pm_ov_kpis",
   "pm_ov_sunburst",
+  "pm_pf_income",
   "pm_pr_assign",
   "pm_pr_compare",
   "pm_pr_models",
   "pm_pr_people",
-  "pm_pr_profiles"
+  "pm_pr_profiles",
+  "pm_tx_kpis",
+  "pm_tx_tlh"
  ]
 }

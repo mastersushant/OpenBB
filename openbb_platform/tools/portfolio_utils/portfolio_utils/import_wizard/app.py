@@ -16,6 +16,14 @@ Configuration (environment):
   503 (fail closed).
 * ``IMPORT_WIZARD_ALLOWED_ORIGINS`` CORS origins (comma separated).
 
+Besides the wizard's own widgets, the app serves two advisor widgets over the
+accepted Fidelity history (#1495): ``GET /advisor/income/monthly``
+(``pm_pf_income``) and ``GET /advisor/equity_comp/vesting``
+(``adv_plan_vesting``), plus their ``/options/owners`` and
+``/options/accounts`` choices. They sit behind the same token gate, as do
+the tax widgets (#1506): ``GET /pm/tax/gains_budget`` (``pm_tx_kpis``) and
+``GET /pm/tax/harvest_candidates`` (``pm_tx_tlh``), previews only.
+
 No access log, and the app logs ids, states, counts and hashes only.
 """
 
@@ -37,7 +45,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from portfolio_utils.pm.widgets import render as pm_render
 
-from . import IMPORTER_VERSION, advisor_accounts
+from . import IMPORTER_VERSION, advisor_accounts, advisor_reads, tax_lots
 from .config_widgets import readout
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
@@ -224,12 +232,23 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
 
     @app.get("/options/accounts")
     def account_options() -> list[dict[str, str]]:
+        # One route for both sources (#1492 register, #1495 history owners):
+        # register labels first, then the accepted history's masked accounts.
         snap = advisor_accounts.load_snapshot(
             get_wizard().target, advisor_accounts.parse_as_of("")
         )
-        return [{"label": "All accounts", "value": ""}] + [
+        out = [{"label": "All accounts", "value": ""}] + [
             {"label": a.label, "value": a.label} for a in snap.register
         ]
+        try:
+            history = advisor_reads.account_options(get_wizard().target)[1:]
+        except HTTPException:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("account options unavailable: %s", type(exc).__name__)
+            history = []
+        seen = {o["value"] for o in out}
+        return out + [o for o in history if o["value"] not in seen]
 
     @app.get("/advisor/accounts/health")
     def accounts_health(
@@ -303,6 +322,82 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:
         return duplicate_rows(get_wizard().store.list_states())
+
+    # -- Advisor widgets over the accepted Fidelity history (#1495) ---------
+    def read_target() -> SqlTarget:
+        return get_wizard().target
+
+    @app.get("/options/owners")
+    def owners_options() -> list[dict[str, str]]:
+        try:
+            return advisor_reads.owner_options(read_target())
+        except HTTPException:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("owner options unavailable: %s", type(exc).__name__)
+            return [{"label": "Owners unavailable", "value": ""}]
+
+    @app.get("/advisor/income/monthly")
+    def income_monthly(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        group_by: str = "",
+    ) -> dict[str, Any]:
+        return advisor_reads.income_monthly(
+            read_target(),
+            owner=owner.strip(),
+            account=account.strip(),
+            as_of=advisor_reads.parse_as_of(snapshot_date),
+            group_by=group_by.strip(),
+        )
+
+    @app.get("/advisor/equity_comp/vesting")
+    def equity_vesting(
+        owner: str = "", account: str = "", snapshot_date: str = ""
+    ) -> list[dict[str, Any]]:
+        return advisor_reads.vesting_schedule(
+            read_target(),
+            owner=owner.strip(),
+            account=account.strip(),
+            as_of=advisor_reads.parse_as_of(snapshot_date),
+        )
+
+    # -- Tax lots and harvesting (#1506, AC-15); preview only ----------------
+    def tax_params(
+        owner: str, account: str, snapshot_date: str, household_id: str
+    ) -> dict[str, Any]:
+        return {
+            "owner": owner.strip(),
+            "account": account.strip(),
+            "as_of": advisor_reads.parse_as_of(snapshot_date),
+            "household": household_id.strip(),
+        }
+
+    @app.get("/pm/tax/gains_budget")
+    def tax_gains_budget(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        household_id: str = "",
+    ) -> list[dict[str, Any]]:
+        return tax_lots.gains_budget(
+            read_target(), **tax_params(owner, account, snapshot_date, household_id)
+        )
+
+    @app.get("/pm/tax/harvest_candidates")
+    def tax_harvest_candidates(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        household_id: str = "",
+        group_by: str = "",
+    ) -> list[dict[str, Any]]:
+        return tax_lots.harvest_candidates(
+            read_target(),
+            **tax_params(owner, account, snapshot_date, household_id),
+            group_by=group_by.strip(),
+        )
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

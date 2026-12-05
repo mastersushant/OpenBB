@@ -132,6 +132,12 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Fidelity history imports (#1495, AC-04): aggregates and upcoming events
+    # over the accepted account history and stock-plan exports, served by the
+    # import-wizard backend. Header context: owner, account, as-of (and, in
+    # PM, the Group-by pivot: "account" splits income per account).
+    "pm_pf_income": Real(IMPORT, 20, 10, (OWNER, ACCOUNT, SNAPSHOT, "group_by")),
+    "adv_plan_vesting": Real(IMPORT, 16, 8, (OWNER, ACCOUNT, SNAPSHOT)),
     # Owner configuration readouts (#1493, AC-02), served by the same backend
     # under /pm/config/*. Their params carry the header's shared names
     # (household_id, as_of, group_by), so they join the shared groups directly.
@@ -162,6 +168,15 @@ REAL: dict[str, Real] = {
     "adv_ov_coverage": Real(IMPORT, 12, 5, (ACCOUNT, SNAPSHOT)),
     "adv_acct_recon": Real(IMPORT, 22, 8, (ACCOUNT, SNAPSHOT)),
     "adv_acct_refresh_log": Real(IMPORT, 18, 8, (ACCOUNT,)),
+    # Tax lots and harvesting (#1506, AC-15): gains budget and harvest
+    # candidates (preview only) over imported lots, realized gains and
+    # activity plus the owner configuration's budget and TLH map.
+    "pm_tx_kpis": Real(
+        IMPORT, 40, 4, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
+    ),
+    "pm_tx_tlh": Real(
+        IMPORT, 40, 7, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
+    ),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.

@@ -74,6 +74,8 @@ def test_switcher_uses_reuse_rules_and_guards_double_clicks():
 
 def test_seed_never_creates_dashboards():
     seed = (DOCKER_DIR / "seed_workspace.py").read_text(encoding="utf-8")
-    # The only dashboard write is the URL migration of existing dashboards.
-    assert seed.count('_request("POST", url, api') == 1
-    assert 'if items:\n        _request("POST", url, api, {"items": items})' in seed
+    # The only dashboard writes update existing dashboards: the URL migration
+    # and the widget-header refresh (PR #1491 F1); both post only `items`
+    # built from the GET of owned dashboards.
+    assert seed.count('_request("POST", url, api') == 2
+    assert seed.count('if items:\n        _request("POST", url, api, {"items": items})') == 2

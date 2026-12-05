@@ -141,6 +141,8 @@ const bundle = process.env.SITEPING_SERVER_BUNDLE;
 
 describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async () => {
   const ORIGIN = "https://lan.example";
+  const TOKEN = "r".repeat(43);
+  const REPORTER = { Origin: ORIGIN, "X-OpenBB-Feedback-Token": TOKEN };
   const created = [];
   const tracker = {
     name: "Fake",
@@ -157,10 +159,19 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
       return { issues: [], truncated: false };
     },
   };
-  const { createApp } = bundle ? await import(pathToFileURL(bundle).href) : {};
+  const { createApp, createWindowLimiter, clientAddress } = bundle ? await import(pathToFileURL(bundle).href) : {};
   const dataDir = mkdtempSync(join(tmpdir(), "siteping-test-"));
   const app = bundle
-    ? createApp({ dataDir, publicOrigin: ORIGIN, basePath: "/feedback", inboxKey: "k".repeat(43), tracker, release: "abc" })
+    ? createApp({
+        dataDir,
+        publicOrigin: ORIGIN,
+        basePath: "/feedback",
+        inboxKey: "k".repeat(43),
+        reporterToken: TOKEN,
+        limits: { perIpPerMinute: 1000, globalPerHour: 1000 },
+        tracker,
+        release: "abc",
+      })
     : null;
   const report = {
     projectName: "openbb-workspace",
@@ -194,17 +205,18 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
       },
     ],
   };
-  const post = (headers, body = report) =>
-    app(
+  const post = (headers, body = report, target = app, clientIp = "192.0.2.1") =>
+    target(
       new Request("http://siteping:6150/api", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify(body),
       }),
+      { clientIp },
     );
 
   it("opens one labelled issue per same-origin report and stores its number on the report", async () => {
-    const response = await post({ Origin: ORIGIN, "X-OpenBB-Feedback-Context": encodeContext(CONTEXT) });
+    const response = await post({ ...REPORTER, "X-OpenBB-Feedback-Context": encodeContext(CONTEXT) });
     assert.equal(response.status, 201);
     const record = await response.json();
     assert.equal(created.length, 1);
@@ -224,17 +236,106 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
   });
 
   it("refuses cross-origin and anonymous writes, and triage by reporters", async () => {
-    assert.equal((await post({ Origin: "https://evil.example" }, { ...report, clientId: "c2" })).status, 403);
+    const evil = { Origin: "https://evil.example", "X-OpenBB-Feedback-Token": TOKEN };
+    assert.ok([401, 403].includes((await post(evil, { ...report, clientId: "c2" })).status));
     assert.equal((await post({}, { ...report, clientId: "c3" })).status, 401);
     const patch = await app(
       new Request("http://siteping:6150/api", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json", Origin: ORIGIN },
+        headers: { "Content-Type": "application/json", ...REPORTER },
         body: JSON.stringify({ projectName: "openbb-workspace", id: "x", status: "resolved" }),
       }),
     );
     assert.equal(patch.status, 403);
     assert.equal(created.length, 1);
+  });
+
+  // PR #1491 F2: a spoofed Origin is not enough; only the inbox lists.
+  it("refuses a spoofed same-origin request without the reporter token", async () => {
+    for (const headers of [{ Origin: ORIGIN }, { ...REPORTER, "X-OpenBB-Feedback-Token": "r".repeat(42) + "x" }]) {
+      assert.equal((await post(headers, { ...report, clientId: "spoof" })).status, 401);
+    }
+    assert.equal(created.length, 1);
+  });
+
+  it("never lets a reporter list reports; the inbox session may", async () => {
+    const list = (headers) =>
+      app(new Request("http://siteping:6150/api?projectName=openbb-workspace", { headers }));
+    assert.equal((await list({ Origin: ORIGIN })).status, 401);
+    assert.equal((await list({ "Sec-Fetch-Site": "same-origin" })).status, 401);
+    assert.equal((await list(REPORTER)).status, 403);
+    const ok = await app(
+      new Request("http://siteping:6150/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: ORIGIN },
+        body: `key=${"k".repeat(43)}`,
+      }),
+    );
+    const cookie = ok.headers.get("set-cookie").split(";")[0];
+    const inbox = await list({ cookie });
+    assert.equal(inbox.status, 200);
+    assert.ok((await inbox.json()).feedbacks.length >= 1);
+  });
+
+  it("refuses reporters when no reporter token is configured (fail closed)", async () => {
+    const closed = createApp({
+      dataDir: mkdtempSync(join(tmpdir(), "siteping-closed-")),
+      publicOrigin: ORIGIN,
+      basePath: "/feedback",
+      inboxKey: "k".repeat(43),
+      tracker: null,
+    });
+    const headers = { ...REPORTER, "X-OpenBB-Feedback-Token": "" };
+    assert.equal((await post(headers, { ...report, clientId: "closed" }, closed)).status, 401);
+  });
+
+  it("limits report POSTs per client address and minute", async () => {
+    let clock = 0;
+    const limited = createApp({
+      dataDir: mkdtempSync(join(tmpdir(), "siteping-rate-")),
+      publicOrigin: ORIGIN,
+      basePath: "/feedback",
+      inboxKey: "k".repeat(43),
+      reporterToken: TOKEN,
+      limits: { perIpPerMinute: 2, globalPerHour: 100 },
+      now: () => clock,
+      tracker: null,
+    });
+    const codes = [];
+    for (let i = 0; i < 3; i++) codes.push((await post(REPORTER, { ...report, clientId: `ip-${i}` }, limited, "192.0.2.7")).status);
+    assert.deepEqual(codes, [201, 201, 429]);
+    // Unauthenticated attempts count too (no free brute force), per address.
+    assert.equal((await post({ Origin: ORIGIN }, report, limited, "192.0.2.7")).status, 429);
+    assert.equal((await post(REPORTER, { ...report, clientId: "ip-other" }, limited, "192.0.2.8")).status, 201);
+    clock += 60_001;
+    assert.equal((await post(REPORTER, { ...report, clientId: "ip-later" }, limited, "192.0.2.7")).status, 201);
+  });
+
+  it("caps accepted reports per hour across all clients", async () => {
+    let clock = 0;
+    const capped = createApp({
+      dataDir: mkdtempSync(join(tmpdir(), "siteping-cap-")),
+      publicOrigin: ORIGIN,
+      basePath: "/feedback",
+      inboxKey: "k".repeat(43),
+      reporterToken: TOKEN,
+      limits: { perIpPerMinute: 100, globalPerHour: 2 },
+      now: () => clock,
+      tracker: null,
+    });
+    const send = (i) => post(REPORTER, { ...report, clientId: `cap-${i}` }, capped, `192.0.2.${10 + i}`);
+    assert.deepEqual([(await send(0)).status, (await send(1)).status, (await send(2)).status], [201, 201, 429]);
+    clock += 3_600_001;
+    assert.equal((await send(3)).status, 201);
+  });
+
+  it("takes the client address from the gateway's last X-Forwarded-For hop", () => {
+    assert.equal(clientAddress("198.51.100.1, 192.0.2.9", "172.18.0.5"), "192.0.2.9");
+    assert.equal(clientAddress(undefined, "172.18.0.5"), "172.18.0.5");
+    const limiter = createWindowLimiter(1, 1000, () => 0);
+    assert.equal(limiter.hit("a"), true);
+    assert.equal(limiter.hit("a"), false);
+    assert.equal(limiter.hit("b"), true);
   });
 
   it("unlocks the inbox only with the key", async () => {
@@ -266,6 +367,7 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
       publicOrigin: ORIGIN,
       basePath: "/feedback",
       inboxKey: "k".repeat(43),
+      reporterToken: TOKEN,
       tracker,
       issueWaitMs: 50,
     });
@@ -274,11 +376,11 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
     target(
       new Request("http://siteping:6150/api", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Origin: ORIGIN },
+        headers: { "Content-Type": "application/json", ...REPORTER },
         body: JSON.stringify({ ...report, clientId }),
       }),
     );
-  const issueState = async (target, id, headers = { Origin: ORIGIN }) => {
+  const issueState = async (target, id, headers = REPORTER) => {
     const response = await target(new Request(`http://siteping:6150/issue/${id}`, { headers }));
     return { status: response.status, body: response.status === 200 ? await response.json() : null };
   };
@@ -319,8 +421,9 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
     assert.deepEqual((await issueState(target, record.id)).body, { number: null, pending: false, failed: true });
   });
 
-  it("serves issue state to same-origin pages only, for well-formed ids", async () => {
+  it("serves issue state to token-bearing reporters only, for well-formed ids", async () => {
     assert.equal((await issueState(app, "00000000-0000-4000-8000-000000000000", { Origin: "https://evil.example" })).status, 403);
+    assert.equal((await issueState(app, "00000000-0000-4000-8000-000000000000", { Origin: ORIGIN })).status, 403);
     assert.equal((await issueState(app, "not-an-id")).status, 404);
     assert.equal((await issueState(app, "00000000-0000-4000-8000-000000000000")).status, 404);
   });

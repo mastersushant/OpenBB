@@ -18,6 +18,13 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
 * ``secrets/import_wizard_token``: the import wizard's bearer token (#1488),
   generated the same way; mounted only into import-wizard and added by
   seed_workspace.py to the Document Import connection's headers.
+* ``secrets/advisor_demo_token``: the advisor demo's bearer token (PR #1491
+  F1), generated the same way; mounted only into advisor-demo and added by
+  seed_workspace.py to the Advisor Demo connection and custom agent headers.
+* ``secrets/siteping_reporter_token``: the feedback reporter token (PR #1491
+  F2), generated the same way; mounted only into siteping and saved by
+  seed_workspace.py on the Advisor Demo connection, where the Workspace
+  overlay (logged-in sessions only) reads it.
 * ``secrets/siteping_inbox_key``: the feedback triage inbox key (#1490),
   generated the same way; mounted only into siteping. ``secrets/
   gitea_feedback_token`` is the owner's Gitea token: created EMPTY when
@@ -94,6 +101,9 @@ PORTFOLIO_API_TOKEN_FILE = "portfolio_api_token"  # noqa: S105  # nosec B105
 IMPORT_WIZARD_TOKEN_FILE = "import_wizard_token"  # noqa: S105  # nosec B105
 # Feedback service (#1490): generated inbox key; the Gitea token is the owner's.
 SITEPING_INBOX_KEY_FILE = "siteping_inbox_key"
+# PR #1491: advisor-demo bearer token and the feedback reporter token.
+ADVISOR_DEMO_TOKEN_FILE = "advisor_demo_token"  # noqa: S105  # nosec B105
+SITEPING_REPORTER_TOKEN_FILE = "siteping_reporter_token"  # noqa: S105  # nosec B105
 GITEA_FEEDBACK_TOKEN_FILE = "gitea_feedback_token"  # noqa: S105  # nosec B105
 
 # Owned by compose.yaml (tunnel relay on the network gateway); a stale value in
@@ -336,6 +346,9 @@ def main() -> int:
         created.append("secrets/import_wizard_token")
     if ensure_token_file(env_dir, SITEPING_INBOX_KEY_FILE):
         created.append("secrets/siteping_inbox_key")
+    for name in (ADVISOR_DEMO_TOKEN_FILE, SITEPING_REPORTER_TOKEN_FILE):
+        if ensure_token_file(env_dir, name):
+            created.append(f"secrets/{name}")
     if ensure_owner_file(env_dir, GITEA_FEEDBACK_TOKEN_FILE):
         created.append("secrets/gitea_feedback_token (EMPTY: owner must fill it)")
 

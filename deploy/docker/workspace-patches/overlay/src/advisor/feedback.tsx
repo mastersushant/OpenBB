@@ -13,12 +13,18 @@
 //     widgets: table contents and amounts never enter a report);
 //   * window.__openbbFeedbackHost answers which app, dashboard, tab and
 //     context-header values the page shows, and a widget's definition id and
-//     name, from the Workspace store (ids and labels only).
+//     name, from the Workspace store (ids and labels only), and the
+//     feedback reporter token (PR #1491 F2): seed_workspace.py saves it as
+//     the X-OpenBB-Feedback-Token header of the Advisor Demo connection, so
+//     only a logged-in Workspace session can read it. The gateway strips that
+//     header before the advisor-demo backend.
 import { useEffect } from "react";
 import { useAppStore } from "~/lib/state/app";
+import { useBackendConnectorStore } from "~/lib/state/backendConnector";
 import { ADVISOR_APPS, isFromApp } from "./AppSwitcher";
 
 export const FEEDBACK_SCRIPT = "/feedback/widget.js";
+export const REPORTER_HEADER = "X-OpenBB-Feedback-Token";
 const HEADER_PARAMS = ["household_id", "account_scope", "as_of", "scenario", "symbol", "group_by"];
 
 /** Mark every widget root so annotations anchor on it and keep no text from it. */
@@ -69,6 +75,17 @@ function pageInfo(dashboardId: string) {
   };
 }
 
+/** The reporter token from the saved connections (never logged or shown). */
+export function reporterToken(): string | null {
+  const sources = (useBackendConnectorStore.getState().apiSources ?? []) as any[];
+  for (const source of sources) {
+    for (const h of (source?.endpointHeaders ?? []) as any[]) {
+      if (h?.key === REPORTER_HEADER && typeof h.value === "string" && h.value) return h.value;
+    }
+  }
+  return null;
+}
+
 function widgetInfo(dashboardId: string, uuid: string) {
   const item = (useAppStore.getState().items as any)?.[dashboardId];
   const widget = ((item?.data?.widgets ?? []) as any[]).find((w) => w?.id === uuid);
@@ -80,6 +97,7 @@ export default function FeedbackButton({ dashboardId }: { dashboardId: string })
     (window as any).__openbbFeedbackHost = {
       page: () => pageInfo(dashboardId),
       widget: (uuid: string) => widgetInfo(dashboardId, uuid),
+      reporterToken,
     };
     tagWidgetRoots();
     let queued = false;
@@ -92,8 +110,9 @@ export default function FeedbackButton({ dashboardId }: { dashboardId: string })
       });
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    // Load early so the markers of earlier reports show; failures are quiet
-    // (the button retries and says so).
+    // Load early so the first click annotates at once; failures are quiet
+    // (the button retries and says so). Reporters cannot list earlier
+    // reports (PR #1491 F2), so the widget shows no markers.
     void loadFeedbackWidget().catch(() => {});
     return () => observer.disconnect();
   }, [dashboardId]);

@@ -3,6 +3,9 @@
 Endpoints: ``/health``, ``/widgets.json``, ``/apps.json``, ``/agents.json``,
 ``/v1/query`` (advisor agent, SSE: LiteLLM model, or canned text when
 ``ADVISOR_AGENT_MODE=mock``) and one ``/w/<widget_id>`` per widget.
+
+Every route except ``/health`` needs the bearer token (see :mod:`.access`);
+``/v1/query`` is also rate limited per client and has a body size limit.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import agent, apps, pdfs, widgets
+from . import access, agent, apps, pdfs, widgets
 
 
 def _configure_logging() -> logging.Logger:
@@ -47,6 +50,26 @@ _origins = [
     ).split(",")
     if o.strip()
 ]
+
+
+_GATE_DETAIL = {
+    401: "authorization required",
+    403: "authorized connection required",
+    503: "advisor demo token not configured",
+}
+
+
+@app.middleware("http")
+async def token_gate(request: Request, call_next):  # type: ignore[no-untyped-def]
+    """Fail-closed bearer-token gate (PR #1491 F1); /health stays open."""
+    status = access.check(request)
+    if status:
+        return JSONResponse({"detail": _GATE_DETAIL[status]}, status)
+    return await call_next(request)
+
+
+# Added after the gate, so CORS wraps it and a 401/403 still carries the
+# CORS headers the browser needs to read it.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
@@ -54,6 +77,21 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
+    """Read at most ``limit`` bytes of the body, else answer 413."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail="request body too large")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=413, detail="request body too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @app.get("/health")
@@ -91,8 +129,15 @@ def agents_json() -> JSONResponse:
 @app.post("/v1/query")
 async def query(request: Request) -> StreamingResponse:
     """Agent query: stream the answer as Workspace SSE frames."""
+    if not access.QUERY_LIMITER.allow(access.client_key(request)):
+        raise HTTPException(
+            status_code=429,
+            detail="too many assistant requests; wait a minute",
+            headers={"Retry-After": "60"},
+        )
+    raw = await _read_body(request, access.max_body_bytes())
     try:
-        body = json.loads(await request.body() or b"{}")
+        body = json.loads(raw or b"{}")
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail="invalid JSON") from exc
     if not isinstance(body, dict) or not body.get("messages"):

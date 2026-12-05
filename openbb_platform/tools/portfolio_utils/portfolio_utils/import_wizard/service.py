@@ -19,20 +19,21 @@ from typing import Any
 
 from . import IMPORTER_VERSION, config_store, owner_config
 from .config_store import ConfigPublishError
+from .fidelity_history import extract
 from .importers import (
     BANK_TABLE,
     DOC_TYPES,
     DUPLICATE,
+    HISTORY_TABLES,
     POSITIONS_TABLE,
     UNMAPPED,
     Context,
     account_key,
-    extract,
     importer_name,
     position_key,
     split_account_label,
 )
-from .publish import BANK_COLUMNS, PublishError, SqlTarget
+from .publish import BANK_COLUMNS, HISTORY_COLUMNS, PublishError, SqlTarget
 from .store import EvidenceStore, StoreError, check_upload_id, utc_now
 from .validate import Limits, Validated, safe_extension, validate
 
@@ -49,6 +50,17 @@ STEPS = (
 )
 ACTOR = "workspace-import-connection"
 _TEXT_FIELD = re.compile(r"^[\w .,'&/()#*-]{0,64}$")
+# Tables whose account comes from the file's (masked) account number.
+_MASKED_ACCOUNT_TABLES = frozenset({POSITIONS_TABLE, *HISTORY_TABLES})
+# Date that places a staged record in the receipt's period, per table.
+_PERIOD_FIELDS = (
+    "posted_date",
+    "trade_date",
+    "date_sold",
+    "event_date",
+    "snapshot_date",
+    "grant_date",
+)
 
 
 def _iso_day(value: Any) -> str:
@@ -368,7 +380,7 @@ class Wizard:
             info = result.accounts.get(values["account_name"], {})
             match = (
                 by_key.get(account_key(info["name"], info["masked"]))
-                if rec.table == POSITIONS_TABLE and info.get("masked")
+                if rec.table in _MASKED_ACCOUNT_TABLES and info.get("masked")
                 else None
             )
             if match is None and values["account_name"] in by_name:
@@ -408,6 +420,33 @@ class Wizard:
                 rec.flags.append((DUPLICATE, "position already published"))
             if rec.table == BANK_TABLE and rec.values["txn_fingerprint"] in present_fps:
                 rec.flags.append((DUPLICATE, "transaction already published"))
+        self._flag_published_history(state, result)
+
+    def _flag_published_history(self, state: dict[str, Any], result: Any) -> None:
+        """Flag history rows whose fingerprint is already in the target."""
+        for table in HISTORY_TABLES:
+            recs = [r for r in result.records if r.table == table]
+            if not recs:
+                continue
+            try:
+                present = self.target.existing_history(
+                    table, [r.values["fingerprint"] for r in recs]
+                )
+            except Exception as exc:  # pylint: disable=broad-except
+                LOG.warning(
+                    "target unavailable for %s duplicates: %s",
+                    table,
+                    type(exc).__name__,
+                )
+                state["messages"].append(
+                    f"publish target unavailable for {table}: duplicates not checked"
+                )
+                continue
+            for rec in recs:
+                if rec.values["fingerprint"] in present and not any(
+                    k == DUPLICATE for k, _ in rec.flags
+                ):
+                    rec.flags.append((DUPLICATE, "row already published"))
 
     # -- step 7 ---------------------------------------------------------------
     def latest_pending(self) -> str:
@@ -456,10 +495,13 @@ class Wizard:
             return self._complete(state, receipt_id, receipt)
 
     def _publish_facts(self, state: dict[str, Any], receipt_id: str) -> dict:
-        positions, bank = self._publishable(state, receipt_id)
+        positions, bank, history = self._publishable(state, receipt_id)
         try:
             return self.target.publish(
-                positions, bank, [tuple(x) for x in state.get("owner_links", [])]
+                positions,
+                bank,
+                [tuple(x) for x in state.get("owner_links", [])],
+                history,
             )
         except PublishError as exc:
             state["messages"].append(str(exc))
@@ -469,9 +511,12 @@ class Wizard:
 
     def _publishable(
         self, state: dict[str, Any], receipt_id: str
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    ) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], dict[str, list[dict[str, Any]]]
+    ]:
         positions: list[dict[str, Any]] = []
         bank: list[dict[str, Any]] = []
+        history: dict[str, list[dict[str, Any]]] = {}
         for rec in state["records"]:
             kinds = {k for k, _ in rec["flags"]}
             texts = " ".join(t for _, t in rec["flags"])
@@ -481,17 +526,23 @@ class Wizard:
                 continue  # already present (or repeated in the file)
             if rec["table"] == POSITIONS_TABLE:
                 positions.append(rec["values"])
-            else:
-                row = dict(
-                    rec["values"],
-                    source_file_sha256=state["sha256"],
-                    source_line=rec["line"],
-                    import_receipt_id=receipt_id,
-                    importer=state["importer"],
-                    importer_version=IMPORTER_VERSION,
-                )
+                continue
+            row = dict(
+                rec["values"],
+                source_file_sha256=state["sha256"],
+                source_line=rec["line"],
+                import_receipt_id=receipt_id,
+                importer=state["importer"],
+                importer_version=IMPORTER_VERSION,
+            )
+            if rec["table"] == BANK_TABLE:
                 bank.append({c: row.get(c) for c in BANK_COLUMNS})
-        return positions, bank
+            else:
+                cols = HISTORY_COLUMNS[rec["table"]]
+                history.setdefault(rec["table"], []).append(
+                    {c: row.get(c) for c in cols}
+                )
+        return positions, bank, history
 
     def _receipt(
         self,
@@ -504,7 +555,10 @@ class Wizard:
             day
             for day in (
                 _iso_day(
-                    r["values"].get("posted_date") or r["values"].get("snapshot_date")
+                    next(
+                        (r["values"][f] for f in _PERIOD_FIELDS if r["values"].get(f)),
+                        "",
+                    )
                 )
                 for r in state["records"]
             )

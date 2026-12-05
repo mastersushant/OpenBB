@@ -1222,30 +1222,8 @@ def plan_espp(_: Params) -> list[dict[str, Any]]:
     ]
 
 
-@widget(
-    "adv_plan_vesting",
-    "Vesting Schedule",
-    "chart",
-    16,
-    8,
-    sub="Plans & Goals",
-    desc="Upcoming employer-stock share events per quarter.",
-)
-def plan_vesting(_: Params) -> dict[str, Any]:
-    q = ["2026Q4", "2027Q1", "2027Q2", "2027Q3", "2027Q4", "2028Q1"]
-    return figure(
-        [
-            {"type": "bar", "x": q, "y": [0, 80, 140, 80, 0, 80], "name": "RSU shares"},
-            {
-                "type": "bar",
-                "x": q,
-                "y": [150, 0, 150, 0, 150, 0],
-                "name": "ESPP shares (est.)",
-            },
-        ],
-        "Employer stock inflow (shares)",
-        barmode="stack",
-    )
+# adv_plan_vesting is real since #1495 (AC-04): served by the import-wizard
+# backend from the imported stock-plan export (apps.REAL).
 
 
 # --- Reports -------------------------------------------------------------
