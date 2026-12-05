@@ -16,6 +16,14 @@ Configuration (environment):
   503 (fail closed).
 * ``IMPORT_WIZARD_ALLOWED_ORIGINS`` CORS origins (comma separated).
 
+Besides the wizard's own widgets, the app serves two advisor widgets over the
+accepted Fidelity history (#1495): ``GET /advisor/income/monthly``
+(``pm_pf_income``) and ``GET /advisor/equity_comp/vesting``
+(``adv_plan_vesting``), plus their ``/options/owners`` and
+``/options/accounts`` choices. They sit behind the same token gate, as do
+the tax widgets (#1506): ``GET /pm/tax/gains_budget`` (``pm_tx_kpis``) and
+``GET /pm/tax/harvest_candidates`` (``pm_tx_tlh``), previews only.
+
 No access log, and the app logs ids, states, counts and hashes only.
 """
 
@@ -35,8 +43,13 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import IMPORTER_VERSION
+from portfolio_utils.pm.widgets import render as pm_render
+
+from . import IMPORTER_VERSION, advisor_accounts, advisor_reads, networth, tax_lots
+from .config_widgets import readout
+from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
+from .intake_routes import register as register_intake
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
 from .store import EvidenceStore, StoreError, check_upload_id
@@ -200,17 +213,226 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     def preview_widget(upload_id: str = "") -> list[dict[str, Any]]:
         return preview_rows(selected_state(upload_id))
 
+    app.include_router(build_evidence_router(lambda: get_wizard().store))
+
     @app.get("/w/history")
     def history_widget() -> list[dict[str, Any]]:
         return history_rows(get_wizard().store.list_receipts())
+
+    def account_context(
+        snapshot_date: str, as_of: str, account: str
+    ) -> tuple[Wizard, advisor_accounts.Snapshot, str]:
+        wiz = get_wizard()
+        day = advisor_accounts.parse_as_of(snapshot_date or as_of)
+        scope = (account or "").strip()[:100]
+        return wiz, advisor_accounts.load_snapshot(wiz.target, day, scope), scope
+
+    def recon_rows(wiz: Wizard, day: Any, scope: str) -> list[dict[str, Any]] | None:
+        if not wiz.store.ready():
+            return None
+        return advisor_accounts.reconciliation_rows(
+            wiz.target, wiz.store.list_receipts(), scope, day
+        )
+
+    @app.get("/options/accounts")
+    def account_options() -> list[dict[str, str]]:
+        """Register labels (#1492), then masked labels of imported data (#1495)."""
+        target = get_wizard().target
+        snap = advisor_accounts.load_snapshot(target, advisor_accounts.parse_as_of(""))
+        labels = [a.label for a in snap.register]
+        try:
+            labels += [o["value"] for o in advisor_reads.account_options(target)[1:]]
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("account options unavailable: %s", type(exc).__name__)
+        return [{"label": "All accounts", "value": ""}] + [
+            {"label": label, "value": label} for label in dict.fromkeys(labels)
+        ]
+
+    @app.get("/advisor/accounts/health")
+    def accounts_health(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> list[dict[str, Any]]:
+        wiz, snap, scope = account_context(snapshot_date, as_of, account)
+        rows = recon_rows(wiz, snap.as_of, scope)
+        return advisor_accounts.health_cards(
+            snap, None if rows is None else advisor_accounts.break_count(rows)
+        )
+
+    @app.get("/advisor/accounts/coverage")
+    def accounts_coverage(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> str:
+        return advisor_accounts.coverage_markdown(
+            account_context(snapshot_date, as_of, account)[1]
+        )
+
+    @app.get("/advisor/accounts/reconciliation")
+    def accounts_reconciliation(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> list[dict[str, Any]]:
+        wiz, snap, scope = account_context(snapshot_date, as_of, account)
+        rows = recon_rows(wiz, snap.as_of, scope)
+        if rows is None:
+            raise HTTPException(503, "evidence store is not ready")
+        return rows
+
+    @app.get("/advisor/accounts/refresh_log")
+    def accounts_refresh_log(account: str = "") -> list[dict[str, Any]]:
+        return advisor_accounts.refresh_log_rows(
+            get_wizard().store, (account or "").strip()[:100]
+        )
+
+    @app.get("/advisor/networth/kpis")
+    def networth_kpis(
+        as_of: str = "", household_id: str = "", account_scope: str = "all"
+    ) -> list[dict[str, Any]]:
+        """Net worth, liquid cash, invested, liabilities, savings rate (#1496)."""
+        day = advisor_accounts.parse_as_of(as_of)
+        try:
+            result = networth.compute(
+                get_wizard().target, day, household_id[:64], account_scope
+            )
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+        return networth.kpi_cards(result)
+
+    @app.get("/advisor/networth/history")
+    def networth_history(
+        as_of: str = "",
+        household_id: str = "",
+        account_scope: str = "all",
+        months: int = 12,
+    ) -> dict[str, Any]:
+        """Month-end net worth for the last ``months`` months (#1496)."""
+        day = advisor_accounts.parse_as_of(as_of)
+        try:
+            results = networth.history(
+                get_wizard().target, day, months, household_id[:64], account_scope
+            )
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+        return networth.history_figure(results)
 
     @app.get("/w/quarantine")
     def quarantine_widget() -> list[dict[str, Any]]:
         return quarantine_rows(get_wizard().store.list_quarantine())
 
+    @app.get("/pm/config/{view}")
+    def config_view(view: str, request: Request) -> Any:
+        """Owner configuration readouts (#1493); the version in force at as_of."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return readout(get_wizard().target, view, params)
+        except KeyError as exc:
+            raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
+    @app.get("/pm/{view}")
+    def pm_view(view: str, request: Request) -> Any:
+        """Bucket rollup views (#1500, AC-09) over positions and owner config."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, view, params)
+        except KeyError as exc:
+            raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
+    @app.get("/advisor/target_drift")
+    def target_drift_view(request: Request) -> Any:
+        """Household asset-class mix vs the owner's targets (#1501, AC-10)."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, "target_drift", params)
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:
         return duplicate_rows(get_wizard().store.list_states())
+
+    # -- Advisor widgets over the accepted Fidelity history (#1495) ---------
+    def read_target() -> SqlTarget:
+        return get_wizard().target
+
+    @app.get("/options/owners")
+    def owners_options() -> list[dict[str, str]]:
+        """Owners of uploads and receipts (#1498) and of imported data (#1495)."""
+        store = get_wizard().store
+        owners = {s.get("owner", "") for s in store.list_states()}
+        owners |= {r.get("owner", "") for r in store.list_receipts()}
+        try:
+            owners |= {o["value"] for o in advisor_reads.owner_options(read_target())}
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("owner options unavailable: %s", type(exc).__name__)
+        return [{"label": "All owners", "value": ""}] + [
+            {"label": o, "value": o} for o in sorted(owners - {""})
+        ]
+
+    @app.get("/advisor/income/monthly")
+    def income_monthly(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        group_by: str = "",
+    ) -> dict[str, Any]:
+        return advisor_reads.income_monthly(
+            read_target(),
+            owner=owner.strip(),
+            account=account.strip(),
+            as_of=advisor_reads.parse_as_of(snapshot_date),
+            group_by=group_by.strip(),
+        )
+
+    @app.get("/advisor/equity_comp/vesting")
+    def equity_vesting(
+        owner: str = "", account: str = "", snapshot_date: str = ""
+    ) -> list[dict[str, Any]]:
+        return advisor_reads.vesting_schedule(
+            read_target(),
+            owner=owner.strip(),
+            account=account.strip(),
+            as_of=advisor_reads.parse_as_of(snapshot_date),
+        )
+
+    # -- Tax lots and harvesting (#1506, AC-15); preview only ----------------
+    def tax_params(
+        owner: str, account: str, snapshot_date: str, household_id: str
+    ) -> dict[str, Any]:
+        return {
+            "owner": owner.strip(),
+            "account": account.strip(),
+            "as_of": advisor_reads.parse_as_of(snapshot_date),
+            "household": household_id.strip(),
+        }
+
+    @app.get("/pm/tax/gains_budget")
+    def tax_gains_budget(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        household_id: str = "",
+    ) -> list[dict[str, Any]]:
+        return tax_lots.gains_budget(
+            read_target(), **tax_params(owner, account, snapshot_date, household_id)
+        )
+
+    @app.get("/pm/tax/harvest_candidates")
+    def tax_harvest_candidates(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        household_id: str = "",
+        group_by: str = "",
+    ) -> list[dict[str, Any]]:
+        return tax_lots.harvest_candidates(
+            read_target(),
+            **tax_params(owner, account, snapshot_date, household_id),
+            group_by=group_by.strip(),
+        )
+
+    register_intake(app, get_wizard)
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

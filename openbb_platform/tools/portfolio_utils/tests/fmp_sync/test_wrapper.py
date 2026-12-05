@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -336,9 +336,8 @@ def _start_holding_wrapper(real, child_env, python_exe, flags=0):
     assert ready.exists(), proc.communicate(timeout=30)
     time.sleep(0.2)
     holder_pid = int(ready.read_text("utf-8"))
-    with pytest.raises(locking.LockBusy):
-        with locking.target_lock(DISPOSABLE_DB, root=root, entrypoint="test"):
-            pass
+    with pytest.raises(locking.LockBusy), locking.target_lock(DISPOSABLE_DB, root=root, entrypoint="test"):
+        pass
     return proc, holder_pid, root
 
 

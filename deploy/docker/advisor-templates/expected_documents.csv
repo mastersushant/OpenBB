@@ -1,0 +1,16 @@
+# Expected-document register (#1498, AC-07): what should arrive, per account and cadence.
+# Fill in, then place it at <evidence dir>/expected_documents.csv on the data host
+# (or point IMPORT_WIZARD_EXPECTED_DOCS_FILE at it). Lines starting with # are ignored.
+# institution: fidelity | bofa
+# doc_type: fidelity positions|lots|statement_pdf; bofa checking|savings|credit_card|statement_pdf
+# account_last4: exactly 4 digits of the account number; blank matches any account
+# cadence: monthly | quarterly | annual
+# owner: owner name as entered in the import wizard; blank applies to every owner
+# start: first date (YYYY-MM-DD) the document is expected; blank means no lower bound
+# blocks: free text, what the missing document blocks (shown in the checklist)
+# priority: high | medium | low (blank = medium)
+institution,doc_type,account_last4,cadence,owner,start,blocks,priority
+bofa,statement_pdf,0000,monthly,,2026-01-01,Cash-flow reconciliation for this account,high
+bofa,checking,0000,monthly,,2026-01-01,Cash-flow categorisation for this account,medium
+fidelity,statement_pdf,0000,quarterly,,2026-01-01,Holdings reconciliation and cost-basis evidence,medium
+fidelity,positions,,monthly,,2026-01-01,Month-end positions snapshot,medium

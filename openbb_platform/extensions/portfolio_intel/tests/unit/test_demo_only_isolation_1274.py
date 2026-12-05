@@ -169,6 +169,8 @@ def test_every_chart_figure_has_a_trace_workspace_will_draw(
     """Unavailable and demo figures keep a trace, so Workspace mounts Plotly."""
     charts = {k: v for k, v in only["responses"].items() if v["traces"] is not None}
     assert "tt_segment_movers" in charts and "tt_simulate_result" in charts
-    assert "pi_xray_sector[account_id]" in charts
+    # A made-up account id is a 403 now (#1494), so it has no figure; the
+    # unselected-account figure is the plain widget with the demo account off.
+    assert "pi_xray_sector" in charts
     blank = sorted(k for k, v in charts.items() if v["traces"] < 1)
     assert not blank

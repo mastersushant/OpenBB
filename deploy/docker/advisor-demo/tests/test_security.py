@@ -29,7 +29,7 @@ GATED = [
     ("GET", "/widgets.json"),
     ("GET", "/apps.json"),
     ("GET", "/agents.json"),
-    ("GET", "/w/adv_ov_kpis"),
+    ("GET", "/w/adv_ov_allocation"),  # a mock widget (adv_ov_kpis is real now)
     ("GET", "/docs/DOC-0104.pdf"),
     ("POST", "/v1/query"),
 ]

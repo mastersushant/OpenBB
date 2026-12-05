@@ -73,7 +73,6 @@ TARGETS: dict[str, dict[str, float]] = {
     "tag": {"core": 0.68, "satellite": 0.10, "income": 0.16, "employer": 0.06},
 }
 BAND = 0.05  # +/- drift band, fraction of managed assets
-ASSET_CLASSES = ("US equity", "Intl equity", "Bonds", "Balanced fund")
 
 
 def _dim(p: Params) -> str:
@@ -146,117 +145,11 @@ def _drift(p: Params) -> list[dict[str, Any]]:
 
 
 # === Overview ================================================================
-@widget(
-    "pm_ov_kpis",
-    "Managed Assets KPIs",
-    "metric",
-    40,
-    4,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Managed assets, number of groups for the selected pivot, the largest "
-    "drift and harvestable losses.",
-)
-def pm_ov_kpis(p: Params) -> list[dict[str, Any]]:
-    total = sum(r["value"] for r in _holdings(p))
-    drift = _drift(p)
-    worst = drift[0] if drift else None
-    return [
-        metric("Managed assets", money(total, p)),
-        metric(f"Groups ({DIM_LABEL[_dim(p)]})", len(_rollup(p))),
-        metric(
-            "Largest drift",
-            f"{worst['group']}: {worst['drift_pp']:+.1f} pp" if worst else "unknown",
-        ),
-        metric("Harvestable losses", money(None if sparse(p) else 3_420 * scale(p), p)),
-    ]
+# Real since #1500 (AC-09): pm_ov_kpis, pm_ov_sunburst and pm_ov_groups are
+# served from the bucket rollup engine by the Document Import backend (/pm/*).
 
 
-@widget(
-    "pm_ov_sunburst",
-    "Managed Assets: Goal → Sleeve → Holding",
-    "chart",
-    20,
-    15,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Sunburst of managed assets: goal bucket, then strategy sleeve, then holding.",
-)
-def pm_ov_sunburst(p: Params) -> dict[str, Any]:
-    ids, labels, parents, values = [], [], [], []
-    seen: set[str] = set()
-    for r in _holdings(p):
-        g, s = r["goal"], f"{r['goal']}/{r['sleeve']}"
-        for node, label, parent in ((g, r["goal"], ""), (s, r["sleeve"], g)):
-            if node not in seen:
-                seen.add(node)
-                ids.append(node)
-                labels.append(label)
-                parents.append(parent)
-                values.append(0)
-        ids.append(f"{s}/{r['symbol']}")
-        labels.append(r["symbol"])
-        parents.append(s)
-        values.append(round(r["value"]))
-    trace = {
-        "type": "sunburst",
-        "ids": ids,
-        "labels": labels,
-        "parents": parents,
-        "values": values,
-        "branchvalues": "remainder",
-    }
-    return figure([trace], "Managed assets by goal and sleeve (synthetic)")
-
-
-@widget(
-    "pm_ov_groups",
-    "Rollup by Group-by",
-    "chart",
-    20,
-    15,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Managed assets rolled up by the header's Group-by pivot.",
-)
-def pm_ov_groups(p: Params) -> dict[str, Any]:
-    roll = _rollup(p)
-    trace = {
-        "type": "bar",
-        "x": [g for g, *_ in roll],
-        "y": [round(w * 100, 1) for _g, _v, w, _n in roll],
-        "name": "Weight %",
-    }
-    return figure(
-        [trace],
-        f"Weight by {DIM_LABEL[_dim(p)].lower()} (%)",
-        yaxis={"ticksuffix": "%"},
-    )
-
-
-DRIFT_COLS = [
-    col("group", "Group"),
-    col("actual", "Actual", "pct"),
-    col("target", "Target", "pct"),
-    col("drift_pp", "Drift (pp)", "num"),
-    col("band_pp", "Band ± (pp)", "num"),
-    col("status", "Status"),
-]
-
-
-@widget(
-    "pm_ov_drift",
-    "Drift Alerts",
-    "table",
-    22,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Groups whose weight is outside the ±5 pp drift band, largest first.",
-    columns=DRIFT_COLS,
-)
-def pm_ov_drift(p: Params) -> list[dict[str, Any]]:
-    return _drift(p)
+# pm_ov_drift is real since #1501 (AC-10): Document Import backend, /pm/drift.
 
 
 @widget(
@@ -283,62 +176,8 @@ def pm_ov_actions(p: Params) -> str:
 
 
 # === Buckets =================================================================
-@widget(
-    "pm_bk_list",
-    "Buckets",
-    "table",
-    14,
-    18,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Buckets for the selected pivot with value, weight and holding count.",
-    columns=[
-        col("bucket", "Bucket"),
-        col("value", "Value", "money"),
-        col("weight", "Weight", "pct"),
-        col("holdings", "Holdings", "num"),
-    ],
-)
-def pm_bk_list(p: Params) -> list[dict[str, Any]]:
-    return [
-        {"bucket": g, "value": amt(v, p), "weight": round(w, 4), "holdings": n}
-        for g, v, w, n in _rollup(p)
-    ]
-
-
-@widget(
-    "pm_bk_detail",
-    "Bucket Detail",
-    "markdown",
-    26,
-    18,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Detail of the largest bucket for the selected pivot: purpose, target, "
-    "holdings and its profile/model.",
-)
-def pm_bk_detail(p: Params) -> str:
-    roll = _rollup(p)
-    if not roll:
-        return "No buckets for this household and scope."
-    g, v, w, n = roll[0]
-    dim = _dim(p)
-    members = [r["symbol"] for r in _holdings(p) if _key(r, dim) == g]
-    target = TARGETS[dim].get(g)
-    return "\n".join(
-        [
-            f"### {g}",
-            f"Pivot: **{DIM_LABEL[dim]}** · {n} holdings · value **{money(v, p)}** "
-            f"({w:.1%} of managed assets)",
-            "",
-            f"- Target weight: {target:.0%}" if target is not None else "- No target",
-            "- Profile: Balanced · Model: Core 60/40 (synthetic)",
-            f"- Holdings: {', '.join(members)}",
-            "- Funding rule: new cash goes to the most underweight bucket first",
-        ]
-    )
-
-
+# Real since #1500 (AC-09): pm_bk_list, pm_bk_detail, pm_bk_holdings and
+# pm_bk_tags (Document Import backend, /pm/*).
 @widget(
     "pm_bk_fan",
     "Goal Projection (fan)",
@@ -369,324 +208,18 @@ def pm_bk_fan(p: Params) -> dict[str, Any]:
     return figure(traces, "Retirement bucket projection (USD, synthetic)")
 
 
-@widget(
-    "pm_bk_holdings",
-    "Holdings by Bucket",
-    "table",
-    20,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Each holding with its goal, sleeve, account/tax bucket and tag.",
-    columns=[
-        col("symbol", "Symbol"),
-        col("bucket", "Bucket (pivot)"),
-        col("goal", "Goal"),
-        col("sleeve", "Sleeve"),
-        col("tax", "Account/tax"),
-        col("tag", "Tag"),
-        col("value", "Value", "money"),
-    ],
-)
-def pm_bk_holdings(p: Params) -> list[dict[str, Any]]:
-    dim = _dim(p)
-    return [
-        {
-            "symbol": r["symbol"],
-            "bucket": _key(r, dim),
-            "goal": r["goal"],
-            "sleeve": r["sleeve"],
-            "tax": r["tax"],
-            "tag": r["tag"],
-            "value": amt(r["value"], p),
-        }
-        for r in sorted(_holdings(p), key=lambda r: -r["value"])
-    ]
+# pm_bk_location is real since #1501 (AC-10): /pm/asset_location.
 
 
-@widget(
-    "pm_bk_sleeves",
-    "Strategy Sleeves",
-    "table",
-    40,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Strategy sleeves: mandate, model and rebalancing rule.",
-    columns=[
-        col("sleeve", "Sleeve"),
-        col("mandate", "Mandate"),
-        col("model", "Model"),
-        col("rule", "Rebalance rule"),
-        col("weight", "Weight", "pct"),
-    ],
-)
-def pm_bk_sleeves(p: Params) -> list[dict[str, Any]]:
-    total = sum(r["value"] for r in _holdings(p)) or 1.0
-    by: dict[str, float] = defaultdict(float)
-    for r in _holdings(p):
-        by[r["sleeve"]] += r["value"]
-    mandate = {
-        "Core equity": ("Broad market beta", "Core 60/40", "±5 pp band"),
-        "Core bonds": ("Duration ballast", "Core 60/40", "±5 pp band"),
-        "Target date": ("Glide path (fund-managed)", "TDF 2050", "fund rebalances"),
-        "Satellite growth": ("Conviction names", "Growth tilt", "trim above 8%"),
-        "Dividend income": ("Yield + quality", "Income model", "quarterly"),
-        "Employer stock": ("ESPP / RSU", "None", "sell down to 5%"),
-    }
-    return [
-        {
-            "sleeve": s,
-            "mandate": mandate[s][0],
-            "model": mandate[s][1],
-            "rule": mandate[s][2],
-            "weight": round(v / total, 4),
-        }
-        for s, v in sorted(by.items(), key=lambda t: -t[1])
-    ]
-
-
-@widget(
-    "pm_bk_location",
-    "Asset Location (account/tax × asset class)",
-    "table",
-    40,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Where each asset class sits by account/tax bucket, for tax-aware location.",
-    columns=[col("tax", "Account / tax bucket")]
-    + [col(a.lower().replace(" ", "_"), a, "money") for a in ASSET_CLASSES],
-)
-def pm_bk_location(p: Params) -> list[dict[str, Any]]:
-    grid: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    for r in _holdings(p):
-        grid[r["tax"]][r["asset"]] += r["value"]
-    return [
-        {
-            "tax": t,
-            **{a.lower().replace(" ", "_"): amt(row[a], p) for a in ASSET_CLASSES},
-        }
-        for t, row in sorted(grid.items())
-    ]
-
-
-@widget(
-    "pm_bk_tags",
-    "Tags",
-    "table",
-    40,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Your own tags across buckets (one holding can carry one tag here).",
-    columns=[
-        col("tag", "Tag"),
-        col("holdings", "Holdings"),
-        col("value", "Value", "money"),
-    ],
-)
-def pm_bk_tags(p: Params) -> list[dict[str, Any]]:
-    by: dict[str, list[Any]] = defaultdict(lambda: [[], 0.0])
-    for r in _holdings(p):
-        by[r["tag"]][0].append(r["symbol"])
-        by[r["tag"]][1] += r["value"]
-    return [
-        {"tag": t, "holdings": ", ".join(s), "value": amt(v, p)}
-        for t, (s, v) in sorted(by.items())
-    ]
-
-
-# === Profiles & Models =======================================================
-PROFILES = [
-    ("Conservative", 0.30, 0.60, 0.10, "-12%", "Near-term goals"),
-    ("Balanced", 0.60, 0.35, 0.05, "-22%", "Retirement, Income"),
-    ("Growth", 0.85, 0.12, 0.03, "-35%", "Growth"),
-]
-
-
-@widget(
-    "pm_pr_profiles",
-    "Risk Profiles",
-    "table",
-    40,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Risk profiles: equity/bond/cash mix, drawdown tolerance and the buckets "
-    "that use each.",
-    columns=[
-        col("profile", "Profile"),
-        col("equity", "Equity", "pct"),
-        col("bonds", "Bonds", "pct"),
-        col("cash", "Cash", "pct"),
-        col("max_dd", "Drawdown tolerance"),
-        col("used_by", "Used by"),
-    ],
-)
-def pm_pr_profiles(_: Params) -> list[dict[str, Any]]:
-    return [
-        {"profile": n, "equity": e, "bonds": b, "cash": c, "max_dd": d, "used_by": u}
-        for n, e, b, c, d, u in PROFILES
-    ]
-
-
-@widget(
-    "pm_pr_assign",
-    "Bucket → Profile → Model",
-    "table",
-    24,
-    9,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Which profile and model portfolio each bucket of the selected pivot uses.",
-    columns=[
-        col("bucket", "Bucket"),
-        col("profile", "Profile"),
-        col("model", "Model"),
-        col("owner", "Member"),
-    ],
-)
-def pm_pr_assign(p: Params) -> list[dict[str, Any]]:
-    profile = {"Near-term goals": "Conservative", "Growth": "Growth"}
-    model = {"Conservative": "Capital preservation", "Growth": "Growth tilt"}
-    out = []
-    for g, *_ in _rollup(p):
-        prof = profile.get(g, "Balanced")
-        out.append(
-            {
-                "bucket": g,
-                "profile": prof,
-                "model": model.get(prof, "Core 60/40"),
-                "owner": "Member A" if g != "Near-term goals" else "Joint",
-            }
-        )
-    return out
-
-
-@widget(
-    "pm_pr_compare",
-    "Profile Mix Comparison",
-    "chart",
-    16,
-    9,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Equity / bonds / cash by profile.",
-)
-def pm_pr_compare(_: Params) -> dict[str, Any]:
-    names = [r[0] for r in PROFILES]
-    traces = [
-        {"type": "bar", "x": names, "y": [r[i] * 100 for r in PROFILES], "name": lab}
-        for i, lab in ((1, "Equity"), (2, "Bonds"), (3, "Cash"))
-    ]
-    return figure(traces, "Profile mix (%)", barmode="stack")
-
-
-@widget(
-    "pm_pr_models",
-    "Model Portfolios",
-    "table",
-    24,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Model portfolios and their constituents (synthetic).",
-    columns=[
-        col("model", "Model"),
-        col("constituents", "Constituents"),
-        col("expense", "Expense ratio (%)", "num"),
-    ],
-)
-def pm_pr_models(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "model": "Core 60/40",
-            "constituents": "VTI 40 · VXUS 20 · BND 40",
-            "expense": 0.04,
-        },
-        {
-            "model": "Growth tilt",
-            "constituents": "VTI 60 · VXUS 25 · BND 15",
-            "expense": 0.05,
-        },
-        {"model": "Income model", "constituents": "SCHD 50 · BND 50", "expense": 0.05},
-        {
-            "model": "Capital preservation",
-            "constituents": "BND 70 · cash 30",
-            "expense": 0.03,
-        },
-    ]
-
-
-@widget(
-    "pm_pr_people",
-    "Household Members",
-    "table",
-    16,
-    8,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Household members and their roles (synthetic labels, no names).",
-    columns=[col("member", "Member"), col("role", "Role"), col("buckets", "Buckets")],
-)
-def pm_pr_people(p: Params) -> list[dict[str, Any]]:
-    rows = [{"member": "Member A", "role": "Owner", "buckets": "Retirement, Growth"}]
-    if not sparse(p):
-        rows.append({"member": "Member B", "role": "Co-owner", "buckets": "Income"})
-        rows.append({"member": "Joint", "role": "Joint", "buckets": "Near-term goals"})
-    return rows
+# === Profiles & Models ======================================================
+# Real since #1493 (AC-02): pm_pr_profiles, pm_pr_assign, pm_pr_compare,
+# pm_pr_models, pm_pr_people and pm_bk_sleeves are served from the owner
+# configuration store by the Document Import backend (/pm/config/*).
 
 
 # === Allocation & Drift ======================================================
-@widget(
-    "pm_al_matrix",
-    "Allocation Matrix (pivot × asset class)",
-    "table",
-    40,
-    9,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Rows follow the header's Group-by pivot; columns are asset classes.",
-    columns=[col("group", "Group")]
-    + [col(a.lower().replace(" ", "_"), a, "money") for a in ASSET_CLASSES]
-    + [col("total", "Total", "money")],
-)
-def pm_al_matrix(p: Params) -> list[dict[str, Any]]:
-    dim = _dim(p)
-    grid: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    for r in _holdings(p):
-        grid[_key(r, dim)][r["asset"]] += r["value"]
-    return [
-        {
-            "group": g,
-            **{a.lower().replace(" ", "_"): amt(row[a], p) for a in ASSET_CLASSES},
-            "total": amt(sum(row.values()), p),
-        }
-        for g, row in sorted(grid.items())
-    ]
-
-
-@widget(
-    "pm_al_bands",
-    "Drift vs Band",
-    "chart",
-    16,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Drift of each group against its ±5 pp band.",
-)
-def pm_al_bands(p: Params) -> dict[str, Any]:
-    d = _drift(p)
-    trace = {
-        "type": "bar",
-        "orientation": "h",
-        "y": [r["group"] for r in d],
-        "x": [r["drift_pp"] for r in d],
-        "name": "Drift (pp)",
-    }
-    return figure([trace], "Drift (pp); band ±5", xaxis={"ticksuffix": " pp"})
+# Real since #1501 (AC-10): pm_al_matrix (/pm/allocation_matrix) and
+# pm_al_bands (/pm/drift_bands), Document Import backend.
 
 
 @widget(
@@ -909,86 +442,14 @@ def pm_pf_bench(_: Params) -> dict[str, Any]:
     return figure(traces, "Growth of 100")
 
 
-@widget(
-    "pm_pf_income",
-    "Income (dividends and interest)",
-    "chart",
-    20,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Monthly dividend and interest income.",
-)
-def pm_pf_income(p: Params) -> dict[str, Any]:
-    k = scale(p)
-    base = [210, 95, 480, 230, 110, 520, 240, 120, 560, 250, 125, 610]
-    trace = {"type": "bar", "x": data.MONTHS, "y": [round(v * k) for v in base]}
-    return figure([trace], "Income (USD)")
+# pm_pf_income is real since #1495 (AC-04): served by the import-wizard
+# backend from imported Fidelity account history (apps.REAL).
 
 
 # === Tax Lots & Harvesting ===================================================
-@widget(
-    "pm_tx_kpis",
-    "Gains Budget",
-    "metric",
-    40,
-    4,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Realized short/long-term gains YTD, harvestable losses and the remaining "
-    "gains budget.",
-)
-def pm_tx_kpis(p: Params) -> list[dict[str, Any]]:
-    k = scale(p)
-    return [
-        metric("Realized ST gains YTD", money(1_240 * k, p)),
-        metric("Realized LT gains YTD", money(8_910 * k, p)),
-        metric("Harvestable losses", money(None if sparse(p) else 3_420 * k, p)),
-        metric("Gains budget left", money(15_000 - 10_150 * k, p)),
-    ]
-
-
-@widget(
-    "pm_tx_tlh",
-    "Harvest Candidates (preview only)",
-    "table",
-    40,
-    7,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Lots with unrealized losses, wash-sale flags and a replacement. Previews "
-    "only: nothing is sold.",
-    columns=[
-        col("lot", "Lot"),
-        col("symbol", "Symbol"),
-        col("loss", "Unrealized loss", "money"),
-        col("term", "Term"),
-        col("wash_sale", "Wash-sale check"),
-        col("replacement", "Replacement"),
-    ],
-)
-def pm_tx_tlh(p: Params) -> list[dict[str, Any]]:
-    if sparse(p):
-        return []
-    k = scale(p)
-    return [
-        {
-            "lot": "L-BND-002",
-            "symbol": "BND",
-            "loss": amt(-2_310 * k, p),
-            "term": "LT",
-            "wash_sale": "✅ clear (no buys ±30 days)",
-            "replacement": "AGG",
-        },
-        {
-            "lot": "L-VXUS-003",
-            "symbol": "VXUS",
-            "loss": amt(-1_110 * k, p),
-            "term": "ST",
-            "wash_sale": "⚠️ dividend reinvest in 401(k) within 30 days",
-            "replacement": "IXUS",
-        },
-    ]
+# pm_tx_kpis and pm_tx_tlh are real since #1506 (AC-15): served by the
+# import-wizard backend from imported lots, realized gains and activity plus
+# the owner's gains budget and TLH map (apps.REAL).
 
 
 # === Trading Accounts (walled off) ===========================================

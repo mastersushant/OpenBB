@@ -57,7 +57,9 @@ from openbb_portfolio_intel.providers.registry import (
 )
 from openbb_portfolio_intel.providers.retrofit import with_chain
 from openbb_portfolio_intel.widget_backend import (
+    account_scope as scope_params,
     provenance as pv,
+    scope_analytics,
     techtrade_charts,
     terminal_charts,
 )
@@ -211,6 +213,9 @@ def _validate_account_from_call(
     _validate_account(account_id)
 
 
+_scope_validate = scope_params.authorize_from_call
+
+
 def _account_kwargs(
     *_args: object, account_id: str = "demo", **_kwargs: object
 ) -> dict:
@@ -314,15 +319,29 @@ def _validate_price_history_from_call(
     record_tier_used=record_tier_used,
     kwargs_from=_account_kwargs,
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def xray_country(
-    request: Request, account_id: str = "demo"
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
 ) -> list[dict[str, float | str]]:
     """Country-weight rows for the effective book (post ETF look-through)."""
     _require_auth(request)
-    _validate_account(account_id)
-    if account_id == "demo":
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.weights is not None:
+        grouped = scope_analytics.group_weights(
+            scope.weights, "country", "country", scope_analytics.default_profile
+        )
+        scope.mark_real(
+            state=DataState.PARTIAL if grouped.unclassified else None,
+            note=(
+                f"{grouped.unclassified:.1%} of the book has no country"
+                if grouped.unclassified
+                else ""
+            ),
+        )
+        return grouped.rows
+    if scope.demo:
         return [
             {"country": "United States", "weight": 0.72},
             {"country": "China", "weight": 0.08},
@@ -331,8 +350,7 @@ def xray_country(
             {"country": "Germany", "weight": 0.03},
             {"country": "Other", "weight": 0.08},
         ]
-    logger.warning("xray/country: account resolver not wired for this account")
-    mark_unavailable(_UNWIRED)
+    scope.mark_none()
     return [{"country": "(no data — account resolver not wired)", "weight": 0.0}]
 
 
@@ -344,15 +362,19 @@ def xray_country(
     record_tier_used=record_tier_used,
     kwargs_from=_account_kwargs,
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def lookthrough_top25(
-    request: Request, account_id: str = "demo"
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
 ) -> list[dict[str, float | str]]:
     """Effective top-25 holdings after ETF look-through (#530)."""
     _require_auth(request)
-    _validate_account(account_id)
-    if account_id == "demo":
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.weights is not None:
+        scope.mark_real(note="direct holdings; fund look-through is not applied")
+        return scope_analytics.top_holdings(scope.weights)
+    if scope.demo:
         demo = [
             ("AAPL", "Apple Inc.", 0.078),
             ("MSFT", "Microsoft Corp.", 0.071),
@@ -384,8 +406,7 @@ def lookthrough_top25(
             {"symbol": s, "name": n, "effective_weight": w, "rank": i + 1}
             for i, (s, n, w) in enumerate(demo)
         ]
-    logger.warning("lookthrough/top25: account resolver not wired for this account")
-    mark_unavailable(_UNWIRED)
+    scope.mark_none()
     return [
         {
             "symbol": "(no-data)",
@@ -399,6 +420,18 @@ def lookthrough_top25(
 _UNWIRED = "account resolver not wired for this account"
 
 
+@app.get("/pi/options/get_owners", include_in_schema=False)
+def options_owners(request: Request) -> list[dict[str, str]]:
+    """Owner options for the PI account widgets (token-gated, labels masked)."""
+    return scope_params.owner_options(request)
+
+
+@app.get("/pi/options/get_accounts", include_in_schema=False)
+def options_accounts(request: Request) -> list[dict[str, str]]:
+    """Account options: a household entry and masked accounts (token-gated)."""
+    return scope_params.account_options(request)
+
+
 @app.get("/pi/concentration")
 @widget("metric", demo=_BOOK)
 @with_chain(
@@ -407,18 +440,25 @@ _UNWIRED = "account resolver not wired for this account"
     record_tier_used=record_tier_used,
     kwargs_from=_account_kwargs,
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def concentration(
-    request: Request, account_id: str = "demo"
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
 ) -> list[dict[str, float | str]]:
     """Herfindahl-Hirschman concentration index for the effective book (#530).
 
     Workspace metric cards (#1268): ``[{label, value}]`` plus a data-state card.
     """
     _require_auth(request)
-    _validate_account(account_id)
-    if account_id == "demo":
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.weights is not None:
+        scope.mark_real()
+        return metric_cards(
+            [("Concentration (HHI)", round(scope_analytics.hhi(scope.weights), 4))],
+            available=True,
+        )
+    if scope.demo:
         weights = [
             0.078,
             0.071,
@@ -449,8 +489,7 @@ def concentration(
         ]
         hhi = sum(w * w for w in weights)
         return metric_cards([("Concentration (HHI)", round(hhi, 4))], available=True)
-    logger.warning("concentration: account resolver not wired for this account")
-    mark_unavailable(_UNWIRED)
+    scope.mark_none()
     return metric_cards([("Concentration (HHI)", 0.0)], available=False)
 
 
@@ -471,21 +510,26 @@ def concentration(
         "horizon_days": horizon_days,
     },
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def events_calendar(
-    request: Request, account_id: str = "demo", horizon_days: str = "14"
+    request: Request,
+    account_id: str = "demo",
+    horizon_days: str = "14",
+    owner: str = "",
+    account: str = "",
 ) -> list[dict[str, str]]:
     """Upcoming earnings + ex-div + 8-K for held symbols."""
     _require_auth(request)
-    _validate_account(account_id)
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
     try:
         days = int(horizon_days)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="horizon_days not int") from exc
     if not 1 <= days <= 365:
         raise HTTPException(status_code=400, detail="horizon_days out of range")
-    if account_id == "demo":
+    if scope.demo:
         return [
             {
                 "symbol": "AAPL",
@@ -518,7 +562,7 @@ def events_calendar(
                 "detail": "Q2 2026",
             },
         ]
-    mark_unavailable(_UNWIRED)
+    scope.mark_none(unwired="the event feed for held symbols is not wired yet")
     return [
         {
             "symbol": "(no-data)",
@@ -600,23 +644,45 @@ def smart_money_ribbon(
     record_tier_used=record_tier_used,
     kwargs_from=_account_kwargs,
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def risk_dashboard(
-    request: Request, account_id: str = "demo"
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
 ) -> list[dict[str, float | str]]:
     """Risk metric cards for the paper account (percentage points + beta)."""
     _require_auth(request)
-    _validate_account(account_id)
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.weights is not None:
+        result = scope_analytics.risk(scope.weights, scope_analytics.default_history)
+        if result is None:
+            scope.reason = "too little price history to compute risk"
+            scope.mark_none()
+            return metric_cards(
+                [("Annualized Volatility (%)", "unavailable")], available=False
+            )
+        scope.mark_real(
+            state=DataState.PARTIAL if result.coverage < 0.995 else None,
+            note=f"computed on the largest holdings ({result.coverage:.0%} of the book)",
+        )
+        beta = "unavailable" if result.beta_spy is None else round(result.beta_spy, 2)
+        return metric_cards(
+            [
+                ("Annualized Volatility (%)", round(result.vol_annualized_pct, 2)),
+                ("1-Day 95% VaR (%)", round(result.var_95_1d_pct, 2)),
+                ("Beta vs SPY", beta),
+            ],
+            available=True,
+        )
     vol_annualized, var_95_1d, beta_spy = 0.184, -0.021, 1.08
     values: list[tuple[str, float | str]] = [
         ("Annualized Volatility (%)", round(vol_annualized * 100, 2)),
         ("1-Day 95% VaR (%)", round(var_95_1d * 100, 2)),
         ("Beta vs SPY", beta_spy),
     ]
-    if account_id == "demo":
+    if scope.demo:
         return metric_cards(values, available=True)
-    mark_unavailable(_UNWIRED)
+    scope.mark_none()
     return metric_cards(values, available=False)
 
 
@@ -628,15 +694,27 @@ def risk_dashboard(
     record_tier_used=record_tier_used,
     kwargs_from=_account_kwargs,
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def risk_vol(
-    request: Request, account_id: str = "demo"
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
 ) -> list[dict[str, float | str]]:
     """Return rolling 20d / 60d realized volatility in percentage points."""
     _require_auth(request)
-    _validate_account(account_id)
-    if account_id == "demo":
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.weights is not None:
+        result = scope_analytics.risk(scope.weights, scope_analytics.default_history)
+        if result is None or not result.vol_series:
+            scope.reason = "too little price history to compute volatility"
+            scope.mark_none()
+            return [{"date": "", "vol_20d": 0.0, "vol_60d": 0.0}]
+        scope.mark_real(
+            state=DataState.PARTIAL if result.coverage < 0.995 else None,
+            note=f"computed on the largest holdings ({result.coverage:.0%} of the book)",
+        )
+        return result.vol_series
+    if scope.demo:
         return [
             {
                 "date": f"2026-06-{d:02d}",
@@ -645,7 +723,7 @@ def risk_vol(
             }
             for d in range(1, 31)
         ]
-    mark_unavailable(_UNWIRED)
+    scope.mark_none()
     return [{"date": "", "vol_20d": 0.0, "vol_60d": 0.0}]
 
 
@@ -892,21 +970,26 @@ def whatif_card(
         "horizon_days": horizon_days,
     },
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
 def pi_news(
-    request: Request, account_id: str = "demo", horizon_days: str = "7"
+    request: Request,
+    account_id: str = "demo",
+    horizon_days: str = "7",
+    owner: str = "",
+    account: str = "",
 ) -> list[dict[str, str]]:
     """Recent news for held symbols."""
     _require_auth(request)
-    _validate_account(account_id)
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
     try:
         days = int(horizon_days)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="horizon_days not int") from exc
     if not 1 <= days <= 90:
         raise HTTPException(status_code=400, detail="horizon_days out of range")
-    if account_id == "demo":
+    if scope.demo:
         return [
             {
                 "symbol": "AAPL",
@@ -927,7 +1010,7 @@ def pi_news(
                 "severity": "material",
             },
         ]
-    mark_unavailable(_UNWIRED)
+    scope.mark_none(unwired="the news feed for held symbols is not wired yet")
     return [
         {
             "symbol": "(no-data)",
@@ -970,13 +1053,16 @@ def pi_sentiment(
     record_tier_used=record_tier_used,
     kwargs_from=_account_kwargs,
     require_auth=_require_auth_from_call,
-    validate_kwargs=_validate_account_from_call,
+    validate_kwargs=_scope_validate,
 )
-def pi_alerts(request: Request, account_id: str = "demo") -> list[dict[str, str]]:
+def pi_alerts(
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
+) -> list[dict[str, str]]:
     """Active alerts for the paper account."""
     _require_auth(request)
-    _validate_account(account_id)
-    if account_id == "demo":
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.demo:
         return [
             {
                 "severity": "warning",
@@ -997,7 +1083,7 @@ def pi_alerts(request: Request, account_id: str = "demo") -> list[dict[str, str]
                 "detail": "Recall notice",
             },
         ]
-    mark_unavailable(_UNWIRED)
+    scope.mark_none(unwired="alerts for held symbols are not wired yet")
     return [
         {
             "severity": "info",

@@ -39,6 +39,10 @@ DOC_TYPES: dict[str, dict[str, str]] = {
     "fidelity": {
         "positions": "Positions (CSV/XLSX)",
         "lots": "Positions with lots (CSV/XLSX)",
+        "activity": "Account history / activity (CSV)",
+        "realized_gains": "Realized gain/loss (CSV)",
+        "unrealized_lots": "Unrealized gain/loss by lot (CSV)",
+        "stock_plan": "Stock plan: RSU vesting / ESPP purchases (CSV)",
         "statement_pdf": "Statement (PDF, evidence only)",
     },
     "bofa": {
@@ -47,12 +51,42 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "credit_card": "Credit card transactions (CSV)",
         "statement_pdf": "Statement (PDF, evidence only)",
     },
+    # Owner configuration (#1493): see owner_config / config_store.
+    "owner": {
+        "config_yaml": "Household configuration (YAML)",
+        "holding_map_csv": "Holding map (CSV)",
+        "account_register_csv": "Account register (CSV)",
+        "manual_balances_csv": "Manual balances and mortgage (CSV)",
+        "asset_class_overrides_csv": "Asset-class overrides (CSV)",
+        "asset_class_targets_csv": "Asset-class targets (CSV)",
+        "tlh_replacements_csv": "TLH replacements (CSV)",
+        "tax_inputs_csv": "Tax inputs: gains budget (CSV)",
+    },
 }
-INSTITUTION_LABELS = {"fidelity": "Fidelity", "bofa": "Bank of America"}
+INSTITUTION_LABELS = {
+    "fidelity": "Fidelity",
+    "bofa": "Bank of America",
+    "owner": "Owner",
+}
 
 POSITIONS_TABLE = "Portfolio_Positions"
 BANK_TABLE = "bank_transactions"
-FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE)
+# Fidelity history tables (#1495); DDL in migrate_fidelity_history.
+ACTIVITY_TABLE = "account_activity"
+REALIZED_TABLE = "realized_lots"
+OPEN_LOTS_TABLE = "open_lots"
+GRANTS_TABLE = "equity_grants"
+VESTS_TABLE = "equity_vests"
+HISTORY_TABLES = (
+    ACTIVITY_TABLE,
+    REALIZED_TABLE,
+    OPEN_LOTS_TABLE,
+    GRANTS_TABLE,
+    VESTS_TABLE,
+)
+CONFIG_VERSION_TABLE = "owner_config_version"
+CONFIG_ITEM_TABLE = "owner_config_item"
+FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE, *HISTORY_TABLES, CONFIG_ITEM_TABLE)
 
 # Flag kinds shown in the preview.
 DUPLICATE, CORRECTION, UNMAPPED, NOTE = "duplicate", "correction", "unmapped", "note"
@@ -86,6 +120,9 @@ class Extraction:
     skipped_rows: int = 0
     notes: list[str] = field(default_factory=list)
     accounts: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Statement/export totals for the reconciliation widget (#1492). Money as
+    # decimal strings; empty when the file carries nothing to reconcile to.
+    reconciliation: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -282,6 +319,20 @@ def extract_fidelity(rows: list[list[str]], ctx: Context) -> Extraction:
         out.records.append(rec)
     if not out.records:
         out.problem = "no position rows found"
+    else:
+        # The file has no statement total, so the export total is the sum of
+        # its own rows; reconciliation compares it with the published facts.
+        out.reconciliation = {
+            "kind": "positions",
+            "snapshot_date": snapshot_value[:10],
+            "accounts": sorted(out.accounts),
+            "export_total": str(
+                sum(
+                    (Decimal(str(r.values["current_value"])) for r in out.records),
+                    Decimal("0"),
+                )
+            ),
+        }
     return out
 
 
@@ -424,18 +475,35 @@ def extract_bofa(rows: list[list[str]], ctx: Context) -> Extraction:
     return out
 
 
+_AS_OF = re.compile(r"as of\s+(\d{1,2}/\d{1,2}/\d{4})")
+
+
 def _check_summary(summary: list[list[str]], total: Decimal, out: Extraction) -> None:
     """Compare the statement summary (begin + credits/debits = end) to the rows."""
     begin = end = None
+    start_day = end_day = ""
     for row in summary:
         label = _norm(row[0]) if row else ""
         amount = _money(row[-1]) if row else None
+        found = _AS_OF.search(label)
+        day = parse_date_str(found.group(1)) if found else None
         if label.startswith("beginning balance"):
             begin = amount
+            start_day = day.isoformat() if day else ""
         elif label.startswith("ending balance"):
             end = amount
+            end_day = day.isoformat() if day else ""
     if begin is None or end is None:
         return
+    out.reconciliation = {
+        "kind": "bank",
+        "accounts": sorted(out.accounts),
+        "statement_net": str(end - begin),
+        "rows_net": str(total),
+    }
+    if start_day and end_day and start_day <= end_day:
+        out.reconciliation["period_start"] = start_day
+        out.reconciliation["period_end"] = end_day
     if begin + total != end:
         out.notes.append("rows do not reconcile with the statement summary")
         for rec in out.records:

@@ -20,8 +20,14 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
+from portfolio_utils.pm.widgets import widgets_manifest_entries as pm_widget_entries
+
+from .config_widgets import widgets_manifest_entries as config_widget_entries
+from .fidelity_history import staged_summary as history_summary
+from .importers import DOC_TYPES, FACT_TABLES, HISTORY_TABLES, INSTITUTION_LABELS
+from .intake_widgets import INTAKE_WIDGETS
 from .service import STEPS
+from .tax_lots import widgets_manifest_entries as tax_widget_entries
 
 CATEGORY = "Documents & Review"
 UPLOAD_PARAM = {
@@ -65,9 +71,9 @@ UPLOAD_FORM = {
         },
         {
             "paramName": "account_label",
-            "label": "Account label (bank imports)",
+            "label": "Account label (bank, single-account history, stock plan)",
             "type": "text",
-            "placeholder": "e.g. Checking 1234 (only the last 4 digits are kept)",
+            "placeholder": "e.g. Checking 1234 or Stock Plan 5678 (last 4 digits kept)",
         },
         {
             "paramName": "as_of",
@@ -76,7 +82,7 @@ UPLOAD_FORM = {
         },
         {
             "paramName": "file",
-            "label": "File (.csv, .xlsx, .zip, .pdf; max 10 MB)",
+            "label": "File (.csv, .xlsx, .zip, .pdf, .yaml; max 10 MB)",
             "type": "text",
             "roles": ["importFile"],
         },
@@ -119,7 +125,134 @@ def _col(field: str, header: str, **kw: Any) -> dict[str, Any]:
     return {"field": field, "headerName": header, **kw}
 
 
+ACCOUNT_PARAMS = [
+    {
+        "paramName": "snapshot_date",
+        "label": "As of",
+        "description": "Valuation date; data after it is ignored.",
+        "type": "date",
+        "value": None,
+        "optional": True,
+        "show": True,
+    },
+    {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Account from the register; blank for all.",
+        "type": "endpoint",
+        "optionsEndpoint": "/options/accounts",
+        "value": "",
+        "optional": True,
+    },
+]
+
+# Net worth widgets (#1496) follow the context header by its shared names.
+NETWORTH_PARAMS = [
+    {
+        "paramName": "household_id",
+        "label": "Household",
+        "type": "text",
+        "value": "",
+        "show": False,
+        "description": "Household (set in the context header). A store with one "
+        "configured household always shows it.",
+    },
+    {
+        "paramName": "account_scope",
+        "label": "Accounts",
+        "type": "text",
+        "value": "all",
+        "show": False,
+        "description": "Account scope (set in the context header).",
+        "options": [
+            {"label": "All approved accounts", "value": "all"},
+            {"label": "Taxable only", "value": "taxable"},
+            {"label": "Retirement only", "value": "retirement"},
+            {"label": "Cash and cards", "value": "cash"},
+        ],
+    },
+    {
+        "paramName": "as_of",
+        "label": "As of",
+        "type": "date",
+        "value": "",
+        "show": False,
+        "description": "Valuation date (empty: today); later data is ignored.",
+    },
+]
+
+# Header context (#1487): the advisor overlay drives these through the
+# Owner / Account / Snapshot date groups, same names as the Portfolio API.
+OWNER_PARAM = {
+    "paramName": "owner",
+    "label": "Owner",
+    "description": "Owner (Account_Owner); empty: all owners.",
+    "type": "endpoint",
+    "optionsEndpoint": "options/owners",
+    "value": "",
+    "optional": True,
+}
+ACCOUNT_PARAM = {
+    "paramName": "account",
+    "label": "Account",
+    "description": "Masked account label; empty: every account of the owner.",
+    "type": "endpoint",
+    "optionsEndpoint": "options/accounts",
+    "value": "",
+    "optional": True,
+}
+AS_OF_PARAM = {
+    "paramName": "snapshot_date",
+    "label": "As of",
+    "description": "As-of date (YYYY-MM-DD); empty: today.",
+    "type": "date",
+    "value": None,
+    "optional": True,
+}
+HOUSEHOLD_PARAM = {
+    "paramName": "household_id",
+    "label": "Household",
+    "description": "Household of the owner configuration (gains budget, TLH "
+    "map); a store with one configured household always uses it.",
+    "type": "text",
+    "value": "",
+    "optional": True,
+    "show": False,
+}
+GROUP_BY_PARAM = {
+    "paramName": "group_by",
+    "label": "Group by",
+    "description": "account: one series per account; anything else (goal, "
+    "sleeve, tag, empty): per account type (taxable, tax-deferred, Roth, HSA).",
+    "type": "text",
+    "value": "",
+    "optional": True,
+}
+
+
 WIDGETS: dict[str, dict[str, Any]] = {
+    "adv_ov_kpis": {
+        "name": "Household KPIs",
+        "description": "Net worth, liquid cash, invested assets, liabilities and "
+        "savings rate for the header's scope and as-of date, with coverage "
+        "(which accounts are included, stale or unknown). Unknown is not zero.",
+        "type": "metric",
+        "endpoint": "advisor/networth/kpis",
+        "gridData": {"w": 28, "h": 5},
+        "refetchInterval": 60000,
+        "params": NETWORTH_PARAMS,
+    },
+    "adv_ov_networth": {
+        "name": "Net Worth Trend",
+        "description": "Month-end net worth for the last 12 months. A month with "
+        "no fresh data for an account carries its last value forward, flagged "
+        "stale; months with no data are gaps, not zero.",
+        "type": "chart",
+        "endpoint": "advisor/networth/history",
+        "gridData": {"w": 20, "h": 10},
+        "refetchInterval": 60000,
+        "params": NETWORTH_PARAMS,
+    },
     "import_wizard": {
         "name": "Import Wizard",
         "description": "Guided document import: choose, upload, validate, hash, "
@@ -178,6 +311,70 @@ WIDGETS: dict[str, dict[str, Any]] = {
             }
         },
     },
+    "adv_acct_kpis": {
+        "name": "Account Health",
+        "description": "Registered accounts by freshness (fresh, stale, unknown) "
+        "and open reconciliation breaks. Unknown is not zero.",
+        "type": "metric",
+        "endpoint": "advisor/accounts/health",
+        "gridData": {"w": 28, "h": 5},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+    },
+    "adv_ov_coverage": {
+        "name": "Coverage & As-of",
+        "description": "Which registered accounts feed the totals, how fresh they "
+        "are and what the register excludes.",
+        "type": "markdown",
+        "endpoint": "advisor/accounts/coverage",
+        "gridData": {"w": 12, "h": 5},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+    },
+    "adv_acct_recon": {
+        "name": "Reconciliation Issues",
+        "description": "Receipts whose statement or export total differs from the "
+        "published rows by more than $0.01, with the receipt id as evidence.",
+        "type": "table",
+        "endpoint": "advisor/accounts/reconciliation",
+        "gridData": {"w": 22, "h": 8},
+        "refetchInterval": 15000,
+        "params": ACCOUNT_PARAMS,
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("account", "Account"),
+                    _col("issue", "Issue", width=260),
+                    _col("status", "Status"),
+                    _col("delta", "Difference", cellDataType="number"),
+                    _col("evidence", "Evidence"),
+                    _col("next", "Next action", width=220),
+                ],
+            }
+        },
+    },
+    "adv_acct_refresh_log": {
+        "name": "Refresh Log",
+        "description": "Import attempts: completed, failed (quarantined), queued, "
+        "running or awaiting review.",
+        "type": "table",
+        "endpoint": "advisor/accounts/refresh_log",
+        "gridData": {"w": 18, "h": 8},
+        "refetchInterval": 15000,
+        "params": [ACCOUNT_PARAMS[1]],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("time", "Time (UTC)"),
+                    _col("account", "Account"),
+                    _col("state", "State"),
+                    _col("detail", "Detail", width=240),
+                ],
+            }
+        },
+    },
     "import_quarantine": {
         "name": "Import Quarantine",
         "description": "Files that failed validation or were rejected, with the "
@@ -223,17 +420,78 @@ WIDGETS: dict[str, dict[str, Any]] = {
             }
         },
     },
+    # Advisor widgets over accepted Fidelity history (#1495, AC-04). They
+    # show aggregates and upcoming events, not source rows, so the AI
+    # sidebar may read them (#1489).
+    "pm_pf_income": {
+        "name": "Income (dividends and interest)",
+        "description": "Monthly dividend, interest and capital-gain-distribution "
+        "income from imported Fidelity account history, by account type (or "
+        "account). Months outside the imported history are gaps (unknown), "
+        "not zero.",
+        "category": "Portfolio Manager",
+        "subCategory": "Performance & Attribution",
+        "type": "chart",
+        "endpoint": "advisor/income/monthly",
+        "gridData": {"w": 20, "h": 10},
+        "params": [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM, GROUP_BY_PARAM],
+    },
+    "adv_plan_vesting": {
+        "name": "Vesting Schedule",
+        "description": "Upcoming RSU vests and ESPP purchases from the imported "
+        "stock-plan export: date, shares and value estimated at the last close "
+        "(from the newest positions snapshot). Unknown shares or prices stay "
+        "blank with a status.",
+        "category": "Personal Financial Advisor",
+        "subCategory": "Plans & Goals",
+        "type": "table",
+        "endpoint": "advisor/equity_comp/vesting",
+        "gridData": {"w": 16, "h": 8},
+        "params": [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("event_date", "Date"),
+                    _col("event", "Event"),
+                    _col("plan", "Plan"),
+                    _col("symbol", "Symbol"),
+                    _col("shares", "Shares", cellDataType="number"),
+                    _col("last_close", "Last close", cellDataType="number"),
+                    _col("price_date", "Price date"),
+                    _col("est_value", "Est. value (USD)", cellDataType="number"),
+                    _col("value_status", "Value"),
+                    _col("status", "Status", width=220),
+                    _col("account", "Account"),
+                ],
+            }
+        },
+    },
 }
 
 
 def widgets_manifest() -> dict[str, Any]:
     """widgets.json for this backend (no private values)."""
+    from .evidence_widgets import EVIDENCE_WIDGETS  # noqa: PLC0415
+
     out = {}
-    for wid, spec in WIDGETS.items():
+    for wid, spec in {**WIDGETS, **INTAKE_WIDGETS, **EVIDENCE_WIDGETS}.items():
         entry = dict(
-            spec, category=CATEGORY, subCategory="Import", source="import-wizard"
+            spec,
+            category=spec.get("category", CATEGORY),
+            subCategory=spec.get("subCategory", "Import"),
+            source="import-wizard",
         )
         out[wid] = entry
+    # Owner configuration readouts (#1493): Portfolio Manager widgets.
+    out.update(config_widget_entries())
+    # Bucket rollup views (#1500, AC-09): Portfolio Manager widgets.
+    out.update(pm_widget_entries())
+    # Tax lots and harvesting (#1506): Portfolio Manager widgets.
+    tax = tax_widget_entries(
+        [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM, HOUSEHOLD_PARAM, GROUP_BY_PARAM]
+    )
+    out.update({wid: dict(spec, source="import-wizard") for wid, spec in tax.items()})
     return out
 
 
@@ -412,7 +670,11 @@ def render_wizard(states: list[dict[str, Any]], selected: dict[str, Any] | None)
     return "".join(parts)
 
 
-def _staged_summary(values: dict[str, Any]) -> tuple[str, Any]:
+def _staged_summary(values: dict[str, Any], table: str = "") -> tuple[str, Any]:
+    if table in HISTORY_TABLES:
+        return history_summary(table, values)
+    if "kind" in values and "payload" in values:  # owner configuration item
+        return f'{values["kind"]} · {values["key"]}', None
     if "symbol" in values:
         text = (
             f'{values["account_name"]} · {values["symbol"]} · qty {values["quantity"]}'
@@ -444,7 +706,7 @@ def preview_rows(state: dict[str, Any] | None) -> list[dict[str, Any]]:
         ]
     rows = []
     for rec in state["records"]:
-        staged, value = _staged_summary(rec["values"])
+        staged, value = _staged_summary(rec["values"], rec.get("table", ""))
         rows.append(
             {
                 "line": rec["line"],

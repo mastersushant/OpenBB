@@ -1594,5 +1594,209 @@
     "source": [
       "Portfolio App"
     ]
+  },
+  "adv_ov_cashflow": {
+    "name": "Cash Flow (12 months)",
+    "description": "Monthly inflow and outflow from bank transactions. Internal transfers and card payments are excluded from both sides; refunds are shown apart, never netted. A month with no transactions is omitted (unknown, not zero).",
+    "category": "Advisor",
+    "subCategory": "Overview",
+    "searchCategory": "Advisor",
+    "type": "table",
+    "widgetId": "adv_ov_cashflow",
+    "endpoint": "/advisor/cashflow/monthly",
+    "gridData": {
+      "w": 20,
+      "h": 10
+    },
+    "params": [
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Filter by owner.",
+        "type": "endpoint",
+        "optionsEndpoint": "/portfolio/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "snapshot_date",
+        "label": "As of",
+        "description": "Report as of this date.",
+        "type": "date",
+        "value": "",
+        "optional": true,
+        "show": false
+      }
+    ],
+    "data": {
+      "dataKey": "",
+      "table": {
+        "showAll": true,
+        "enableAdvanced": true,
+        "columnsDefs": [
+          {
+            "field": "month",
+            "headerName": "Month",
+            "cellDataType": "text",
+            "pinned": "left"
+          },
+          {
+            "field": "inflow",
+            "headerName": "Inflow",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "outflow",
+            "headerName": "Outflow",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "net",
+            "headerName": "Net",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "refunds",
+            "headerName": "Refunds",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "transfers_excluded",
+            "headerName": "Transfers (excluded)",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "card_payments_excluded",
+            "headerName": "Card payments (excluded)",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "unmatched_excluded",
+            "headerName": "Unmatched excluded",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "state",
+            "headerName": "State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "data_through",
+            "headerName": "Data through",
+            "cellDataType": "date"
+          }
+        ]
+      }
+    },
+    "source": [
+      "Bank of America (import wizard)"
+    ]
+  },
+  "adv_ov_obligations": {
+    "name": "Upcoming Obligations",
+    "description": "Owner bills and detected recurring payees due in the next 60 days. Unknown amounts stay 'unknown', never 0.",
+    "category": "Advisor",
+    "subCategory": "Overview",
+    "searchCategory": "Advisor",
+    "type": "table",
+    "widgetId": "adv_ov_obligations",
+    "endpoint": "/advisor/obligations",
+    "gridData": {
+      "w": 26,
+      "h": 8
+    },
+    "params": [
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Filter by owner.",
+        "type": "endpoint",
+        "optionsEndpoint": "/portfolio/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "snapshot_date",
+        "label": "As of",
+        "description": "Report as of this date.",
+        "type": "date",
+        "value": "",
+        "optional": true,
+        "show": false
+      },
+      {
+        "paramName": "days",
+        "label": "Days ahead",
+        "description": "Look-ahead window in days.",
+        "type": "number",
+        "value": 60,
+        "optional": true,
+        "show": false
+      }
+    ],
+    "data": {
+      "dataKey": "",
+      "table": {
+        "showAll": true,
+        "enableAdvanced": true,
+        "columnsDefs": [
+          {
+            "field": "due",
+            "headerName": "Due",
+            "cellDataType": "date",
+            "pinned": "left"
+          },
+          {
+            "field": "item",
+            "headerName": "Item",
+            "cellDataType": "text"
+          },
+          {
+            "field": "account",
+            "headerName": "Account",
+            "cellDataType": "text"
+          },
+          {
+            "field": "amount",
+            "headerName": "Amount",
+            "cellDataType": "number",
+            "formatterFn": "none"
+          },
+          {
+            "field": "state",
+            "headerName": "State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "source",
+            "headerName": "Source",
+            "cellDataType": "text"
+          },
+          {
+            "field": "note",
+            "headerName": "Note",
+            "cellDataType": "text"
+          }
+        ]
+      }
+    },
+    "source": [
+      "Bank of America (import wizard)"
+    ]
   }
 }

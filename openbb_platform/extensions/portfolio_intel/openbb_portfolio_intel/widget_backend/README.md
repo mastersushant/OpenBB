@@ -277,3 +277,24 @@ selected widgets do leave this machine. Do not select widgets whose data you do 
   to their limits before redaction runs.
 - **MCP.** The MCP adapter forces `raw=true` on the cloned chart tools, so MCP clients also get
   rows with the provenance columns.
+
+## Real-account scope (#1494)
+
+The account widgets (X-Ray sector and country, look-through top 25, concentration, risk dashboard
+and volatility, event calendar, news, alerts) follow the context header's household and account
+scope through their `owner` and `account` params. They read the latest `Portfolio_Positions`
+snapshot per account (the store behind the Portfolio backend's token-gated owners/accounts).
+
+- **Scope.** `owner` (+ optional `account`), or `account_id=household:<owner>`, or an account name.
+  Unknown and unauthorized scopes both answer 403. A real scope needs token mode
+  (`PI_WIDGET_BACKEND_AUTH_MODE=required`), never `loopback-dev`.
+- **Principal list (host secret).** `PI_PRINCIPAL_ACCOUNTS` (comma list) or
+  `PI_PRINCIPAL_ACCOUNTS_FILE` restricts the visible accounts. An unreadable file fails closed.
+- **Options.** `/pi/options/get_owners` and `/pi/options/get_accounts` (token-gated, labels masked
+  to the last 4 characters).
+- **Demo.** The synthetic demo account is served only when `PI_ALLOW_DEMO_ACCOUNT=1` (the unit
+  tests set it). Without it, "demo" with no owner reads as "no account selected" (unavailable).
+- **States.** Fresh snapshot is `live`, an old one (over 7 days) `stale`, unclassified sectors or
+  partial risk coverage `partial`. Rows without a value are left out, never counted as 0.
+- **Not wired for real scopes.** Events, news and alerts resolve and authorize the scope but report
+  `unavailable` until their per-symbol feeds land. The paper widgets stay on their paper accounts.

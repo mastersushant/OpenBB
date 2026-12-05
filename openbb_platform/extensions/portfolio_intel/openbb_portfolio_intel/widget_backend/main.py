@@ -39,6 +39,10 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from openbb_portfolio_intel.widget_backend import (
+    account_scope as scope_params,
+    scope_analytics,
+)
 from openbb_portfolio_intel.widget_backend._app import _ALLOWED_ORIGINS, app
 from openbb_portfolio_intel.widget_backend._shared import (
     _SYMBOL_RE,
@@ -166,7 +170,7 @@ def context_book(request: Request, account_id: str = "demo") -> str:
 @app.get("/pi/xray/sector", response_model=None)
 @plotly_chart(xray_sector_chart, demo=DEMO_BOOK, assess=weights_assess("weight"))
 def xray_sector(
-    request: Request, account_id: str = "demo"
+    request: Request, account_id: str = "demo", owner: str = "", account: str = ""
 ) -> list[dict[str, float | str]]:
     """X-Ray sector weights for ``account_id`` as a Plotly pie (#1267).
 
@@ -175,9 +179,23 @@ def xray_sector(
     instead of the figure.
     """
     require_auth(request)
-    validate_account(account_id)
+    scope_params.validate_scope_params(account_id, owner, account)
+    scope = scope_params.resolve_scope(request, account_id, owner, account)
+    if scope.weights is not None:
+        grouped = scope_analytics.group_weights(
+            scope.weights, "sector", "sector", scope_analytics.default_profile
+        )
+        note = (
+            f"{grouped.unclassified:.1%} of the book has no sector"
+            if grouped.unclassified
+            else ""
+        )
+        scope.mark_real(
+            state=DataState.PARTIAL if grouped.unclassified else None, note=note
+        )
+        return grouped.rows
 
-    if account_id == "demo":
+    if scope.demo:
         return [
             {"sector": "Information Technology", "weight": 0.38},
             {"sector": "Healthcare", "weight": 0.22},
@@ -187,8 +205,7 @@ def xray_sector(
             {"sector": "Other", "weight": 0.05},
         ]
 
-    logger.warning("xray/sector: account resolver not wired for this account")
-    mark_unavailable("account resolver not wired for this account")
+    scope.mark_none()
     return [{"sector": "(no data — account resolver not wired)", "weight": 0.0}]
 
 

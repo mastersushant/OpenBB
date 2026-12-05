@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "66b2b67cb63521a770b798baa2e8e13ef59ede2583deffb12b5e90979b6ac22c"
+    "sha256": "57fab21ca9423b21c98caf787c4660a7a8997eb8e65ed02edc76ab739abf621d"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -14,6 +14,7 @@
     "live-intelligence-custom": ["/pi/", "/tt/"],
     "live-portfolio-custom": [
       "/portfolio/",
+      "/advisor/",
       "/espp/",
       "/equity/",
       "/market/",
@@ -442,6 +443,34 @@
       "reason": "Raw lot, account, owner, cost-basis, and tax data cannot be exposed through MCP."
     },
     {
+      "id": "deny-advisor-household-private",
+      "priority": 90,
+      "scopes": ["live-portfolio-custom"],
+      "methods": ["GET"],
+      "paths": [
+        "/advisor/cashflow/monthly",
+        "/advisor/obligations"
+      ],
+      "disposition": "restricted",
+      "access_class": "private_portfolio_read",
+      "admitted_profiles": [],
+      "reason": "Household bank cash flow, payees, and owner obligations are private advisor data and cannot be exposed through MCP."
+    },
+    {
+      "id": "deny-intelligence-owner-selectors",
+      "priority": 90,
+      "scopes": ["live-intelligence-custom"],
+      "methods": ["GET"],
+      "paths": [
+        "/pi/options/get_owners",
+        "/pi/options/get_accounts"
+      ],
+      "disposition": "restricted",
+      "access_class": "private_portfolio_read",
+      "admitted_profiles": [],
+      "reason": "Workspace owner and account selector helpers list household owners and masked accounts; they stay outside every MCP profile."
+    },
+    {
       "id": "deny-portfolio-non-tools",
       "priority": 85,
       "scopes": ["live-portfolio-custom"],
@@ -831,6 +860,17 @@
         "source_evidence": ["openbb_platform/providers/congress_gov", "openbb_platform/providers/government_us", "openbb_platform/providers/sec", "openbb_platform/core/openbb_core/provider/utils/url_safety.py", "openbb_platform/extensions/mcp_server/openbb_mcp_server/assets/capability_policy.json", "openbb_platform/core/tests/provider/utils/test_url_safety.py", "openbb_platform/providers/congress_gov/tests/test_url_hardening.py", "openbb_platform/providers/government_us/tests/test_url_hardening.py", "openbb_platform/providers/sec/tests/test_url_hardening.py", "openbb_platform/extensions/mcp_server/tests/service/test_exposure_policy.py"],
         "review_triggers": ["URL parser changed", "hostname allowlist changed", "redirect handling changed", "admitted route set changed"],
         "implementation_state": "implemented_product"
+      },
+      "advisor-household-private": {
+        "owner_issues": ["#1487 Advisor Workspace MOCK to real program", "#1494 AC-03 Real-account resolver and header mapping for PI account widgets", "#1497 AC-06 Advisor cash flow and upcoming obligations"],
+        "rationale": "Advisor routes added by the MOCK-to-real program return household-private data: bank cash flow and obligations (#1497) and the owner/account selector helpers of the Portfolio Intelligence backend (#1494). They are token-gated Workspace routes, restricted and admitted to no MCP profile.",
+        "source_evidence": [
+          "openbb_platform/extensions/portfolio/openbb_portfolio/advisor_cashflow.py",
+          "openbb_platform/extensions/portfolio_intel/openbb_portfolio_intel/widget_backend/widgets_endpoints.py",
+          "openbb_platform/extensions/mcp_server/tests/app/test_intelligence_dispositions.py"
+        ],
+        "review_triggers": ["advisor route added", "selector helper changed", "privacy disposition changed", "admitted profile changed"],
+        "implementation_state": "implemented_product"
       }
     },
     "rule_owners": {
@@ -864,6 +904,8 @@
       "portfolio-custom-provider": "portfolio-custom-api",
       "deny-raw-portfolio-private": "portfolio-custom-api",
       "deny-portfolio-non-tools": "portfolio-custom-api",
+      "deny-advisor-household-private": "advisor-household-private",
+      "deny-intelligence-owner-selectors": "advisor-household-private",
       "core-provider-and-compute": "fmp-routing-waves",
       "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
       "fmp-cached-xlsx-restricted": "fmp-cached-gap-fetchers",

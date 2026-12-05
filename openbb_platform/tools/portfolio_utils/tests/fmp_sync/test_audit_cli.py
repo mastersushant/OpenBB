@@ -16,8 +16,11 @@ from zoneinfo import ZoneInfo
 
 import pymysql
 import pytest
-from portfolio_utils.fmp_sync import __main__ as cli
-from portfolio_utils.fmp_sync import readiness, sessions
+from portfolio_utils.fmp_sync import (
+    __main__ as cli,
+    readiness,
+    sessions,
+)
 
 from .conftest import DISPOSABLE_DB
 from .fixtures import sql_fixture as sf

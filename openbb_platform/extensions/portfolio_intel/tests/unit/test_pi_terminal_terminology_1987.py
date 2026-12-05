@@ -639,7 +639,7 @@ def test_2012_event_calendar_columns_and_values_match_endpoint_shape() -> None:
     ]
     event_type = columns[1]
     assert event_type["headerTooltip"] == _summary("event_type")
-    for account_id in ("demo", "fixture"):
+    for account_id in ("demo", "NOT_WIRED"):
         response = _CLIENT.get(
             f"/pi/events/calendar?account_id={account_id}&horizon_days=14"
         )

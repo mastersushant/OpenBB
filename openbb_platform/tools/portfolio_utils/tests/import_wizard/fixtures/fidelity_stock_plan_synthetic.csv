@@ -1,0 +1,16 @@
+Stock Plan Services - Vesting Schedule (SYNTHETIC)
+
+Grant Date,Grant ID,Grant Type,Symbol,Granted Quantity,Vest Date,Vest Quantity,Status
+02/15/2025,RSU99990123,RSU,SYNC,400,02/15/2026,100,Vested
+02/15/2025,RSU99990123,RSU,SYNC,400,02/15/2027,100,Unvested
+02/15/2025,RSU99990123,RSU,SYNC,400,02/15/2028,100,Unvested
+02/15/2025,RSU99990123,RSU,SYNC,400,02/15/2029,100,Unvested
+08/15/2026,RSU99990456,Restricted Stock Unit,SYNC,80,05/15/2027,20,Unvested
+Total,,,,480,,420,
+
+ESPP Purchase History (SYNTHETIC)
+Offering Period,Purchase Date,FMV at offering Start Date,FMV at Purchase Date,Purchase Price,Purchase Quantity,Purchase Value,Qualified Disposition Date,Purchase Deposit To,Symbol
+01/01/2026 - 06/30/2026,06/30/2026,$100.00 USD,$120.00 USD,$85.00 USD,30.000 shares,"$2,550.00 USD",01/01/2028,Brokerage Account,SYNC
+07/01/2026 - 12/31/2026,,$110.00 USD,,,,,,,SYNC
+
+"SYNTHETIC FIXTURE: no real grant or account data."

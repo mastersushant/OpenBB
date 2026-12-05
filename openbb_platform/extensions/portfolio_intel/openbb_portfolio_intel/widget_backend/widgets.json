@@ -49,7 +49,7 @@
   },
   "pi_xray_sector": {
     "name": "X-Ray - Sector Weights",
-    "description": "Portfolio sector weights as a Plotly pie. The demo account shows a labelled synthetic portfolio; other accounts show an explicit unavailable state. The raw view lists sector and weight (fraction of the portfolio).",
+    "description": "Portfolio sector weights as a Plotly pie. It follows the selected owner and account; the demo account is served only in tests. The raw view lists sector and weight (fraction of the portfolio).",
     "category": "Portfolio Intelligence",
     "type": "chart",
     "endpoint": "pi/xray/sector",
@@ -65,13 +65,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -93,13 +119,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -120,13 +172,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ],
     "data": {
@@ -190,13 +268,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -259,7 +363,7 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
@@ -273,6 +377,32 @@
         "label": "Horizon (days)",
         "type": "text",
         "description": "Look-ahead window in days"
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -366,13 +496,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -394,13 +550,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -775,7 +957,7 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
@@ -789,6 +971,32 @@
         "label": "Horizon (days)",
         "type": "text",
         "description": "Look-back days"
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },
@@ -878,13 +1086,39 @@
         "value": "demo",
         "label": "Account",
         "type": "text",
-        "description": "Account to analyze. Only the synthetic demo account is wired; other accounts show an explicit unavailable state.",
+        "description": "Account to analyze, as an id. Leave on demo and use Owner and Account (the context header sets them); the demo account is served only in tests.",
         "options": [
           {
             "label": "Demo account (synthetic)",
             "value": "demo"
           }
         ]
+      },
+      {
+        "paramName": "owner",
+        "label": "Owner",
+        "description": "Household whose latest position snapshots are analyzed. The context header sets it.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_owners",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
+      },
+      {
+        "paramName": "account",
+        "label": "Account",
+        "description": "Narrow to one account of the owner. Empty means all of the owner's accounts.",
+        "type": "endpoint",
+        "optionsEndpoint": "/pi/options/get_accounts",
+        "value": "",
+        "optional": true,
+        "show": true,
+        "style": {
+          "popupWidth": 300
+        }
       }
     ]
   },

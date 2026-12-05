@@ -232,9 +232,8 @@ def test_egress_to_litellm_port_denied(tmp_path):
 
 def test_send_to_other_host_refused_before_reservation(tmp_path):
     guard, ledger, _, sent, _, _ = make_guard(tmp_path)
-    with guard:
-        with pytest.raises(EgressDenied):
-            requests.get("http://127.0.0.1:4000/v1/chat/completions")
+    with guard, pytest.raises(EgressDenied):
+        requests.get("http://127.0.0.1:4000/v1/chat/completions")
     assert sent == [] and ledger.snapshot()["reserved"] == 0
 
 

@@ -19,6 +19,10 @@ from the bytes (must match the extension), then per format:
   inside are kept as evidence only.
 * PDF: evidence only (no extraction in v1); active content (JavaScript,
   launch actions, embedded files, XFA, rich media) is rejected.
+* YAML (owner configuration, #1493): strict UTF-8, one document, a mapping
+  at the top, no anchors/aliases (billion-laughs), no explicit tags, no
+  duplicate keys, bounded depth and node count; parsed with PyYAML's safe
+  loader only. The tree is returned in ``Validated.tree``.
 
 Failures return ``Validated(ok=False, reason=...)``; the reason never
 contains file content.
@@ -33,18 +37,24 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import PurePosixPath
+from typing import Any
+
+import yaml
 
 MIME = {
     ".csv": "text/csv",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".zip": "application/zip",
     ".pdf": "application/pdf",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
 }
 TABULAR = (".csv", ".xlsx")
 ENCODINGS = ("utf-8-sig", "cp1252")
 
 _FORMULA_LIKE = re.compile(r"^\s*[=@]")
 _SIGNED_NUMERIC = re.compile(r"^\s*[+-]\s*\(?\$?\s*[\d,]*\.?\d*\s*%?\)?\s*$")
+_DASHES = re.compile(r"^-{2,3}$")
 _PDF_ACTIVE = re.compile(rb"/(?:JavaScript|JS|Launch|EmbeddedFile|RichMedia|XFA)\b")
 _XLSX_FORBIDDEN = (
     "vbaproject",
@@ -68,6 +78,8 @@ class Limits:
     zip_max_members: int = 20
     zip_max_total_bytes: int = 50 * 1024 * 1024
     zip_max_ratio: int = 100
+    yaml_max_depth: int = 8
+    yaml_max_nodes: int = 50_000
 
 
 @dataclass
@@ -81,6 +93,7 @@ class Validated:
     reason: str = ""
     encoding: str = ""
     rows: list[list[str]] = field(default_factory=list)
+    tree: Any = None  # parsed YAML (kind == "yaml" only)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -114,13 +127,20 @@ def validate(data: bytes, filename: str, limits: Limits | None = None) -> Valida
     limits = limits or Limits()
     ext = safe_extension(filename)
     if not ext:
-        return _fail("unsupported file type (allowed: .csv, .xlsx, .zip, .pdf)")
+        return _fail("unsupported file type (allowed: .csv, .xlsx, .zip, .pdf, .yaml)")
     if not data:
         return _fail("empty file", ext)
     if len(data) > limits.max_bytes:
         return _fail(f"file larger than the {limits.max_bytes} byte limit", ext)
     sniffed = sniff(data)
-    expected = {".csv": "text", ".xlsx": "zip", ".zip": "zip", ".pdf": "pdf"}[ext]
+    expected = {
+        ".csv": "text",
+        ".xlsx": "zip",
+        ".zip": "zip",
+        ".pdf": "pdf",
+        ".yaml": "text",
+        ".yml": "text",
+    }[ext]
     if sniffed != expected:
         return _fail("content does not match the file extension", ext)
     try:
@@ -130,9 +150,18 @@ def validate(data: bytes, filename: str, limits: Limits | None = None) -> Valida
             result = _validate_xlsx(data, limits)
         elif ext == ".zip":
             result = _validate_zip(data, limits)
+        elif ext in (".yaml", ".yml"):
+            result = _validate_yaml(data, limits)
         else:
             result = _validate_pdf(data)
-    except (zipfile.BadZipFile, ValueError, KeyError, OSError, EOFError) as exc:
+    except (
+        zipfile.BadZipFile,
+        ValueError,
+        KeyError,
+        OSError,
+        EOFError,
+        TypeError,
+    ) as exc:
         # openpyxl/zipfile raise a variety of errors on malformed files.
         return _fail(f"unreadable or malformed file ({type(exc).__name__})", ext)
     result.ext = ext
@@ -145,6 +174,8 @@ def formula_like(cell: str) -> bool:
     if _FORMULA_LIKE.match(cell):
         return True
     stripped = cell.strip()
+    if _DASHES.match(stripped):
+        return False  # Fidelity's "--" (no value): no formula can follow
     return stripped[:1] in ("+", "-") and not _SIGNED_NUMERIC.match(stripped)
 
 
@@ -344,3 +375,85 @@ def _validate_pdf(data: bytes) -> Validated:
     if _PDF_ACTIVE.search(data):
         return _fail("PDF has active content (scripts, launch actions or attachments)")
     return Validated(ok=True, kind="pdf", warnings=["PDFs are kept as evidence only"])
+
+
+class _UnhashableKey(Exception):
+    """A YAML mapping key is not a plain scalar."""
+
+
+class _StrictLoader(yaml.SafeLoader):  # pylint: disable=too-many-ancestors
+    """Safe loader that refuses duplicate mapping keys."""
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> Any:
+        seen = set()
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                raise _UnhashableKey()
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                raise ValueError("duplicate key")
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def _yaml_shape(node: Any, depth: int, limits: Limits, count: list[int]) -> str:
+    count[0] += 1
+    if depth > limits.yaml_max_depth:
+        return "YAML nested too deeply"
+    if count[0] > limits.yaml_max_nodes:
+        return "YAML has too many entries"
+    children: list[Any] = []
+    if isinstance(node, yaml.MappingNode):
+        children = [n for pair in node.value for n in pair]
+    elif isinstance(node, yaml.SequenceNode):
+        children = list(node.value)
+    for child in children:
+        reason = _yaml_shape(child, depth + 1, limits, count)
+        if reason:
+            return reason
+    return ""
+
+
+def _validate_yaml(data: bytes, limits: Limits) -> Validated:  # noqa: PLR0911
+    if b"\x00" in data:
+        return _fail("binary content in a YAML file")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return _fail("YAML must be UTF-8 text")
+    try:
+        for token in yaml.scan(text, Loader=yaml.SafeLoader):
+            if isinstance(token, (yaml.AnchorToken, yaml.AliasToken)):
+                return _fail("YAML anchors and aliases are not allowed")
+            if isinstance(token, yaml.TagToken):
+                return _fail("YAML tags are not allowed")
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+        if not isinstance(node, yaml.MappingNode):
+            return _fail("YAML must be a mapping at the top level")
+        reason = _yaml_shape(node, 0, limits, [0])
+        if reason:
+            return _fail(reason)
+        tree = yaml.load(text, Loader=_StrictLoader)  # noqa: S506  # nosec B506
+    except _UnhashableKey:
+        return _fail("YAML mapping keys must be plain scalars")
+    except yaml.YAMLError:
+        return _fail("malformed YAML")
+    except RecursionError:
+        return _fail("YAML nested too deeply")
+    except ValueError:
+        return _fail("YAML has duplicate keys")
+    except TypeError:  # defensive: e.g. an unhashable key reaching a dict
+        return _fail("YAML mapping keys must be plain scalars")
+    if _has_formula(tree):
+        return _fail("formula-like text (possible CSV injection)")
+    return Validated(ok=True, kind="yaml", encoding="utf-8", tree=tree)
+
+
+def _has_formula(value: Any) -> bool:
+    if isinstance(value, str):
+        return formula_like(value)
+    if isinstance(value, dict):
+        return any(_has_formula(k) or _has_formula(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_formula(v) for v in value)
+    return False

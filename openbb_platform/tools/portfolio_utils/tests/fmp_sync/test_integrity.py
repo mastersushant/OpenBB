@@ -21,8 +21,10 @@ from portfolio_utils.fmp_sync.checks import CheckState
 from .conftest import DISPOSABLE_DB
 from .fixtures import sql_fixture as sf
 from .test_admission import world  # noqa: F401  (fixture)
-from .test_audit_cli import NOW as AUDIT_NOW
-from .test_audit_cli import _read_only
+from .test_audit_cli import (
+    NOW as AUDIT_NOW,
+    _read_only,
+)
 from .test_readiness import CLOSURES_2026_2027, FIXTURE, NOW, TARGET
 
 SESSIONS = 5

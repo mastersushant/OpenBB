@@ -71,6 +71,12 @@ OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_s
 # The import wizard's own `upload_id` (endpoint options from /options/uploads):
 # links the step tracker and the preview to the same upload. Not a header field.
 UPLOAD = "upload_id"
+# Owner-config readouts (#1493) take the header's shared params by name.
+CONFIG_PARAMS = ("household_id", "as_of", "group_by")
+# Net worth widgets (#1496) follow household, account scope and as-of.
+NETWORTH_PARAMS = ("household_id", "account_scope", "as_of")
+# Bucket rollup views (#1500) also take the header's account scope.
+ROLLUP_PARAMS = ("household_id", "account_scope", "as_of", "group_by")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -81,20 +87,23 @@ REAL: dict[str, Real] = {
     "portfolio_tax_summary": Real(PORTFOLIO, 40, 12, (OWNER,)),
     "portfolio_performance": Real(PORTFOLIO, 20, 15, (OWNER,)),
     "portfolio_snapshots": Real(PORTFOLIO, 40, 12),
+    # Bank cash flow and obligations from bank_transactions (#1497, AC-06).
+    "adv_ov_cashflow": Real(PORTFOLIO, 20, 10, (OWNER, SNAPSHOT)),
+    "adv_ov_obligations": Real(PORTFOLIO, 26, 8, (OWNER, SNAPSHOT)),
     "espp_purchases": Real(PORTFOLIO, 40, 15),
     "stock_fundamentals": Real(PORTFOLIO, 20, 14, (EP_SYMBOL,)),
     "stock_valuation": Real(PORTFOLIO, 20, 14, (EP_SYMBOL,)),
     "stock_technicals": Real(PORTFOLIO, 20, 10, (EP_SYMBOL,)),
     "stock_decision": Real(PORTFOLIO, 20, 10, (EP_SYMBOL,)),
     "stock_relative": Real(PORTFOLIO, 40, 16, (EP_SYMBOL,)),
-    "pi_alerts_panel": Real(PI, 30, 10),
-    "pi_event_calendar": Real(PI, 30, 12),
-    "pi_news_ribbon": Real(PI, 30, 10),
-    "pi_xray_sector": Real(PI, 20, 9),
-    "pi_xray_country": Real(PI, 20, 9),
-    "pi_lookthrough_top25": Real(PI, 24, 12),
-    "pi_concentration_gauge": Real(PI, 8, 6),
-    "pi_risk_dashboard": Real(PI, 12, 6),
+    "pi_alerts_panel": Real(PI, 30, 10, (OWNER, ACCOUNT)),
+    "pi_event_calendar": Real(PI, 30, 12, (OWNER, ACCOUNT)),
+    "pi_news_ribbon": Real(PI, 30, 10, (OWNER, ACCOUNT)),
+    "pi_xray_sector": Real(PI, 20, 9, (OWNER, ACCOUNT)),
+    "pi_xray_country": Real(PI, 20, 9, (OWNER, ACCOUNT)),
+    "pi_lookthrough_top25": Real(PI, 24, 12, (OWNER, ACCOUNT)),
+    "pi_concentration_gauge": Real(PI, 8, 6, (OWNER, ACCOUNT)),
+    "pi_risk_dashboard": Real(PI, 12, 6, (OWNER, ACCOUNT)),
     "pi_brinson_attribution": Real(PI, 40, 9),
     "pi_whatif_card": Real(PI, 20, 10, TICKER),
     "pi_institutional_ownership": Real(PI, 30, 10, TICKER),
@@ -128,7 +137,99 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Fidelity history imports (#1495, AC-04): aggregates and upcoming events
+    # over the accepted account history and stock-plan exports, served by the
+    # import-wizard backend. Header context: owner, account, as-of (and, in
+    # PM, the Group-by pivot: "account" splits income per account).
+    "pm_pf_income": Real(IMPORT, 20, 10, (OWNER, ACCOUNT, SNAPSHOT, "group_by")),
+    "adv_plan_vesting": Real(IMPORT, 16, 8, (OWNER, ACCOUNT, SNAPSHOT)),
+    # Owner configuration readouts (#1493, AC-02), served by the same backend
+    # under /pm/config/*. Their params carry the header's shared names
+    # (household_id, as_of, group_by), so they join the shared groups directly.
+    "pm_pr_profiles": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    "pm_pr_assign": Real(IMPORT, 24, 9, CONFIG_PARAMS),
+    "pm_pr_compare": Real(IMPORT, 16, 9, CONFIG_PARAMS),
+    "pm_pr_models": Real(IMPORT, 24, 8, CONFIG_PARAMS),
+    "pm_pr_people": Real(IMPORT, 16, 8, CONFIG_PARAMS),
+    "pm_bk_sleeves": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    # Bucket rollup views (#1500, AC-09), same backend under /pm/*. They also
+    # follow the header's account scope.
+    "pm_ov_kpis": Real(IMPORT, 40, 9, ROLLUP_PARAMS),
+    "pm_ov_sunburst": Real(IMPORT, 20, 15, ROLLUP_PARAMS),
+    "pm_ov_groups": Real(IMPORT, 20, 15, ROLLUP_PARAMS),
+    "pm_bk_list": Real(IMPORT, 14, 18, ROLLUP_PARAMS),
+    "pm_bk_detail": Real(IMPORT, 26, 18, ROLLUP_PARAMS),
+    "pm_bk_holdings": Real(IMPORT, 20, 12, ROLLUP_PARAMS),
+    "pm_bk_tags": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
+    # Allocation, drift and asset location (#1501, AC-10), same backend.
+    "pm_ov_drift": Real(IMPORT, 22, 8, ROLLUP_PARAMS),
+    "pm_al_matrix": Real(IMPORT, 40, 9, ROLLUP_PARAMS),
+    "pm_al_bands": Real(IMPORT, 16, 12, ROLLUP_PARAMS),
+    "pm_bk_location": Real(IMPORT, 40, 12, ROLLUP_PARAMS[:3]),
+    "adv_plan_drift": Real(IMPORT, 16, 10, ROLLUP_PARAMS[:3]),
+    # Account register, coverage, reconciliation and refresh log (#1492). Served
+    # by the import-wizard backend (it owns receipts and the publish target).
+    "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_ov_coverage": Real(IMPORT, 12, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_recon": Real(IMPORT, 22, 8, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_refresh_log": Real(IMPORT, 18, 8, (ACCOUNT,)),
+    # Net worth and balance register (#1496): header params by their shared names.
+    "adv_ov_kpis": Real(IMPORT, 28, 5, NETWORTH_PARAMS),
+    "adv_ov_networth": Real(IMPORT, 20, 10, NETWORTH_PARAMS),
+    # Tax lots and harvesting (#1506, AC-15): gains budget and harvest
+    # candidates (preview only) over imported lots, realized gains and
+    # activity plus the owner configuration's budget and TLH map.
+    "pm_tx_kpis": Real(
+        IMPORT, 40, 4, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
+    ),
+    "pm_tx_tlh": Real(
+        IMPORT, 40, 7, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
+    ),
+    # Document intake register (#1498): derived from the same evidence store.
+    # The header's household drives `owner`; the checklist also takes the
+    # as-of date (`snapshot_date`). `adv_doc_duplicates` is retired:
+    # import_duplicates shows the same duplicates and the lineage shows
+    # corrections.
+    "adv_doc_kpis": Real(IMPORT, 28, 9, (OWNER,)),
+    "adv_doc_queue": Real(IMPORT, 40, 9, (OWNER,)),
+    "adv_doc_lineage": Real(IMPORT, 20, 6, (OWNER,)),
+    "adv_doc_missing": Real(IMPORT, 20, 8, (OWNER, SNAPSHOT)),
+    # Field review and evidence viewer (#1499): real accepted facts and their
+    # stored sources. Clicking a field sets the shared pdf_anchor group. The
+    # viewer carries disableRetrievalForCopilot (raw documents, source rows).
+    "adv_doc_review": Real(IMPORT, 22, 16, (UPLOAD, "pdf_anchor")),
+    "adv_doc_evidence": Real(IMPORT, 18, 16, ("pdf_anchor",)),
 }
+
+# The bucket rollup widgets (#1500), in their Overview / Buckets order.
+ROLLUP_WIDGETS = (
+    "pm_ov_kpis",
+    "pm_ov_sunburst",
+    "pm_ov_groups",
+    "pm_bk_list",
+    "pm_bk_detail",
+    "pm_bk_holdings",
+    "pm_bk_tags",
+)
+
+# The allocation and drift widgets (#1501), in their app order.
+DRIFT_WIDGETS = (
+    "pm_ov_drift",
+    "pm_al_matrix",
+    "pm_al_bands",
+    "pm_bk_location",
+    "adv_plan_drift",
+)
+
+# The owner-config widgets (#1493), in their Profiles & Models order.
+CONFIG_WIDGETS = (
+    "pm_pr_profiles",
+    "pm_pr_assign",
+    "pm_pr_compare",
+    "pm_pr_models",
+    "pm_pr_people",
+    "pm_bk_sleeves",
+)
 
 # The import wizard's widgets, in their Documents & Review order.
 IMPORT_WIDGETS = (
@@ -138,24 +239,23 @@ IMPORT_WIDGETS = (
     "import_duplicates",
     "import_history",
 )
+# The intake register's widgets (#1498), in their Documents & Review order.
+INTAKE_WIDGETS = (
+    "adv_doc_kpis",
+    "adv_doc_queue",
+    "adv_doc_missing",
+    "adv_doc_lineage",
+)
 
 # Real widgets whose params the header cannot drive, with the reason. They
 # stay independent (each keeps its own param control and default).
 UNMAPPED_REAL: dict[str, str] = {
     **{
-        wid: "PI account_id (text; a PI paper/analysis account, not a header field)"
+        wid: "PI paper account (a paper book, not an owner or account the header names)"
         for wid in (
-            "pi_xray_sector",
-            "pi_xray_country",
-            "pi_lookthrough_top25",
-            "pi_concentration_gauge",
-            "pi_event_calendar",
-            "pi_risk_dashboard",
             "pi_paper_blotter",
             "pi_paper_performance",
             "pi_paper_perf_kpis",
-            "pi_news_ribbon",
-            "pi_alerts_panel",
             "pi_backtest_button",
         )
     },
@@ -188,7 +288,7 @@ REAL.update(
             OPENBB, 20, 12, state={"params": {"symbol": "sp500"}}
         ),
         "pi_charting": Real(PI, 40, 12, TICKER),
-        "pi_risk_vol_chart": Real(PI, 24, 8),
+        "pi_risk_vol_chart": Real(PI, 24, 8, (OWNER, ACCOUNT)),
         "tt_export_button": Real(PI, 10, 4),
         "tt_execute_paper_status": Real(PI, 20, 12),
     }
@@ -201,7 +301,6 @@ UNMAPPED_REAL.update(
         "equity_discovery_active_fmp_cached_obb": "no context params",
         "equity_calendar_earnings_fmp_cached_obb": "date range (no header field)",
         "index_constituents_fmp_cached_obb": "index fixed to sp500 in the layout",
-        "pi_risk_vol_chart": UNMAPPED_REAL["pi_risk_dashboard"],
         "tt_export_button": "no params",
         "tt_execute_paper_status": "no params",
     }
@@ -265,11 +364,7 @@ ADVISOR = App(
                 *IMPORT_WIDGETS,
                 "adv_doc_review",
                 "adv_doc_evidence",
-                "adv_doc_kpis",
-                "adv_doc_queue",
-                "adv_doc_missing",
-                "adv_doc_duplicates",
-                "adv_doc_lineage",
+                *INTAKE_WIDGETS,
             ],
         ),
         (

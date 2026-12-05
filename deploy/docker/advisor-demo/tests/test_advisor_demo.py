@@ -85,7 +85,7 @@ def test_manifest_is_rich_and_well_formed(manifest):
     assert len(manifest) >= 40
     assert set(manifest) == apps.placed_mock_ids()
     types = {w["type"] for w in manifest.values()}
-    assert {"metric", "table", "chart", "markdown", "pdf"} <= types
+    assert {"metric", "table", "chart", "markdown"} <= types
     for wid, spec in manifest.items():
         assert spec["endpoint"] == f"w/{wid}"
         assert 1 <= spec["gridData"]["w"] <= 40, wid
@@ -113,18 +113,12 @@ def test_every_widget_returns_valid_data_for_its_type(client, full_manifest, wid
 
 
 def test_hide_amounts_masks_money_but_not_counts(client):
-    shown = client.get("/w/adv_ov_kpis").json()
-    hidden = client.get("/w/adv_ov_kpis", params={"hide_amounts": "hide"}).json()
+    shown = client.get("/w/adv_pf_kpis").json()
+    hidden = client.get("/w/adv_pf_kpis", params={"hide_amounts": "hide"}).json()
     assert "$" in shown[0]["value"]
     assert hidden[0]["value"] == registry.HIDDEN
     rows = client.get("/w/adv_acct_table", params={"hide_amounts": "hide"}).json()
     assert all(r["balance"] == registry.HIDDEN for r in rows)
-
-
-def test_percent_columns_are_percentage_points(client):
-    # Workspace's "percent" formatter appends % without multiplying by 100.
-    rows = client.get("/w/adv_doc_review").json()
-    assert rows[0]["confidence"] == 99.0
 
 
 def test_shared_context_is_set_only_in_the_context_header(full_manifest):
@@ -151,15 +145,16 @@ def test_kpi_tiles_are_tall_enough_for_two_rows(manifest):
             assert spec["gridData"]["h"] >= registry.METRIC_MIN_H, wid
 
 
-def test_unknown_is_not_zero(client):
-    rows = client.get("/w/adv_ov_obligations").json()
-    hsa = [r for r in rows if r["account"] == "DEMO-HSA-01"][0]
-    assert hsa["amount"] is None and hsa["state"] == "unknown"
+def test_cashflow_and_obligations_are_real_widgets(client):
+    for wid in ("adv_ov_cashflow", "adv_ov_obligations"):
+        assert wid not in REGISTRY
+        assert wid in apps.REAL and apps.REAL[wid].backend == "Portfolio"
+        assert client.get(f"/w/{wid}").status_code == 404
 
 
 def test_shared_context_changes_numbers(client):
-    all_scope = client.get("/w/adv_ov_kpis").json()[0]["value"]
-    cash = client.get("/w/adv_ov_kpis", params={"account_scope": "cash"}).json()[0][
+    all_scope = client.get("/w/adv_pf_kpis").json()[0]["value"]
+    cash = client.get("/w/adv_pf_kpis", params={"account_scope": "cash"}).json()[0][
         "value"
     ]
     assert all_scope != cash
@@ -301,14 +296,13 @@ def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
     # Trading Accounts never pivots with the long-term buckets.
     assert not walled & set(group["widgetIds"])
     pm_mocks = {w for w in _layout(pm) if w.startswith("pm_") and w not in walled}
-    assert pm_mocks - {"pm_pr_profiles", "pm_pr_models"} <= set(group["widgetIds"])
-    # Mocks honour the pivot: the bucket list changes with group_by.
-    by_goal = client.get("/w/pm_bk_list", params={"group_by": "goal"}).json()
-    by_tax = client.get("/w/pm_bk_list", params={"group_by": "account"}).json()
-    assert {r["bucket"] for r in by_goal} >= {"Retirement", "Growth"}
-    assert {r["bucket"] for r in by_tax} >= {"Taxable", "Tax-deferred"}
-    matrix = client.get("/w/pm_al_matrix", params={"group_by": "tag"}).json()
-    assert {r["group"] for r in matrix} >= {"core", "satellite"}
+    # Asset location is always on the account/tax pivot (#1501).
+    fixed = {"pm_pr_profiles", "pm_pr_models", "pm_bk_location"}
+    assert pm_mocks - fixed <= set(group["widgetIds"])
+    # Mocks honour the pivot (the matrix itself is real since #1501).
+    by_tag = client.get("/w/pm_ov_actions", params={"group_by": "tag"}).json()
+    by_goal = client.get("/w/pm_ov_actions", params={"group_by": "goal"}).json()
+    assert by_tag != by_goal
 
 
 def test_trading_accounts_are_walled_off_and_read_only(client, manifest):
@@ -398,41 +392,29 @@ def test_header_drives_real_widgets_by_their_own_param_names(client):
     assert set(layout["stock_decision"]["groups"]) == {
         groups[("endpointParam", "symbol")]["name"]
     }
-    assert "pi_xray_sector" in apps.UNMAPPED_REAL
+    # PI account widgets follow the header's household and account scope (#1494).
+    assert "pi_xray_sector" not in apps.UNMAPPED_REAL
+    assert {
+        groups[("endpointParam", "owner")]["name"],
+        groups[("endpointParam", "account")]["name"],
+    } <= set(layout["pi_xray_sector"]["groups"])
+    assert "pi_paper_blotter" in apps.UNMAPPED_REAL
 
 
-def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
-    review = manifest["adv_doc_review"]
-    field_col = [
-        c for c in review["data"]["table"]["columnsDefs"] if c["field"] == "field"
-    ][0]
-    assert field_col["renderFn"] == "cellOnClick"
-    assert field_col["renderFnParams"]["groupBy"] == {
-        "paramName": "pdf_anchor",
-        "valueField": "pdf_anchor",
-    }
+def test_field_review_and_evidence_are_real_and_linked(client):
+    """#1499: both widgets live on the import-wizard backend, not mocked here."""
+    assert "adv_doc_review" not in REGISTRY and "adv_doc_evidence" not in REGISTRY
+    assert apps.REAL["adv_doc_review"].backend == apps.IMPORT
+    assert apps.REAL["adv_doc_evidence"].backend == apps.IMPORT
     group = [
         g
         for g in client.get("/apps.json").json()[0]["groups"]
         if g.get("paramName") == "pdf_anchor"
     ][0]
     assert {"adv_doc_review", "adv_doc_evidence"} <= set(group["widgetIds"])
-    rows = client.get("/w/adv_doc_review").json()
-    row = [r for r in rows if r["field"] == "Plan discount"][0]
-    assert row["pdf_anchor"].startswith("DOC-0104#page=2&box=")
-    parsed = pdfs.parse_anchor(row["pdf_anchor"])
-    assert parsed["page"] == 2
-    x0, top, x1, bottom = (float(v) for v in parsed["box"].split(","))
-    assert 0 <= x0 < x1 <= pdfs.PAGE_W and 0 <= top < bottom <= pdfs.PAGE_H
-    # The highlighted line really is drawn on that page inside the box.
-    pdf = client.get("/w/adv_doc_evidence", params={"pdf_anchor": row["pdf_anchor"]})
-    assert pdf.headers["content-type"] == "application/pdf"
-    baseline_y = pdfs.PAGE_H - (top + pdfs.FONT_SIZE + 3)
-    needle = f"1 0 0 1 72 {baseline_y:g} Tm (Plan discount: 15%) Tj"
-    assert needle.encode() in pdf.content
-    other = [r for r in rows if r["doc"] == "DOC-0106"][0]
-    pdf2 = client.get("/w/adv_doc_evidence", params={"pdf_anchor": other["pdf_anchor"]})
-    assert b"1b Qualified dividends" in pdf2.content
+    # The raw-document viewer is never requested by the AI agent.
+    assert "adv_doc_evidence" in agent.NO_RETRIEVAL
+    assert "adv_doc_review" not in agent.NO_RETRIEVAL
 
 
 def test_pdf_is_well_formed_and_unknown_doc_404(client):
@@ -735,7 +717,11 @@ def test_documents_tab_places_the_import_wizard_first(client):
     )
     (upload,) = [g for g in advisor["groups"] if g.get("paramName") == "upload_id"]
     assert upload["type"] == "param" and upload["defaultValue"] == ""
-    assert set(upload["widgetIds"]) == {"import_wizard", "import_preview"}
+    assert set(upload["widgetIds"]) == {
+        "import_wizard",
+        "import_preview",
+        "adv_doc_review",
+    }
     assert upload["name"] in layout["import_wizard"]["groups"]
     assert upload["name"] in layout["import_preview"]["groups"]
     # Only the advisor app's Documents & Review tab places the wizard.
@@ -757,12 +743,107 @@ def test_wizard_widget_ids_exist_in_the_import_wizard_widgets_json():
     assert set(REAL_IDS[apps.IMPORT]) == set(served)
     for wid in apps.IMPORT_WIDGETS:
         assert apps.REAL[wid].backend == apps.IMPORT
+    # Every widget placed from this backend matches its served size (#1495).
+    for wid in (w for w, r in apps.REAL.items() if r.backend == apps.IMPORT):
+        assert wid in served, wid
         grid = served[wid]["gridData"]
         assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        served_params = {p["paramName"] for p in served[wid]["params"]}
+        for marker in apps.REAL[wid].params:
+            name = apps.REAL_PARAM_GROUPS.get(marker, (None, None, marker))[2]
+            assert name in served_params, (wid, name)
     # The preview stays hidden from the AI sidebar (#1488).
     assert served["import_preview"]["disableRetrievalForCopilot"] is True
     # The separate one-tab "Document Import" app is gone.
     assert import_widgets.apps_manifest() == []
+
+
+def test_owner_config_widgets_are_real_and_follow_the_header(client):
+    """#1493 (AC-02): the six Profiles & Models / sleeves views are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.CONFIG_WIDGETS) & set(REGISTRY)  # no mock left here
+    pm = client.get("/apps.json").json()[2]
+    layout = _layout(pm)
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in apps.CONFIG_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        for param in ("household_id", "as_of", "group_by"):
+            assert param in names and wid in groups[param]["widgetIds"], (wid, param)
+
+
+def test_networth_widgets_are_real_and_follow_the_header(client):
+    """#1496 (AC-05): Household KPIs and Net Worth Trend are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    advisor = client.get("/apps.json").json()[0]
+    layout = _layout(advisor)
+    groups = {g.get("paramName"): g for g in advisor["groups"]}
+    for wid in ("adv_ov_kpis", "adv_ov_networth"):
+        assert wid not in REGISTRY  # no mock left
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        for param in ("household_id", "account_scope", "as_of"):
+            assert param in names and wid in groups[param]["widgetIds"], (wid, param)
+
+
+def test_rollup_widgets_are_real_and_follow_the_header(client):
+    """#1500 (AC-09): the seven bucket rollup views are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.ROLLUP_WIDGETS) & set(REGISTRY)  # no mock left here
+    pm = client.get("/apps.json").json()[2]
+    layout = _layout(pm)
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in apps.ROLLUP_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        for param in ("household_id", "account_scope", "as_of", "group_by"):
+            assert param in names and wid in groups[param]["widgetIds"], (wid, param)
+
+
+def test_drift_widgets_are_real_and_follow_the_header(client):
+    """#1501 (AC-10): allocation, drift and asset location are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.DRIFT_WIDGETS) & set(REGISTRY)  # no mock left here
+    layouts = [_layout(a) for a in client.get("/apps.json").json()]
+    groups = [
+        {g.get("paramName"): g for g in a["groups"]}
+        for a in client.get("/apps.json").json()
+    ]
+    for wid in apps.DRIFT_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        assert set(apps.REAL[wid].params) <= names, wid
+        (n,) = [i for i, layout in enumerate(layouts) if wid in layout]
+        for param in apps.REAL[wid].params:
+            assert wid in groups[n][param]["widgetIds"], (wid, param)
 
 
 def test_agent_never_requests_the_import_preview():
@@ -818,3 +899,40 @@ def test_agent_metadata_log_line_reaches_the_container_log():
     before = len(package.handlers)
     app_module._configure_logging()  # noqa: SLF001  # idempotent
     assert len(package.handlers) == before >= 1
+
+
+def test_tax_widgets_are_real_and_follow_the_header(client):
+    """#1506 (AC-15): gains budget and harvest candidates are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    pm = client.get("/apps.json").json()[2]
+    layout = _layout(pm)
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in ("pm_tx_kpis", "pm_tx_tlh"):
+        assert wid not in REGISTRY  # no mock left
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        for param in ("owner", "account", "snapshot_date", "household_id"):
+            assert param in {p["paramName"] for p in served[wid]["params"]}
+        for param in ("household_id", "group_by"):
+            assert wid in groups[param]["widgetIds"], (wid, param)
+
+
+def test_intake_register_widgets_are_real_and_match_their_backend():
+    """AC-07 (#1498): the intake widgets are served by the import wizard."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert set(apps.INTAKE_WIDGETS) <= set(served)
+    for wid in apps.INTAKE_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        assert not served[wid]["name"].startswith("MOCK"), wid
+    assert "adv_doc_duplicates" not in apps.placed_ids()
+    assert "adv_doc_duplicates" not in apps.REAL

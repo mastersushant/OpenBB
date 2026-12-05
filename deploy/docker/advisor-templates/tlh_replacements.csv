@@ -1,0 +1,5 @@
+symbol,replacements,identical
+VTI,ITOT;SCHB,
+VXUS,IXUS,
+BND,AGG;SCHZ,
+SPY,VTI,IVV;VOO

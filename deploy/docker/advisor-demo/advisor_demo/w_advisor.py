@@ -6,9 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import data, pdfs
+from . import data
 from .registry import (
-    CTX,
     CTX_SYM,
     Params,
     amt,
@@ -86,112 +85,6 @@ def context_bar(p: Params) -> str:
 
 # --- Overview ------------------------------------------------------------
 @widget(
-    "adv_ov_kpis",
-    "Household KPIs",
-    "metric",
-    28,
-    5,
-    sub="Overview",
-    desc="Reconciled net worth, liquid cash, invested assets, liabilities and "
-    "savings rate for the selected scope and as-of date.",
-)
-def ov_kpis(p: Params) -> list[dict[str, Any]]:
-    k = scale(p)
-    if sparse(p):
-        return [
-            metric("Net worth", "unknown", "coverage 3/9"),
-            metric("Liquid cash", money(60_420, p)),
-            metric("Invested", "unknown"),
-            metric("Liabilities", money(0, p)),
-            metric("Savings rate (12m)", "unknown"),
-        ]
-    return [
-        metric("Net worth (reconciled)", money(1_117_151 * k, p), "+0.8% MoM"),
-        metric("Liquid cash", money(58_105 * k, p), "-1.2%"),
-        metric("Invested", money(1_377_746 * k, p), "+1.1%"),
-        metric("Liabilities", money(-321_016 * k, p), "-0.4%"),
-        metric("Savings rate (12m)", "27.4%", "+1.9 pp"),
-    ]
-
-
-@widget(
-    "adv_ov_coverage",
-    "Coverage & As-of",
-    "markdown",
-    12,
-    5,
-    sub="Overview",
-    desc="Which accounts feed the totals, how fresh they are and what is excluded.",
-)
-def ov_coverage(p: Params) -> str:
-    return (
-        f"**As of {p['as_of']}** (valuation date)  \n"
-        "✅ Included: 8 accounts · ⛔ Excluded: HSA (no statement)  \n"
-        "🟠 Stale: Rewards Card (4 days)  \n"
-        "Unpriced holdings: 0 · Unmapped: 0  \n"
-        "_Unknown ≠ zero: excluded accounts are not counted as $0._"
-    )
-
-
-@widget(
-    "adv_ov_networth",
-    "Net Worth Trend",
-    "chart",
-    20,
-    10,
-    sub="Overview",
-    desc="Reconciled month-end net worth for the last 12 months.",
-)
-def ov_networth(p: Params) -> dict[str, Any]:
-    k = scale(p)
-    y = [None if hidden(p) else v * k for v in data.NET_WORTH]
-    return figure(
-        [
-            {
-                "type": "scatter",
-                "mode": "lines+markers",
-                "x": data.MONTHS,
-                "y": y,
-                "name": "Net worth",
-            }
-        ],
-        "Net worth (month-end, USD)",
-        yaxis={"tickprefix": "$"},
-    )
-
-
-@widget(
-    "adv_ov_cashflow",
-    "Cash Flow (12 months)",
-    "chart",
-    20,
-    10,
-    sub="Overview",
-    desc="Monthly inflow vs outflow; transfers and card repayments are excluded.",
-)
-def ov_cashflow(p: Params) -> dict[str, Any]:
-    h = hidden(p)
-    return figure(
-        [
-            {
-                "type": "bar",
-                "x": data.MONTHS,
-                "y": None if h else data.INFLOW,
-                "name": "Inflow",
-            },
-            {
-                "type": "bar",
-                "x": data.MONTHS,
-                "y": None if h else data.OUTFLOW,
-                "name": "Outflow",
-            },
-        ],
-        "Cash flow (USD, transfers excluded)",
-        barmode="relative",
-    )
-
-
-@widget(
     "adv_ov_allocation",
     "Allocation Snapshot",
     "chart",
@@ -218,33 +111,6 @@ def ov_allocation(p: Params) -> dict[str, Any]:
         ],
         "Allocation (% of invested)",
     )
-
-
-@widget(
-    "adv_ov_obligations",
-    "Upcoming Obligations",
-    "table",
-    26,
-    8,
-    sub="Overview",
-    desc="Bills, tax payments and contributions due in the next 60 days. Unknown "
-    "amounts stay 'unknown', never 0.",
-    columns=[
-        col("due", "Due", "date"),
-        col("item", "Item"),
-        col("account", "Account"),
-        col("amount", "Amount", "money"),
-        col("state", "State"),
-        col("note", "Note"),
-    ],
-)
-def ov_obligations(p: Params) -> list[dict[str, Any]]:
-    if sparse(p):
-        return []
-    return [
-        {"due": d, "item": i, "account": a, "amount": amt(v, p), "state": s, "note": n}
-        for d, i, a, v, s, n in data.OBLIGATIONS
-    ]
 
 
 @widget(
@@ -291,26 +157,6 @@ def ov_attention(p: Params) -> list[dict[str, Any]]:
 
 # --- Accounts ------------------------------------------------------------
 @widget(
-    "adv_acct_kpis",
-    "Account Health",
-    "metric",
-    28,
-    5,
-    sub="Accounts",
-    desc="Approved accounts, freshness and reconciliation counts.",
-)
-def acct_kpis(p: Params) -> list[dict[str, Any]]:
-    rows = _accounts(p)
-    return [
-        metric("Approved accounts", len(rows)),
-        metric("Fresh", sum(r[6] == "fresh" for r in rows)),
-        metric("Stale", sum(r[6] == "stale" for r in rows)),
-        metric("Unknown", sum(r[6] == "unknown" for r in rows)),
-        metric("Reconciliation issues", sum(r[8] != "reconciled" for r in rows)),
-    ]
-
-
-@widget(
     "adv_acct_table",
     "Approved Accounts",
     "table",
@@ -351,98 +197,6 @@ def acct_table(p: Params) -> list[dict[str, Any]]:
 
 
 @widget(
-    "adv_acct_recon",
-    "Reconciliation Issues",
-    "table",
-    22,
-    8,
-    sub="Accounts",
-    desc="Open reconciliation breaks with the evidence needed to close them.",
-    columns=[
-        col("account", "Account"),
-        col("issue", "Issue"),
-        col("delta", "Difference", "money"),
-        col("evidence", "Evidence"),
-        col("next", "Next action"),
-    ],
-)
-def acct_recon(p: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "account": "DEMO-CC-01",
-            "issue": "Unmatched charge 2026-11-24",
-            "delta": amt(-84.12, p),
-            "evidence": "DOC-0103 p.2",
-            "next": "Classify or dispute",
-        },
-        {
-            "account": "DEMO-ESPP-01",
-            "issue": "Cost basis missing (2 lots)",
-            "delta": None,
-            "evidence": "missing RSU confirmation",
-            "next": "Upload document",
-        },
-        {
-            "account": "DEMO-HSA-01",
-            "issue": "No statement on file",
-            "delta": None,
-            "evidence": "-",
-            "next": "Register source",
-        },
-    ]
-
-
-@widget(
-    "adv_acct_refresh_log",
-    "Refresh Log",
-    "table",
-    18,
-    8,
-    sub="Accounts",
-    desc="Recent source refresh attempts with queued/running/failed states.",
-    columns=[
-        col("time", "Time"),
-        col("account", "Account"),
-        col("state", "State"),
-        col("detail", "Detail"),
-    ],
-)
-def acct_refresh(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "time": "2026-11-30 06:10",
-            "account": "DEMO-CHK-01",
-            "state": "✅ completed",
-            "detail": "42 transactions, 0 duplicates",
-        },
-        {
-            "time": "2026-11-30 06:10",
-            "account": "DEMO-SAV-01",
-            "state": "✅ completed",
-            "detail": "1 transaction",
-        },
-        {
-            "time": "2026-11-29 22:15",
-            "account": "DEMO-BRK-01",
-            "state": "✅ completed",
-            "detail": "positions + 6 activity rows",
-        },
-        {
-            "time": "2026-11-27 21:02",
-            "account": "DEMO-CC-01",
-            "state": "❌ failed",
-            "detail": "statement not yet available; retry is safe",
-        },
-        {
-            "time": "2026-11-30 06:12",
-            "account": "DEMO-401K-01",
-            "state": "⏳ queued",
-            "detail": "waiting for monthly window",
-        },
-    ]
-
-
-@widget(
     "adv_acct_history",
     "Balance History by Account",
     "chart",
@@ -479,217 +233,6 @@ def acct_history(p: Params) -> dict[str, Any]:
 
 
 # --- Documents & Review --------------------------------------------------
-@widget(
-    "adv_doc_kpis",
-    "Intake Status",
-    "metric",
-    28,
-    5,
-    sub="Documents & Review",
-    desc="Document intake pipeline counts.",
-)
-def doc_kpis(_: Params) -> list[dict[str, Any]]:
-    return [
-        metric("Inbox", 3),
-        metric("Needs review", 2),
-        metric("Possible duplicates", 1),
-        metric("Quarantined", 1),
-        metric("Accepted (2026)", 41, "+6 this month"),
-    ]
-
-
-@widget(
-    "adv_doc_queue",
-    "Intake Queue",
-    "table",
-    40,
-    9,
-    sub="Documents & Review",
-    desc="Every registered document with status. Originals are immutable; "
-    "duplicates are flagged, never deleted automatically.",
-    columns=[
-        col("doc", "Doc ID", pinned="left"),
-        col("title", "Title"),
-        col("account", "Account"),
-        col("period", "Period"),
-        col("status", "Status"),
-        col("received", "Received", "date"),
-        col("note", "Note"),
-    ],
-)
-def doc_queue(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "doc": d[0],
-            "title": d[1],
-            "account": d[2],
-            "period": d[3],
-            "status": d[4],
-            "received": d[5],
-            "note": d[6],
-        }
-        for d in data.DOCUMENTS
-    ]
-
-
-@widget(
-    "adv_doc_missing",
-    "Missing-Document Checklist",
-    "table",
-    20,
-    8,
-    sub="Documents & Review",
-    desc="Resumable checklist of documents that block facts elsewhere in the app.",
-    columns=[
-        col("doc", "Document"),
-        col("account", "Account"),
-        col("blocks", "Blocks"),
-        col("impact", "Impact"),
-        col("priority", "Priority"),
-    ],
-)
-def doc_missing(_: Params) -> list[dict[str, Any]]:
-    return [
-        {"doc": a, "account": b, "blocks": c, "impact": d, "priority": e}
-        for a, b, c, d, e in data.MISSING_DOCS
-    ]
-
-
-@widget(
-    "adv_doc_duplicates",
-    "Duplicates & Corrections",
-    "table",
-    20,
-    8,
-    sub="Documents & Review",
-    desc="Duplicate candidates and corrected forms with lineage. Nothing is merged "
-    "or replaced without an explicit decision.",
-    columns=[
-        col("doc", "Doc"),
-        col("relation", "Relation"),
-        col("other", "Other doc"),
-        col("evidence", "Evidence"),
-        col("decision", "Decision"),
-    ],
-)
-def doc_dups(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "doc": "DOC-0105",
-            "relation": "exact duplicate",
-            "other": "DOC-0103",
-            "evidence": "same SHA-256",
-            "decision": "pending: keep both, mark duplicate",
-        },
-        {
-            "doc": "DOC-0106",
-            "relation": "correction",
-            "other": "DOC-0099",
-            "evidence": "'CORRECTED' box checked",
-            "decision": "accepted 2026-03-12",
-        },
-    ]
-
-
-@widget(
-    "adv_doc_review",
-    "Field Review (side-by-side)",
-    "table",
-    22,
-    16,
-    sub="Documents & Review",
-    desc="Extracted vs currently accepted value per field, with page anchor and "
-    "confidence. Low-confidence fields are never accepted silently.",
-    params=(*CTX, "pdf_anchor"),
-    columns=[
-        col("doc", "Doc"),
-        col(
-            "field",
-            "Field (click: open page)",
-            renderFn="cellOnClick",
-            renderFnParams={
-                "actionType": "groupBy",
-                "groupBy": {"paramName": "pdf_anchor", "valueField": "pdf_anchor"},
-            },
-        ),
-        col("extracted", "Extracted"),
-        col("accepted", "Accepted now"),
-        col("anchor", "Evidence anchor"),
-        col("confidence", "Confidence", "pct"),
-        col("state", "State"),
-        col("pdf_anchor", "PDF anchor", hide=True),
-    ],
-)
-def doc_review(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "doc": a,
-            "field": b,
-            "extracted": c,
-            "accepted": d,
-            "anchor": e,
-            "confidence": f,
-            "state": g,
-            "pdf_anchor": pdfs.anchor(a, b),
-        }
-        for a, b, c, d, e, f, g in data.REVIEW_FIELDS
-    ]
-
-
-@widget(
-    "adv_doc_evidence",
-    "Evidence Viewer (source PDF)",
-    "pdf",
-    18,
-    16,
-    sub="Documents & Review",
-    params=(*CTX, "pdf_anchor"),
-    desc="The synthetic source document at the cited page, with the extracted "
-    "field's region highlighted. Click a field in Field Review to jump to it.",
-)
-def doc_evidence(p: Params) -> bytes:
-    return pdfs.build_pdf(pdfs.parse_anchor(p.get("pdf_anchor", ""))["doc"])
-
-
-@widget(
-    "adv_doc_lineage",
-    "Correction Lineage",
-    "table",
-    20,
-    6,
-    sub="Documents & Review",
-    desc="Old/new values and who accepted them, for audit.",
-    columns=[
-        col("fact", "Fact"),
-        col("old", "Old"),
-        col("new", "New"),
-        col("source", "Source"),
-        col("when", "When"),
-        col("receipt", "Receipt"),
-    ],
-)
-def doc_lineage(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "fact": "2025 qualified dividends",
-            "old": "1,912.40",
-            "new": "1,874.05",
-            "source": "DOC-0106",
-            "when": "2026-03-12",
-            "receipt": "RCPT-2026-0031",
-        },
-        {
-            "fact": "2025 W-2 box 12 (D)",
-            "old": "(none)",
-            "new": "23,000.00",
-            "source": "DOC-0102",
-            "when": "2026-02-02",
-            "receipt": "RCPT-2026-0007",
-        },
-    ]
-
-
-# --- Portfolio -----------------------------------------------------------
 @widget(
     "adv_pf_kpis",
     "Portfolio KPIs",
@@ -1295,25 +838,8 @@ def plan_retirement(p: Params) -> dict[str, Any]:
     )
 
 
-@widget(
-    "adv_plan_drift",
-    "Target Allocation & Drift",
-    "chart",
-    16,
-    10,
-    sub="Plans & Goals",
-    desc="Current vs target mix; drift beyond ±5 pp is flagged.",
-)
-def plan_drift(_: Params) -> dict[str, Any]:
-    cls = ["US equity", "Intl equity", "Bonds", "Employer stock", "Cash"]
-    return figure(
-        [
-            {"type": "bar", "x": cls, "y": [52, 17, 14, 8.7, 8.3], "name": "Current %"},
-            {"type": "bar", "x": cls, "y": [45, 20, 25, 5, 5], "name": "Target %"},
-        ],
-        "Allocation drift (bonds -11 pp ⚠️)",
-        barmode="group",
-    )
+# adv_plan_drift is real since #1501 (AC-10): Document Import backend,
+# /advisor/target_drift.
 
 
 @widget(
@@ -1370,30 +896,8 @@ def plan_espp(_: Params) -> list[dict[str, Any]]:
     ]
 
 
-@widget(
-    "adv_plan_vesting",
-    "Vesting Schedule",
-    "chart",
-    16,
-    8,
-    sub="Plans & Goals",
-    desc="Upcoming employer-stock share events per quarter.",
-)
-def plan_vesting(_: Params) -> dict[str, Any]:
-    q = ["2026Q4", "2027Q1", "2027Q2", "2027Q3", "2027Q4", "2028Q1"]
-    return figure(
-        [
-            {"type": "bar", "x": q, "y": [0, 80, 140, 80, 0, 80], "name": "RSU shares"},
-            {
-                "type": "bar",
-                "x": q,
-                "y": [150, 0, 150, 0, 150, 0],
-                "name": "ESPP shares (est.)",
-            },
-        ],
-        "Employer stock inflow (shares)",
-        barmode="stack",
-    )
+# adv_plan_vesting is real since #1495 (AC-04): served by the import-wizard
+# backend from the imported stock-plan export (apps.REAL).
 
 
 # --- Reports -------------------------------------------------------------
