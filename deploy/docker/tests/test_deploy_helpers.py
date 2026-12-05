@@ -150,7 +150,7 @@ def test_compose_points_llm_at_gateway_relay():
     )  # repo validator rejects merge keys
     assert (
         text.count("LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000")
-        == 4
+        == 5  # x-openbb-env, 3 services, advisor-demo (#1489)
     )
     assert "OPENBB_NET_SUBNET:-192.168.48.0/20" in text
     assert "bind=${OPENBB_NET_GATEWAY:-192.168.48.1}" in text

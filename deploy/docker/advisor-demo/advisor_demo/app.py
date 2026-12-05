@@ -1,7 +1,8 @@
 """FastAPI app for the advisor UX demo.
 
 Endpoints: ``/health``, ``/widgets.json``, ``/apps.json``, ``/agents.json``,
-``/v1/query`` (mock agent, SSE) and one ``/w/<widget_id>`` per widget.
+``/v1/query`` (advisor agent, SSE: LiteLLM model, or canned text when
+``ADVISOR_AGENT_MODE=mock``) and one ``/w/<widget_id>`` per widget.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "synthetic": True,
+        "agent_mode": agent.agent_mode(),
         "widgets": len(widgets.REGISTRY),
         "apps": len(apps.build_apps()),
     }
@@ -61,13 +63,13 @@ def apps_json() -> JSONResponse:
 
 @app.get("/agents.json")
 def agents_json() -> JSONResponse:
-    """Mock agent descriptor."""
+    """Agent descriptor (names the DEMO mock mode when it is on)."""
     return JSONResponse(agent.agents_manifest())
 
 
 @app.post("/v1/query")
 async def query(request: Request) -> StreamingResponse:
-    """Mock agent query: stream a canned context-echo answer."""
+    """Agent query: stream the answer as Workspace SSE frames."""
     try:
         body = json.loads(await request.body() or b"{}")
     except json.JSONDecodeError as exc:

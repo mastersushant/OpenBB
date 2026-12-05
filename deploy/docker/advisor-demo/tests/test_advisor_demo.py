@@ -23,6 +23,12 @@ from advisor_demo.widgets import REGISTRY  # noqa: E402
 ORIGIN = "http://127.0.0.1:1420"
 
 
+@pytest.fixture(autouse=True)
+def _mock_agent_mode(monkeypatch):
+    """Run these contract tests against the canned DEMO (mock) assistant."""
+    monkeypatch.setenv("ADVISOR_AGENT_MODE", "mock")
+
+
 @pytest.fixture(scope="module")
 def client():
     return TestClient(app)
