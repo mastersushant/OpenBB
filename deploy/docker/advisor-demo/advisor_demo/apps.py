@@ -87,14 +87,14 @@ REAL: dict[str, Real] = {
     "stock_technicals": Real(PORTFOLIO, 20, 10, (EP_SYMBOL,)),
     "stock_decision": Real(PORTFOLIO, 20, 10, (EP_SYMBOL,)),
     "stock_relative": Real(PORTFOLIO, 40, 16, (EP_SYMBOL,)),
-    "pi_alerts_panel": Real(PI, 30, 10),
-    "pi_event_calendar": Real(PI, 30, 12),
-    "pi_news_ribbon": Real(PI, 30, 10),
-    "pi_xray_sector": Real(PI, 20, 9),
-    "pi_xray_country": Real(PI, 20, 9),
-    "pi_lookthrough_top25": Real(PI, 24, 12),
-    "pi_concentration_gauge": Real(PI, 8, 6),
-    "pi_risk_dashboard": Real(PI, 12, 6),
+    "pi_alerts_panel": Real(PI, 30, 10, (OWNER, ACCOUNT)),
+    "pi_event_calendar": Real(PI, 30, 12, (OWNER, ACCOUNT)),
+    "pi_news_ribbon": Real(PI, 30, 10, (OWNER, ACCOUNT)),
+    "pi_xray_sector": Real(PI, 20, 9, (OWNER, ACCOUNT)),
+    "pi_xray_country": Real(PI, 20, 9, (OWNER, ACCOUNT)),
+    "pi_lookthrough_top25": Real(PI, 24, 12, (OWNER, ACCOUNT)),
+    "pi_concentration_gauge": Real(PI, 8, 6, (OWNER, ACCOUNT)),
+    "pi_risk_dashboard": Real(PI, 12, 6, (OWNER, ACCOUNT)),
     "pi_brinson_attribution": Real(PI, 40, 9),
     "pi_whatif_card": Real(PI, 20, 10, TICKER),
     "pi_institutional_ownership": Real(PI, 30, 10, TICKER),
@@ -143,19 +143,11 @@ IMPORT_WIDGETS = (
 # stay independent (each keeps its own param control and default).
 UNMAPPED_REAL: dict[str, str] = {
     **{
-        wid: "PI account_id (text; a PI paper/analysis account, not a header field)"
+        wid: "PI paper account (a paper book, not an owner or account the header names)"
         for wid in (
-            "pi_xray_sector",
-            "pi_xray_country",
-            "pi_lookthrough_top25",
-            "pi_concentration_gauge",
-            "pi_event_calendar",
-            "pi_risk_dashboard",
             "pi_paper_blotter",
             "pi_paper_performance",
             "pi_paper_perf_kpis",
-            "pi_news_ribbon",
-            "pi_alerts_panel",
             "pi_backtest_button",
         )
     },
@@ -188,7 +180,7 @@ REAL.update(
             OPENBB, 20, 12, state={"params": {"symbol": "sp500"}}
         ),
         "pi_charting": Real(PI, 40, 12, TICKER),
-        "pi_risk_vol_chart": Real(PI, 24, 8),
+        "pi_risk_vol_chart": Real(PI, 24, 8, (OWNER, ACCOUNT)),
         "tt_export_button": Real(PI, 10, 4),
         "tt_execute_paper_status": Real(PI, 20, 12),
     }
@@ -201,7 +193,6 @@ UNMAPPED_REAL.update(
         "equity_discovery_active_fmp_cached_obb": "no context params",
         "equity_calendar_earnings_fmp_cached_obb": "date range (no header field)",
         "index_constituents_fmp_cached_obb": "index fixed to sp500 in the layout",
-        "pi_risk_vol_chart": UNMAPPED_REAL["pi_risk_dashboard"],
         "tt_export_button": "no params",
         "tt_execute_paper_status": "no params",
     }

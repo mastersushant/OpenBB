@@ -385,7 +385,13 @@ def test_header_drives_real_widgets_by_their_own_param_names(client):
     assert set(layout["stock_decision"]["groups"]) == {
         groups[("endpointParam", "symbol")]["name"]
     }
-    assert "pi_xray_sector" in apps.UNMAPPED_REAL
+    # PI account widgets follow the header's household and account scope (#1494).
+    assert "pi_xray_sector" not in apps.UNMAPPED_REAL
+    assert {
+        groups[("endpointParam", "owner")]["name"],
+        groups[("endpointParam", "account")]["name"],
+    } <= set(layout["pi_xray_sector"]["groups"])
+    assert "pi_paper_blotter" in apps.UNMAPPED_REAL
 
 
 def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
