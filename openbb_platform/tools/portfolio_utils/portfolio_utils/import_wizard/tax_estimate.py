@@ -21,10 +21,16 @@ deterministic federal computation (wages, interest, dividends, realized
 gains, other income, adjustments, the standard deduction, the ordinary
 brackets and the 0/15/20% rates for qualified dividends and long-term gains,
 with the capital-loss limit). It leaves out AMT, the net investment income
-tax, the additional Medicare tax, credits, itemized deductions and the QBI
-deduction. State tax is computed only where ``tax_tables`` has a table: a
-state without an individual income tax is 0, any other state is
-``unavailable``.
+tax (a missing-input row warns when AGI is over the threshold), the
+additional Medicare tax, credits, itemized deductions, the QBI deduction and
+the age/blindness deductions (65+/blind additional standard deduction, OBBBA
+senior deduction), which are listed as missing because no age input exists.
+Inputs are year to date and are never annualised: before 31 December the
+estimate is "tax on YTD income (not annualised)" and at most ``partial``.
+The safe-harbor payment target (IRC sec. 6654(d)(1)) needs the prior year's
+``filed_federal_tax`` and ``filed_agi``. State tax is computed only where
+``tax_tables`` has a table: a state without an individual income tax is 0,
+any other state is ``unavailable``.
 
 Sources:
 
@@ -44,6 +50,8 @@ interval), ``incomplete`` (a required input is missing: no amount),
 ``unknown`` (not entered) and ``unavailable`` (no table for the year, or the
 store cannot be read). Logs carry states and counts only.
 """
+
+# pylint: disable=too-many-lines
 
 from __future__ import annotations
 
@@ -134,6 +142,12 @@ PLAN_LABELS = {
 FIFTY_PLUS = ("50_54", "55_59", "60_63", "64_plus")
 FIFTY_FIVE_PLUS = ("55_59", "60_63", "64_plus")
 CENT = Decimal("0.01")
+STORE_DOWN = "owner configuration store cannot be read"
+YTD_NOTE = "tax on YTD income (not annualised)"
+EXCLUDES = (
+    "excludes AMT, NIIT, credits, itemized deductions, the 65+/blind additional "
+    "standard deduction and the OBBBA senior deduction"
+)
 # Worst first: the estimate's status is the worst of its parts.
 SEVERITY = ("unavailable", "incomplete", "stale", "partial", "ok")
 
@@ -251,6 +265,10 @@ class Estimate:  # pylint: disable=too-many-instance-attributes
     state_status: str = "unknown"
     state_note: str = ""
     inputs: Inputs | None = None
+    ytd: bool = False
+    safe_harbor: Decimal | None = None
+    safe_harbor_status: str = "unknown"
+    safe_harbor_basis: str = ""
 
     def need(self, name: str, effect: str, fix: str, state: str) -> None:
         """Record one missing input."""
@@ -483,6 +501,11 @@ def estimate(  # pylint: disable=too-many-arguments
     parts += [est.line_status.get(k, "ok") for k in est.line_status]
     if any(est.lines.get(k) is None for k in OPTIONAL_FIELDS):
         parts.append("partial")
+    # Inputs are year to date; full-year brackets on YTD income are not the
+    # year's tax. Labelled partial before year-end, never annualised.
+    est.ytd = as_of < date(inp.year, 12, 31)
+    if est.ytd:
+        parts.append("partial")
     if est.table is None or inp.status == "unavailable":
         est.status = "unavailable"
     elif incomplete:
@@ -493,10 +516,87 @@ def estimate(  # pylint: disable=too-many-arguments
         est.ordinary_taxable = out.pop("ordinary_taxable")
         est.lines.update(out)
         for key in out:
-            est.basis[key] = f"computed ({est.table.source})"
+            est.basis[key] = f"computed ({est.table.source})" + (
+                f"; {YTD_NOTE}" if est.ytd else ""
+            )
         est.status = _worst(*parts)
+        _niit(est)
+    _age_deductions(est)
+    _safe_harbor(est, inp)
     LOG.info("tax: estimate %s, %d missing inputs", est.status, len(est.missing))
     return est
+
+
+def _niit(est: Estimate) -> None:
+    """Warn (not compute) when AGI is over the filing status's NIIT threshold."""
+    agi = est.lines.get("agi")
+    threshold = tax_tables.NIIT_THRESHOLD.get(str(est.filing))
+    if agi is not None and threshold is not None and agi > threshold:
+        est.need(
+            "Net investment income tax (NIIT)",
+            "NIIT may apply; not computed",
+            f"AGI is over the {est.filing} threshold ({tax_tables.NIIT_SOURCE}); "
+            "work out Form 8960 separately",
+            "partial",
+        )
+
+
+def _age_deductions(est: Estimate) -> None:
+    """List the age/blindness deductions: no age inputs exist, so never applied."""
+    est.need(
+        "65+/blind additional standard deduction",
+        "not applied: age and blindness not entered (may overstate tax)",
+        f"Check eligibility ({tax_tables.ADDITIONAL_DEDUCTION_SOURCE}); "
+        "age inputs are not supported yet",
+        "unknown",
+    )
+    if est.year in tax_tables.SENIOR_DEDUCTION_YEARS:
+        est.need(
+            "OBBBA senior deduction (age 65+, 2025-2028)",
+            "not applied: ages not entered (may overstate tax)",
+            f"Check eligibility ({tax_tables.SENIOR_DEDUCTION_SOURCE}); "
+            "age inputs are not supported yet",
+            "unknown",
+        )
+
+
+def _safe_harbor(est: Estimate, inp: Inputs) -> None:
+    """Set the required annual payment (lesser of 90% current, 100/110% prior)."""
+    prior_tax = inp.prior.get("filed_federal_tax")
+    prior_agi = inp.prior.get("filed_agi")
+    if prior_tax is None or prior_agi is None:
+        est.safe_harbor_status = "unknown"
+        est.safe_harbor_basis = "prior-year filed tax or AGI not entered"
+        est.need(
+            "Safe-harbor payment target",
+            "unknown: needs the prior year's filed federal tax and AGI",
+            f"Enter tax_inputs filed_federal_tax and filed_agi for {inp.year - 1}",
+            "unknown",
+        )
+        return
+    current = est.lines.get("federal")
+    if est.status in ("incomplete", "unavailable") or current is None:
+        est.safe_harbor_status = est.status
+        est.safe_harbor_basis = "current-year estimate not available"
+        return
+    cutoff = (
+        tax_tables.SAFE_HARBOR_AGI_MFS
+        if est.filing == "mfs"
+        else tax_tables.SAFE_HARBOR_AGI
+    )
+    high = prior_agi > cutoff
+    pct = (
+        tax_tables.SAFE_HARBOR_PRIOR_HIGH_AGI if high else tax_tables.SAFE_HARBOR_PRIOR
+    )
+    prior_part = prior_tax * pct
+    current_part = current * tax_tables.SAFE_HARBOR_CURRENT
+    est.safe_harbor = min(prior_part, current_part).quantize(CENT, ROUND_HALF_UP)
+    est.safe_harbor_status = est.status
+    est.safe_harbor_basis = (
+        f"lesser of 90% of the {inp.year} estimate and {pct * 100:.0f}% of "
+        f"{inp.year - 1} filed tax ({tax_tables.SAFE_HARBOR_SOURCE})"
+        + (f"; {YTD_NOTE}" if est.ytd else "")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +611,13 @@ def _payment_rows(inp: Inputs) -> list[dict[str, Any]]:
         state = "unknown" if value is None else ("zero" if value == 0 else "ok")
         if value is not None and inp.status == "stale":
             state = "stale"
+        source = (
+            "owner tax_inputs"
+            if value is not None
+            else f"not entered (tax_inputs {name})"
+        )
+        if inp.status == "unavailable":
+            state, source = "unavailable", STORE_DOWN
         rows.append(
             {
                 "period": f"{inp.year} YTD" if "withholding" in name else label[-2:],
@@ -518,11 +625,7 @@ def _payment_rows(inp: Inputs) -> list[dict[str, Any]]:
                 "jurisdiction": jurisdiction,
                 "amount": _num(value),
                 "status": state,
-                "source": (
-                    "owner tax_inputs"
-                    if value is not None
-                    else f"not entered (tax_inputs {name})"
-                ),
+                "source": source,
             }
         )
     return rows
@@ -583,7 +686,7 @@ def status(target: Any, **kw: Any) -> list[dict[str, Any]]:
         LABELS["federal"],
         fed_amount,
         est.status,
-        f"{DISCLAIMER}; excludes AMT, NIIT, credits, itemized deductions",
+        f"{DISCLAIMER}; " + (f"{YTD_NOTE}; " if est.ytd else "") + EXCLUDES,
     )
     state = _metric(
         LABELS["state"], est.lines.get("state"), est.state_status, est.state_note
@@ -658,6 +761,18 @@ def compare(target: Any, **kw: Any) -> list[dict[str, Any]]:
                 "estimate_year": est.year,
             }
         )
+    rows.append(
+        {
+            "line": "Safe-harbor payment target",
+            "filed": None,
+            "estimate": _num(est.safe_harbor),
+            "scenario": None,
+            "status": est.safe_harbor_status,
+            "basis": f"{est.safe_harbor_basis}; scenario: not modelled",
+            "filed_year": est.year - 1,
+            "estimate_year": est.year,
+        }
+    )
     return rows
 
 
@@ -680,12 +795,12 @@ def brackets(target: Any, **kw: Any) -> list[dict[str, Any]]:
     """``adv_tax_brackets`` rows: ordinary taxable income per bracket."""
     est = estimate(target, **kw)
     if est.table is None or est.filing is None:
-        state = "unavailable" if est.table is None else "unknown"
-        note = (
-            f"no federal table for {est.year}"
-            if est.table is None
-            else "filing status not entered"
-        )
+        store_down = est.inputs is not None and est.inputs.status == "unavailable"
+        state = "unavailable" if est.table is None or store_down else "unknown"
+        if est.table is None:
+            note = f"no federal table for {est.year}"
+        else:
+            note = STORE_DOWN if store_down else "filing status not entered"
         return [
             {
                 "rate": None,
@@ -772,20 +887,41 @@ def contributions(target: Any, **kw: Any) -> list[dict[str, Any]]:
             }
         ]
     rows = []
+    # Family-coverage HSA: one family limit shared by every member on it
+    # (sec. 223(b)(5)); each member 55+ adds their own catch-up. Self-only
+    # coverage stays per person.
+    family = [
+        c
+        for c in inp.contributions
+        if c["plan"] == "hsa" and c.get("coverage") == "family"
+    ]
+    family_used = sum((Decimal(str(c["amount"])) for c in family), Decimal(0))
+    family_limit = None
+    if lim is not None and family:
+        older = {c["member_role"] for c in family if c["age_band"] in FIFTY_FIVE_PLUS}
+        family_limit = lim.hsa_family + lim.hsa_catch_up_55 * len(older)
     for c in sorted(inp.contributions, key=lambda c: (c["member_role"], c["plan"])):
         used = Decimal(str(c["amount"]))
+        shared = c in family
         limit = (
             _limit(lim, c["plan"], c["age_band"], c.get("coverage")) if lim else None
         )
+        if shared:
+            limit = family_limit
         if lim is None:
             state, basis = "unavailable", f"no contribution limits for {as_of.year}"
         elif limit is None:
             state, basis = "unknown", "HSA coverage (self/family) not entered"
         else:
             state, basis = "ok", lim.source
+            if shared:
+                basis += (
+                    f"; family coverage: one limit shared by {len(family)} "
+                    f"contribution(s), {_money(family_used)} used in total"
+                )
             if inp.status == "stale":
                 state = "stale"
-        room = None if limit is None else limit - used
+        room = None if limit is None else limit - (family_used if shared else used)
         if room is not None and room < 0:
             state = "over_limit"
         rows.append(

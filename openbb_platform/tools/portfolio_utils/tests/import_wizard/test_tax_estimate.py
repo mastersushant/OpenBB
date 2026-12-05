@@ -36,6 +36,7 @@ from .test_tax_lots import (  # noqa: F401  # pylint: disable=unused-import
 )
 
 AS_OF = date(2026, 11, 30)
+YEAR_END = date(2026, 12, 31)
 WIDGETS = (
     "adv_tax_kpis",
     "adv_tax_compare",
@@ -65,12 +66,16 @@ def tax_tree(
     inputs: dict[str, float] | None = None,
     profile: dict[str, Any] | None = None,
     contributions: list[dict[str, Any]] | None = None,
+    filed: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     tree = yaml.safe_load((FIX / "household_config_synthetic.yaml").read_text())
     vals = dict(INPUTS_2026 if inputs is None else inputs)
     tree["tax_inputs"] = [
         {"year": 2026, "field": k, "value": v} for k, v in vals.items()
-    ] + [{"year": 2025, "field": k, "value": v} for k, v in FILED_2025.items()]
+    ] + [
+        {"year": 2025, "field": k, "value": v}
+        for k, v in (FILED_2025 if filed is None else filed).items()
+    ]
     tree["tax_profiles"] = [
         profile or {"year": 2026, "filing_status": "mfj", "state": "TX"}
     ]
@@ -129,6 +134,8 @@ def gains(wizard: Wizard) -> None:
         account_activity=[
             activity(TAXABLE, "sell", date(2026, 4, 2)),
             activity(TAXABLE, "dividend", date(2026, 11, 20), amount="40.00"),
+            # Keeps the realized-gains import fresh on YEAR_END.
+            activity(TAXABLE, "sell", date(2026, 12, 20)),
         ],
     )
 
@@ -157,11 +164,12 @@ def test_synthetic_return_reproduces_hand_computed_federal_tax(wizard: Wizard):
     # Total = 25,580 (regular tax on 168,800 would be 26,560).
     config(wizard, tax_tree())
     gains(wizard)
-    fed = kpis(wizard)[tax_estimate.LABELS["federal"]]
+    fed = kpis(wizard, YEAR_END)[tax_estimate.LABELS["federal"]]
     assert fed["status"] == "ok", fed
     assert abs(fed["amount"] - 25_580) <= 1
     assert "not tax or filing advice" in fed["note"]
-    compare = {r["line"]: r for r in call(wizard, "compare")}
+    assert "YTD" not in fed["note"]
+    compare = {r["line"]: r for r in call(wizard, "compare", YEAR_END)}
     assert compare["Taxable income"]["estimate"] == 168_800
     assert compare["Adjusted gross income"]["estimate"] == 201_000
     assert compare["Federal tax"]["filed"] == 24_000
@@ -420,3 +428,118 @@ def test_interest_and_dividends_fall_back_to_activity_as_partial(wizard: Wizard)
     assert compare["Taxable interest"]["estimate"] == 0.0
     fed = kpis(wizard)[tax_estimate.LABELS["federal"]]
     assert fed["status"] == "partial" and fed["amount"] is not None
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (#1505)
+# ---------------------------------------------------------------------------
+
+
+def _store_down(*_a: Any, **_k: Any) -> Any:
+    raise RuntimeError("store down")
+
+
+def test_config_store_error_is_unavailable_not_unknown(wizard: Wizard, monkeypatch):
+    config(wizard, tax_tree())
+    monkeypatch.setattr(tax_estimate.tax_lots, "config_in_force", _store_down)
+    rows = call(wizard, "payments")
+    assert {r["status"] for r in rows} == {"unavailable"}, rows
+    bracket = call(wizard, "brackets")
+    assert [r["status"] for r in bracket] == ["unavailable"], bracket
+    assert "cannot be read" in bracket[0]["source"]
+
+
+def test_ytd_estimate_is_labelled_partial_before_year_end(wizard: Wizard):
+    config(wizard, tax_tree())
+    gains(wizard)
+    fed = kpis(wizard)[tax_estimate.LABELS["federal"]]
+    assert fed["status"] == "partial", fed
+    assert "tax on YTD income (not annualised)" in fed["note"]
+    # Not annualised: the YTD amount is the same full-year computation.
+    assert abs(fed["amount"] - 25_580) <= 1
+    assert kpis(wizard, YEAR_END)[tax_estimate.LABELS["federal"]]["status"] == "ok"
+
+
+def test_age_and_blind_deductions_are_listed_not_computed(wizard: Wizard):
+    config(wizard, tax_tree())
+    gains(wizard)
+    inputs = " | ".join(r["input"] for r in call(wizard, "missing"))
+    assert "65+/blind additional standard deduction" in inputs
+    assert "senior deduction" in inputs and "OBBBA" in inputs
+    note = kpis(wizard)[tax_estimate.LABELS["federal"]]["note"]
+    assert "65+/blind" in note and "senior deduction" in note
+
+
+def test_family_hsa_shares_one_limit_across_members(wizard: Wizard):
+    def hsa(member: str, amount: int, coverage: str) -> dict[str, Any]:
+        return {
+            "year": 2026,
+            "member_role": member,
+            "plan": "hsa",
+            "amount": amount,
+            "age_band": "under_50",
+            "coverage": coverage,
+        }
+
+    config(
+        wizard,
+        tax_tree(
+            contributions=[
+                hsa("Owner", 5_000, "family"),
+                hsa("Spouse", 4_000, "family"),
+            ]
+        ),
+    )
+    rows = call(wizard, "contributions")
+    # 2026 family limit 8,750 shared: 5,000 + 4,000 = 9,000 used -> -250 room.
+    assert [(r["limit"], r["room"]) for r in rows] == [(8_750, -250)] * 2, rows
+    assert all(r["status"] == "over_limit" for r in rows)
+    config(
+        wizard,
+        tax_tree(
+            contributions=[hsa("Owner", 4_000, "self"), hsa("Spouse", 4_000, "self")]
+        ),
+    )
+    rows = call(wizard, "contributions")
+    assert [(r["limit"], r["room"]) for r in rows] == [(4_400, 400)] * 2, rows
+
+
+def test_safe_harbor_target_uses_prior_year_filed_values(wizard: Wizard):
+    # Current 25,580 x 90% = 23,022; prior 20,000 x 110% (AGI 160,000 > 150,000)
+    # = 22,000, the lesser.
+    filed = {"filed_federal_tax": 20_000, "filed_agi": 160_000}
+    config(wizard, tax_tree(filed=filed))
+    gains(wizard)
+    rows = {r["line"]: r for r in call(wizard, "compare", YEAR_END)}
+    target = rows["Safe-harbor payment target"]
+    assert target["estimate"] == 22_000 and target["status"] == "ok", target
+    # Prior AGI at or below 150,000: 100% of prior-year tax.
+    config(wizard, tax_tree(filed={**filed, "filed_agi": 150_000}))
+    rows = {r["line"]: r for r in call(wizard, "compare", YEAR_END)}
+    assert rows["Safe-harbor payment target"]["estimate"] == 20_000
+    # Current year lower: 90% of the current estimate.
+    config(wizard, tax_tree(filed={**filed, "filed_federal_tax": 30_000}))
+    rows = {r["line"]: r for r in call(wizard, "compare", YEAR_END)}
+    assert abs(rows["Safe-harbor payment target"]["estimate"] - 23_022) <= 1
+
+
+def test_safe_harbor_without_prior_year_is_unknown_and_listed(wizard: Wizard):
+    config(wizard, tax_tree(filed={"filed_wages": 170_000}))
+    gains(wizard)
+    rows = {r["line"]: r for r in call(wizard, "compare", YEAR_END)}
+    target = rows["Safe-harbor payment target"]
+    assert target["estimate"] is None and target["status"] == "unknown"
+    assert any("Safe-harbor" in r["input"] for r in call(wizard, "missing"))
+
+
+def test_niit_warning_when_agi_exceeds_threshold(wizard: Wizard):
+    # AGI 201,000: over the 200,000 single threshold, under the 250,000 MFJ one.
+    config(
+        wizard,
+        tax_tree(profile={"year": 2026, "filing_status": "single", "state": "TX"}),
+    )
+    gains(wizard)
+    niit = [r for r in call(wizard, "missing") if "NIIT" in r["effect"]]
+    assert [r["effect"] for r in niit] == ["NIIT may apply; not computed"]
+    config(wizard, tax_tree())
+    assert not [r for r in call(wizard, "missing") if "NIIT" in r["effect"]]

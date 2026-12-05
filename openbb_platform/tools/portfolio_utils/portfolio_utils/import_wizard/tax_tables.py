@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-TABLE_VERSION = "2026-12-05.1"
+TABLE_VERSION = "2026-12-05.2"
 
 # Filing statuses the tables cover. ``qss`` (qualifying surviving spouse)
 # uses the joint table, as the revenue procedures' Table 1 does.
@@ -101,6 +101,36 @@ FEDERAL: dict[int, FederalYear] = {
 CAPITAL_LOSS_LIMIT = {"mfs": D(1_500)}
 CAPITAL_LOSS_LIMIT_DEFAULT = D(3_000)
 CAPITAL_LOSS_SOURCE = "IRC sec. 1211(b)"
+
+# IRC sec. 1411(b): net investment income tax thresholds (not indexed). The
+# estimate does not compute the NIIT; above the threshold it warns instead.
+NIIT_THRESHOLD = {
+    "single": D(200_000),
+    "hoh": D(200_000),
+    "mfj": D(250_000),
+    "qss": D(250_000),
+    "mfs": D(125_000),
+}
+NIIT_SOURCE = "IRC sec. 1411(b)"
+
+# IRC sec. 6654(d)(1)(B)-(C): the required annual payment is the lesser of
+# 90% of the current year's tax and 100% of the prior year's tax (110% when
+# the prior year's AGI exceeded $150,000, or $75,000 married filing
+# separately).
+SAFE_HARBOR_CURRENT = D("0.90")
+SAFE_HARBOR_PRIOR = D("1.00")
+SAFE_HARBOR_PRIOR_HIGH_AGI = D("1.10")
+SAFE_HARBOR_AGI = D(150_000)
+SAFE_HARBOR_AGI_MFS = D(75_000)
+SAFE_HARBOR_SOURCE = "IRC sec. 6654(d)(1)"
+
+# Deductions that depend on age or blindness. No age or blindness input
+# exists yet, so the estimate never applies them and lists them as missing.
+# IRC sec. 63(f): additional standard deduction for 65+ or blind.
+ADDITIONAL_DEDUCTION_SOURCE = "IRC sec. 63(f)"
+# OBBBA (P.L. 119-21) sec. 70103: senior deduction for tax years 2025-2028.
+SENIOR_DEDUCTION_YEARS = frozenset({2025, 2026, 2027, 2028})
+SENIOR_DEDUCTION_SOURCE = "OBBBA (P.L. 119-21), IRC sec. 151(d)(5)(C)"
 
 
 @dataclass(frozen=True)
