@@ -46,6 +46,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from portfolio_utils.pm.rebalance import ConfigError as PMConfigError
 from portfolio_utils.pm.widgets import render as pm_render
 
 from . import (
@@ -346,6 +347,9 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
             return pm_render(get_wizard().target, view, params)
         except KeyError as exc:
             raise HTTPException(404, {"message": "unknown view"}) from exc
+        except PMConfigError as exc:
+            # A bad owner input (e.g. a non-numeric tax_input): fail closed.
+            raise HTTPException(503, {"message": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(422, {"message": str(exc)}) from exc
 

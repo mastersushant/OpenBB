@@ -358,6 +358,30 @@ def load_activity(target: Any, owner: str, lots: list[Lot], as_of: date) -> Acti
     return Activity(buys, coverage, universe)
 
 
+def recent_loss_sales(
+    target: Any, owner: str, as_of: date, cfg: OwnerConfig
+) -> set[str]:
+    """Symbols the owner sold at a loss in a taxable account in the 30 days
+    up to ``as_of`` (``realized_lots``): a buy of one of them (or of a
+    substantially identical symbol) now would be a wash sale.
+    """
+    accounts = scope_accounts(target, owner, "") if owner else None
+    where, params = _scope(accounts)
+    lo = as_of - timedelta(days=WASH_DAYS)
+    rows = target.query(
+        "SELECT account_type, account_name, symbol, gain "  # noqa: S608  # nosec B608 - constant identifiers
+        f"FROM {REALIZED_TABLE} WHERE date_sold >= %s AND date_sold <= %s"  # noqa: S608
+        f"{where}",
+        (lo.isoformat(), as_of.isoformat(), *params),
+    )
+    out = set()
+    for kind, acct, symbol, gain in rows:
+        loss = as_dec(gain)
+        if loss is not None and loss < 0 and _is_taxable(kind, acct, cfg):
+            out.add(_sym(symbol))
+    return out
+
+
 def wash_check(
     lot: Lot, lots: list[Lot], act: Activity, cfg: OwnerConfig, as_of: date
 ) -> dict[str, Any]:

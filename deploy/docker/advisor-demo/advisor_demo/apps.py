@@ -169,6 +169,10 @@ REAL: dict[str, Real] = {
     "pm_al_bands": Real(IMPORT, 16, 12, ROLLUP_PARAMS),
     "pm_bk_location": Real(IMPORT, 40, 12, ROLLUP_PARAMS[:3]),
     "adv_plan_drift": Real(IMPORT, 16, 10, ROLLUP_PARAMS[:3]),
+    # Rebalancing proposal and next actions (#1507, AC-16), same backend.
+    # PREVIEW ONLY: no order or export button, no broker call.
+    "pm_al_rebal": Real(IMPORT, 24, 12, ROLLUP_PARAMS),
+    "pm_ov_actions": Real(IMPORT, 18, 8, ROLLUP_PARAMS),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -240,6 +244,8 @@ TAX_YEAR_WIDGETS = (
     "adv_tax_payments",
     "adv_tax_contrib",
 )
+# The rebalancing preview widgets (#1507), in their app order.
+REBALANCE_WIDGETS = ("pm_ov_actions", "pm_al_rebal")
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (

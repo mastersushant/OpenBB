@@ -116,6 +116,8 @@ target_bands:
 #                   symbols for the wash-sale preview, #1506)
 # obligations:      [{name, amount, due_date?, cadence?, member_role?}]
 # tax_inputs:       [{year, field, value}]  (field gains_budget = the year's
-#                   realized-gains budget, #1506; also tax_inputs.csv)
+#                   realized-gains budget, #1506; also tax_inputs.csv;
+#                   rebalance_sell_taxable, rebalance_tolerance_pp,
+#                   rebalance_new_cash, ltcg_rate, stcg_rate: #1507)
 # asset_class_overrides: [{symbol, asset_class (equity|bonds|cash|other), note?}]
 # asset_class_targets:   [{asset_class, target_pct, band_pp?}]  (sum to 100)
