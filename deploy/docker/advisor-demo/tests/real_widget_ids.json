@@ -452,6 +452,8 @@
   "tt_validation_verdict"
  ],
  "Document Import": [
+  "adv_doc_evidence",
+  "adv_doc_review",
   "import_duplicates",
   "import_history",
   "import_preview",

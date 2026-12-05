@@ -36,6 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import IMPORTER_VERSION
+from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
@@ -199,6 +200,8 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     @app.get("/w/preview")
     def preview_widget(upload_id: str = "") -> list[dict[str, Any]]:
         return preview_rows(selected_state(upload_id))
+
+    app.include_router(build_evidence_router(lambda: get_wizard().store))
 
     @app.get("/w/history")
     def history_widget() -> list[dict[str, Any]]:

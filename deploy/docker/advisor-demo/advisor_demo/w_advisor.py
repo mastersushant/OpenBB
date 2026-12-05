@@ -6,9 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import data, pdfs
+from . import data
 from .registry import (
-    CTX,
     CTX_SYM,
     Params,
     amt,
@@ -589,66 +588,6 @@ def doc_dups(_: Params) -> list[dict[str, Any]]:
             "decision": "accepted 2026-03-12",
         },
     ]
-
-
-@widget(
-    "adv_doc_review",
-    "Field Review (side-by-side)",
-    "table",
-    22,
-    16,
-    sub="Documents & Review",
-    desc="Extracted vs currently accepted value per field, with page anchor and "
-    "confidence. Low-confidence fields are never accepted silently.",
-    params=(*CTX, "pdf_anchor"),
-    columns=[
-        col("doc", "Doc"),
-        col(
-            "field",
-            "Field (click: open page)",
-            renderFn="cellOnClick",
-            renderFnParams={
-                "actionType": "groupBy",
-                "groupBy": {"paramName": "pdf_anchor", "valueField": "pdf_anchor"},
-            },
-        ),
-        col("extracted", "Extracted"),
-        col("accepted", "Accepted now"),
-        col("anchor", "Evidence anchor"),
-        col("confidence", "Confidence", "pct"),
-        col("state", "State"),
-        col("pdf_anchor", "PDF anchor", hide=True),
-    ],
-)
-def doc_review(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "doc": a,
-            "field": b,
-            "extracted": c,
-            "accepted": d,
-            "anchor": e,
-            "confidence": f,
-            "state": g,
-            "pdf_anchor": pdfs.anchor(a, b),
-        }
-        for a, b, c, d, e, f, g in data.REVIEW_FIELDS
-    ]
-
-
-@widget(
-    "adv_doc_evidence",
-    "Evidence Viewer (source PDF)",
-    "pdf",
-    18,
-    16,
-    sub="Documents & Review",
-    params=(*CTX, "pdf_anchor"),
-    desc="The synthetic source document at the cited page, with the extracted "
-    "field's region highlighted. Click a field in Field Review to jump to it.",
-)
-def doc_evidence(p: Params) -> bytes:
-    return pdfs.build_pdf(pdfs.parse_anchor(p.get("pdf_anchor", ""))["doc"])
 
 
 @widget(

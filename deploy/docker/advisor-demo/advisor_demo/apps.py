@@ -128,6 +128,11 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Field review and evidence viewer (#1499): real accepted facts and their
+    # stored sources. Clicking a field sets the shared pdf_anchor group. The
+    # viewer carries disableRetrievalForCopilot (raw documents, source rows).
+    "adv_doc_review": Real(IMPORT, 22, 16, (UPLOAD, "pdf_anchor")),
+    "adv_doc_evidence": Real(IMPORT, 18, 16, ("pdf_anchor",)),
 }
 
 # The import wizard's widgets, in their Documents & Review order.

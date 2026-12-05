@@ -228,8 +228,10 @@ WIDGETS: dict[str, dict[str, Any]] = {
 
 def widgets_manifest() -> dict[str, Any]:
     """widgets.json for this backend (no private values)."""
+    from .evidence_widgets import EVIDENCE_WIDGETS  # noqa: PLC0415
+
     out = {}
-    for wid, spec in WIDGETS.items():
+    for wid, spec in {**WIDGETS, **EVIDENCE_WIDGETS}.items():
         entry = dict(
             spec, category=CATEGORY, subCategory="Import", source="import-wizard"
         )

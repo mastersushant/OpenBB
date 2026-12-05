@@ -44,7 +44,7 @@ WIDGET_DATA_FUNCTIONS = ("get_widget_data", "get_extra_widget_data")
 # Widgets the agent never requests, even when in view: the import preview shows
 # source rows from an uploaded file (it also sets disableRetrievalForCopilot).
 # The agent sees the wizard's state, history and receipts instead (#1488).
-NO_RETRIEVAL = frozenset({"import_preview"})
+NO_RETRIEVAL = frozenset({"import_preview", "adv_doc_evidence"})
 SHARED_KEYS = (
     "household_id",
     "account_scope",
