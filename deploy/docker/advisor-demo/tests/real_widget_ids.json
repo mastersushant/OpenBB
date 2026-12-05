@@ -467,6 +467,9 @@
   "adv_ov_kpis",
   "adv_ov_networth",
   "adv_plan_drift",
+  "adv_plan_goal_chart",
+  "adv_plan_goals",
+  "adv_plan_retirement",
   "adv_plan_vesting",
   "import_duplicates",
   "import_history",
@@ -476,6 +479,7 @@
   "pm_al_bands",
   "pm_al_matrix",
   "pm_bk_detail",
+  "pm_bk_fan",
   "pm_bk_holdings",
   "pm_bk_list",
   "pm_bk_location",
@@ -491,6 +495,7 @@
   "pm_pr_models",
   "pm_pr_people",
   "pm_pr_profiles",
+  "pm_rk_mc",
   "pm_tx_kpis",
   "pm_tx_tlh"
  ]

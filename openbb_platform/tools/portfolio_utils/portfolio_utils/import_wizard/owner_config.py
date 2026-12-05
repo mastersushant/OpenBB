@@ -68,6 +68,7 @@ KINDS = (
     "manual_balance",
     "asset_class_override",
     "asset_class_target",
+    "market_assumption",
 )
 # Asset classes (#1501, AC-10): the profile mix keys. "unclassified" is never
 # an owner input; it is what the classifier shows when nothing is known.
@@ -128,6 +129,14 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         target_amount={"type": "number", "minimum": 0},
         member_roles={"type": "array", "items": _ROLE_REF, "maxItems": 10},
         profile=_NAME,
+        # Goals and projections (#1504, AC-13): the goal-pivot buckets that
+        # fund it (default: the bucket with the goal's own name), owner
+        # manual-balance assets (AC-05) that also fund it, the planned
+        # contribution and whether it is the retirement goal.
+        funding_buckets={"type": "array", "items": _NAME, "maxItems": 10},
+        funding_assets={"type": "array", "items": _LABEL, "maxItems": 10},
+        monthly_contribution={"type": "number", "minimum": 0, "maximum": 1e9},
+        retirement={"type": "boolean"},
     ),
     "bucket": _obj(
         ("name", "dimension"),
@@ -253,6 +262,14 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         target_pct=_PCT,
         band_pp=_PCT,
     ),
+    # Capital-market assumption per asset class (#1504, AC-13): annual,
+    # nominal, percent. Overrides the labelled default of that class.
+    "market_assumption": _obj(
+        ("asset_class", "expected_return_pct", "volatility_pct"),
+        asset_class={"type": "string", "enum": list(ASSET_CLASSES)},
+        expected_return_pct={"type": "number", "minimum": -20, "maximum": 30},
+        volatility_pct={"type": "number", "minimum": 0, "maximum": 80},
+    ),
 }
 MORTGAGE_TERMS = ("loan_amount", "annual_rate_pct", "term_years", "first_payment_date")
 
@@ -274,6 +291,7 @@ SECTIONS: dict[str, str] = {
     "manual_balances": "manual_balance",
     "asset_class_overrides": "asset_class_override",
     "asset_class_targets": "asset_class_target",
+    "market_assumptions": "market_assumption",
 }
 _MODEL_ENTRY = dict(
     KIND_SCHEMAS["model"],
@@ -313,6 +331,8 @@ CSV_KINDS = {
     "asset_class_targets_csv": "asset_class_target",
     "tlh_replacements_csv": "tlh_replacement",  # #1506
     "tax_inputs_csv": "tax_input",  # #1506 (gains_budget per year)
+    "goals_csv": "goal",  # #1504
+    "market_assumptions_csv": "market_assumption",  # #1504
 }
 DEFAULT_HOUSEHOLD = "household"
 _DIGIT_RUN = re.compile(r"\d{5,}")
@@ -434,6 +454,7 @@ def item_key(kind: str, p: dict[str, Any]) -> str:
         "manual_balance": lambda: p["label"],
         "asset_class_override": lambda: p["symbol"],
         "asset_class_target": lambda: p["asset_class"],
+        "market_assumption": lambda: p["asset_class"],
     }
     return str(keys.get(kind, lambda: p["name"])())
 
@@ -716,6 +737,12 @@ def _check_references(by: dict[str, list[dict[str, Any]]], models: set[str]) -> 
                 if fld in payload and payload[fld] not in defined:
                     noun = fld.replace("owner_role", "member role").replace("_", " ")
                     return f"{kind} #{n} refers to an undefined {noun}"
+    assets = {m["label"] for m in by["manual_balance"] if m["category"] == "asset"}
+    for n, goal in enumerate(by["goal"], start=1):
+        if any(b not in goals for b in goal.get("funding_buckets", [])):
+            return f"goal #{n} refers to an undefined funding bucket"
+        if assets and any(a not in assets for a in goal.get("funding_assets", [])):
+            return f"goal #{n} refers to an undefined manual-balance asset"
     if roles:
         for n, goal in enumerate(by["goal"], start=1):
             if any(r not in roles for r in goal.get("member_roles", [])):

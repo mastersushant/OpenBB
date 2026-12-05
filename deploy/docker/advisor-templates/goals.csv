@@ -1,0 +1,3 @@
+name,priority,target_amount,target_date,monthly_contribution,profile,funding_buckets,funding_assets,retirement
+Retirement,1,2000000,2045-01-01,2000,Balanced,Retirement,Old plan ****0006,true
+Near-term goals,2,60000,2028-06-30,500,Conservative,Near-term goals,,false

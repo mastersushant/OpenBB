@@ -178,34 +178,7 @@ def pm_ov_actions(p: Params) -> str:
 # === Buckets =================================================================
 # Real since #1500 (AC-09): pm_bk_list, pm_bk_detail, pm_bk_holdings and
 # pm_bk_tags (Document Import backend, /pm/*).
-@widget(
-    "pm_bk_fan",
-    "Goal Projection (fan)",
-    "chart",
-    20,
-    12,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Projected value of the retirement goal bucket: median with a 10-90% band.",
-)
-def pm_bk_fan(p: Params) -> dict[str, Any]:
-    start = sum(r["value"] for r in _holdings(p) if r["goal"] == "Retirement")
-    years = list(range(2026, 2046, 2))
-    mid = [start * 1.055**i for i in range(0, 20, 2)]
-    lo = [m * (1 - 0.025 * i) for i, m in enumerate(mid)]
-    hi = [m * (1 + 0.03 * i) for i, m in enumerate(mid)]
-    traces = [
-        {"x": years, "y": [round(v) for v in hi], "name": "90th pct", "mode": "lines"},
-        {
-            "x": years,
-            "y": [round(v) for v in lo],
-            "name": "10th pct",
-            "mode": "lines",
-            "fill": "tonexty",
-        },
-        {"x": years, "y": [round(v) for v in mid], "name": "Median", "mode": "lines"},
-    ]
-    return figure(traces, "Retirement bucket projection (USD, synthetic)")
+# pm_bk_fan is real since #1504 (AC-13): Document Import backend, /pm/goal_fan.
 
 
 # pm_bk_location is real since #1501 (AC-10): /pm/asset_location.
@@ -318,20 +291,8 @@ def pm_rk_dd(_: Params) -> dict[str, Any]:
     return figure([trace], "Drawdown (%)", yaxis={"ticksuffix": "%"})
 
 
-@widget(
-    "pm_rk_mc",
-    "Goal Success Probability",
-    "chart",
-    20,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Monte Carlo probability that each goal bucket meets its target.",
-)
-def pm_rk_mc(_: Params) -> dict[str, Any]:
-    goals = ["Retirement", "Growth", "Income", "Near-term goals"]
-    trace = {"type": "bar", "x": goals, "y": [78, 64, 88, 93], "name": "P(success) %"}
-    return figure([trace], "P(goal met) % (1,000 paths)", yaxis={"range": [0, 100]})
+# pm_rk_mc is real since #1504 (AC-13): Document Import backend,
+# /pm/goal_success.
 
 
 @widget(

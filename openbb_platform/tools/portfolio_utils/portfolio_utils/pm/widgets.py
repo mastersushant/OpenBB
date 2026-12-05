@@ -40,7 +40,7 @@ from typing import Any
 
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
-from . import drift
+from . import drift, goals
 from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
@@ -308,6 +308,119 @@ DRIFT_WIDGETS: dict[str, dict[str, Any]] = {
     ),
 }
 
+# Goals, funding progress and Monte Carlo projections (#1504, AC-13), served
+# by pm.goals. Projections, not advice.
+RISK = "Portfolio Manager · Risk & Analytics"
+GOAL_PARAM = {
+    "paramName": "goal",
+    "label": "Goal",
+    "type": "text",
+    "value": "",
+    "description": "Goal to project (empty: the first projectable goal by "
+    "priority).",
+}
+_GOAL_DEFS = [
+    _col("goal", "Goal"),
+    _col("priority", "Priority", cellDataType="number", width=80),
+    _money("target", "Target"),
+    _col("target_date", "Target date", width=110),
+    _money("current", "Funded value"),
+    _col("funded_pct", "Funded (%)", cellDataType="number", width=100),
+    _money("monthly_contribution", "Monthly contribution"),
+    _col("contribution_source", "Contribution source", width=120),
+    _money("p10", "P10 at target date"),
+    _money("p50", "P50 at target date"),
+    _money("p90", "P90 at target date"),
+    _col("success_pct", "P(goal met) (%)", cellDataType="number", width=110),
+    _col("on_track", "On track", width=90),
+    _col("status", "Goal status", width=130),
+    _col("reason", "Reason", width=220),
+    _col("expected_return_pct", "Return assumption (%)", cellDataType="number"),
+    _col("volatility_pct", "Volatility assumption (%)", cellDataType="number"),
+    _col("mix_source", "Mix source", width=120),
+    _col("assumptions_version", "Assumptions version", width=170),
+    _col("data_status", "Data status", width=100),
+    _col("basis", "Basis", width=150),
+]
+
+
+def _goal_spec(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    name: str,
+    desc: str,
+    wtype: str,
+    view: str,
+    size: tuple[int, int],
+    sub: str,
+    endpoint: str,
+    params: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    spec = _spec(name, desc, wtype, view, size, sub, params=params or NO_PIVOT)
+    spec["endpoint"] = endpoint
+    return spec
+
+
+_PROJ_NOTE = (
+    " Projection, not advice: seeded Monte Carlo under labelled capital-market "
+    "assumptions (owner-editable), nominal, before taxes and fees."
+)
+GOAL_WIDGETS: dict[str, dict[str, Any]] = {
+    "adv_plan_goals": dict(
+        _goal_spec(
+            "Goals",
+            "The owner's goals with funding progress (goal buckets and linked "
+            "assets), P10/P50/P90 at the target date and the probability of "
+            "meeting the target. Unfunded or unknown goals say so." + _PROJ_NOTE,
+            "table",
+            "goals",
+            (24, 8),
+            PLANS,
+            "advisor/goals",
+        ),
+        data={"table": {"showAll": True, "columnsDefs": _GOAL_DEFS}},
+    ),
+    "adv_plan_goal_chart": _goal_spec(
+        "Goal Progress",
+        "Funded % of each goal's target (current goal-bucket and linked asset "
+        "values); goals with unknown funding are named, never drawn as 0.",
+        "chart",
+        "goal_progress",
+        (16, 8),
+        PLANS,
+        "advisor/goal_progress",
+    ),
+    "adv_plan_retirement": _goal_spec(
+        "Retirement Projection",
+        "P10/P50/P90 bands of the retirement goal's funded value to its target "
+        "date." + _PROJ_NOTE,
+        "chart",
+        "retirement_projection",
+        (24, 10),
+        PLANS,
+        "advisor/retirement_projection",
+    ),
+    "pm_bk_fan": _goal_spec(
+        "Goal Projection (fan)",
+        "Projected value of one goal bucket: median with a 10-90% band and the "
+        "target." + _PROJ_NOTE,
+        "chart",
+        "goal_fan",
+        (20, 12),
+        BUCKETS,
+        "pm/goal_fan",
+        params=NO_PIVOT + [GOAL_PARAM],
+    ),
+    "pm_rk_mc": _goal_spec(
+        "Goal Success Probability",
+        "Monte Carlo probability that each goal meets its target by its date; "
+        "goals that cannot be projected are named with the reason." + _PROJ_NOTE,
+        "chart",
+        "goal_success",
+        (20, 10),
+        RISK,
+        "pm/goal_success",
+    ),
+}
+
 VIEWS = (
     "kpis",
     "sunburst",
@@ -330,6 +443,12 @@ def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
         {
             wid: dict(spec, category=CATEGORY, source="pm-drift")
             for wid, spec in DRIFT_WIDGETS.items()
+        }
+    )
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-goals")
+            for wid, spec in GOAL_WIDGETS.items()
         }
     )
     return out
@@ -539,6 +658,8 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
     """Output of one view. KeyError: unknown view; ValueError: bad params."""
     if view in drift.VIEWS:
         return drift.render(target, view, params)
+    if view in goals.VIEWS:
+        return goals.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     if view == "kpis":
