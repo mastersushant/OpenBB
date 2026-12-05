@@ -25,6 +25,7 @@ from portfolio_utils.pm.widgets import widgets_manifest_entries as pm_widget_ent
 from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .fidelity_history import staged_summary as history_summary
 from .importers import DOC_TYPES, FACT_TABLES, HISTORY_TABLES, INSTITUTION_LABELS
+from .intake_widgets import INTAKE_WIDGETS
 from .service import STEPS
 from .tax_lots import widgets_manifest_entries as tax_widget_entries
 
@@ -472,7 +473,7 @@ WIDGETS: dict[str, dict[str, Any]] = {
 def widgets_manifest() -> dict[str, Any]:
     """widgets.json for this backend (no private values)."""
     out = {}
-    for wid, spec in WIDGETS.items():
+    for wid, spec in {**WIDGETS, **INTAKE_WIDGETS}.items():
         entry = dict(
             spec,
             category=spec.get("category", CATEGORY),

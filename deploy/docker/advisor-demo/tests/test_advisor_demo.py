@@ -939,3 +939,20 @@ def test_tax_widgets_are_real_and_follow_the_header(client):
             assert param in {p["paramName"] for p in served[wid]["params"]}
         for param in ("household_id", "group_by"):
             assert wid in groups[param]["widgetIds"], (wid, param)
+
+
+def test_intake_register_widgets_are_real_and_match_their_backend():
+    """AC-07 (#1498): the intake widgets are served by the import wizard."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert set(apps.INTAKE_WIDGETS) <= set(served)
+    for wid in apps.INTAKE_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        assert not served[wid]["name"].startswith("MOCK"), wid
+    assert "adv_doc_duplicates" not in apps.placed_ids()
+    assert "adv_doc_duplicates" not in apps.REAL

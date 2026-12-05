@@ -48,6 +48,7 @@ from portfolio_utils.pm.widgets import render as pm_render
 from . import IMPORTER_VERSION, advisor_accounts, advisor_reads, networth, tax_lots
 from .config_widgets import readout
 from .importers import FACT_TABLES
+from .intake_routes import register as register_intake
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
 from .store import EvidenceStore, StoreError, check_upload_id
@@ -354,13 +355,17 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
 
     @app.get("/options/owners")
     def owners_options() -> list[dict[str, str]]:
+        """Owners of uploads and receipts (#1498) and of imported data (#1495)."""
+        store = get_wizard().store
+        owners = {s.get("owner", "") for s in store.list_states()}
+        owners |= {r.get("owner", "") for r in store.list_receipts()}
         try:
-            return advisor_reads.owner_options(read_target())
-        except HTTPException:
-            raise
+            owners |= {o["value"] for o in advisor_reads.owner_options(read_target())}
         except Exception as exc:  # pylint: disable=broad-except
             LOG.warning("owner options unavailable: %s", type(exc).__name__)
-            return [{"label": "Owners unavailable", "value": ""}]
+        return [{"label": "All owners", "value": ""}] + [
+            {"label": o, "value": o} for o in sorted(owners - {""})
+        ]
 
     @app.get("/advisor/income/monthly")
     def income_monthly(
@@ -423,6 +428,8 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
             **tax_params(owner, account, snapshot_date, household_id),
             group_by=group_by.strip(),
         )
+
+    register_intake(app, get_wizard)
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")
