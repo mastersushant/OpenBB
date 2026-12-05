@@ -13,7 +13,13 @@
 #   2. Pairing: a debit and a credit of the same amount on two different owned
 #      accounts within `pairing.window_days` days are one movement of your own
 #      money. It is a card_payment when either account is a credit card, else
-#      a transfer. Both legs are excluded from spending and income.
+#      a transfer. Both legs are excluded from spending and income. Equal
+#      amounts alone are NOT enough (a $50 store debit and a friend's $50
+#      payment stay spending and income): one leg must match a transfer or
+#      card_payment phrase above, or both accounts must be listed together
+#      in `linked_accounts` (use the masked labels, e.g. "BofA Checking
+#      (****1111)"). The whole file is validated; an invalid file makes the
+#      routes answer 503 with the reason, never a silent fallback.
 #   3. Rows left over are income (credit) or spending (debit). A credit on a
 #      credit-card account, or a credit that repeats an earlier debit of the
 #      same payee and amount within `refund_lookback_days`, is a refund.
@@ -27,6 +33,10 @@ version: 1
 pairing:
   window_days: 3
 refund_lookback_days: 90
+# Optional pairs of your own accounts whose equal opposite amounts always pair:
+# linked_accounts:
+#   - ["BofA Checking (****1111)", "BofA Card (****3333)"]
+linked_accounts: []
 payee_rules:
   - id: card-payment
     category: card_payment

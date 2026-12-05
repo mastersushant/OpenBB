@@ -104,17 +104,18 @@ def test_card_repayment_excluded_from_both_sides(rows):
     assert nov["net"] == 5000.00 - 2450.00
 
 
-def test_pairing_alone_excludes_without_pattern():
+def test_linked_accounts_pair_without_pattern():
     rows = [
         row(CHK, "checking", "2026-11-03", "", -1000.00, "MYSTERY DEBIT"),
         row(CARD, "credit_card", "2026-11-05", "", 1000.00, "MYSTERY CREDIT"),
     ]
-    txns = classified(rows)
+    rules = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, CARD]]}
+    txns = classified(rows, rules)
     assert {t.category for t in txns} == {ac.CARD_PAYMENT}
     assert all(t.reason == "paired" for t in txns)
     # a gap beyond the window is NOT a pair: debit is spending, card credit a refund
     rows[1]["posted_date"] = "2026-11-09"
-    assert {t.category for t in classified(rows)} == {ac.SPENDING, ac.REFUND}
+    assert {t.category for t in classified(rows, rules)} == {ac.SPENDING, ac.REFUND}
 
 
 def test_same_account_equal_amounts_do_not_pair():
@@ -130,9 +131,10 @@ def test_owner_rule_can_force_income():
         row(CHK, "checking", "2026-11-03", "", -75.00, "OUT"),
         row(SAV, "savings", "2026-11-03", "", 75.00, "ZELLE FROM ROOMMATE"),
     ]
-    assert {t.category for t in classified(rows)} == {ac.TRANSFER}
+    linked = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, SAV]]}
+    assert {t.category for t in classified(rows, linked)} == {ac.TRANSFER}
     rules = {
-        **ac.DEFAULT_RULES,
+        **linked,
         "payee_rules": [
             {
                 "id": "x",
@@ -208,7 +210,7 @@ def test_two_occurrences_are_not_recurring(rows):
 
 
 def test_mask_label_masks_long_digit_runs():
-    assert ac.mask_label("Checking 123456789012") == "Checking ...9012"
+    assert ac.mask_label("Checking 123456789012") == "Checking ****9012"
     assert ac.mask_label("Card (****3333)") == "Card (****3333)"
 
 
@@ -304,3 +306,178 @@ def test_successful_request_logs_counts_only(client, monkeypatch, caplog):
             headers={"Authorization": f"Bearer {TOKEN}"},
         )
     assert "ACME" not in caplog.text and "5000" not in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+#  Review findings (masking, schema validation, pairing, suppression)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("raw", "masked"),
+    [
+        ("Acct 1234-5678", "Acct ****5678"),
+        ("Acct 1234 5678 9012", "Acct ****9012"),
+        ("Acct 1234.5678", "Acct ****5678"),
+        ("Checking 123456789012", "Checking ****9012"),
+        ("Card (****3333)", "Card (****3333)"),
+        ("Unit 4321", "Unit 4321"),
+        ("", ""),
+    ],
+)
+def test_mask_label_counts_digits_after_separators(raw, masked):
+    assert ac.mask_label(raw) == masked
+
+
+def test_owner_csv_note_account_and_item_are_masked(tmp_path):
+    path = tmp_path / "o.csv"
+    path.write_text(
+        "item,account,frequency,due_day,due_date,amount,note\n"
+        "Loan 9876-5432-1098,Acct 1234-5678,monthly,5,,100,pay from 1111 2222 3333\n",
+        encoding="utf-8",
+    )
+    out = ac.owner_obligations(str(path), date(2026, 12, 1), date(2026, 12, 31))
+    blob = str(out)
+    for leaked in ("9876", "5432", "1234", "1111", "2222"):
+        assert leaked not in blob
+    assert "****1098" in blob and "****5678" in blob and "****3333" in blob
+
+
+def write_rules(tmp_path, text):
+    path = tmp_path / "rules.yaml"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+BAD_RULES = {
+    "pairing_scalar": "pairing: 3\n",
+    "pairing_missing_window": "pairing: {}\n",
+    "window_text": "pairing: {window_days: abc}\n",
+    "window_bool": "pairing: {window_days: true}\n",
+    "window_negative": "pairing: {window_days: -1}\n",
+    "lookback_text": "refund_lookback_days: soon\n",
+    "recurring_scalar": "recurring: 5\n",
+    "recurring_partial": "recurring: {min_occurrences: 3}\n",
+    "recurring_cadence": (
+        "recurring: {min_occurrences: 3, amount_tolerance_pct: 15,"
+        " cadence_days: [40, 20], lookback_months: 7}\n"
+    ),
+    "recurring_text": (
+        "recurring: {min_occurrences: x, amount_tolerance_pct: 15,"
+        " cadence_days: [26, 35], lookback_months: 7}\n"
+    ),
+    "empty_pattern": "payee_rules:\n  - {category: transfer, contains: ['']}\n",
+    "blank_pattern": "payee_rules:\n  - {category: transfer, contains: ['  ']}\n",
+    "non_string_pattern": "payee_rules:\n  - {category: transfer, contains: [5]}\n",
+    "rules_not_list": "payee_rules: nope\n",
+    "unknown_key": "surprise: 1\n",
+    "linked_not_pairs": "linked_accounts: [[a, b, c]]\n",
+    "linked_scalar": "linked_accounts: x\n",
+    "alias": "a: &x [1]\nb: *x\n",
+    "deep": "x: " + "[" * 40 + "]" * 40 + "\n",
+    "empty_file": "",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_RULES))
+def test_partial_or_malformed_rules_are_rejected(tmp_path, name):
+    with pytest.raises(ValueError):
+        ac.load_rules(write_rules(tmp_path, BAD_RULES[name]))
+
+
+def test_oversized_rules_file_is_rejected(tmp_path):
+    big = "# " + "x" * (ac.MAX_FILE_BYTES + 10) + "\nversion: 1\n"
+    with pytest.raises(ValueError, match="too large"):
+        ac.load_rules(write_rules(tmp_path, big))
+
+
+def test_valid_linked_accounts_load(tmp_path):
+    rules = ac.load_rules(
+        write_rules(tmp_path, f"linked_accounts:\n  - ['{CHK}', '{CARD}']\n")
+    )
+    assert rules["linked_accounts"] == [[CHK, CARD]]
+
+
+@pytest.mark.parametrize(
+    "name", ["pairing_scalar", "recurring_partial", "empty_pattern"]
+)
+def test_invalid_rules_file_is_503_not_500(client, monkeypatch, tmp_path, name):
+    monkeypatch.setenv(access.TOKEN_ENV, TOKEN)
+    monkeypatch.setenv(ac.RULES_ENV, write_rules(tmp_path, BAD_RULES[name]))
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    for route in ROUTES:
+        res = client.get(route, params={"snapshot_date": AS_OF}, headers=auth)
+        assert res.status_code == 503
+        assert "cash-flow rule" in res.json()["detail"]
+
+
+BAD_CSV = {
+    "amount_text": "X,,monthly,5,,abc,\n",
+    "amount_nan": "X,,monthly,5,,NaN,\n",
+    "due_day_text": "X,,monthly,xx,,10,\n",
+    "due_date_bad": "X,,annual,,2027-99-99,10,\n",
+    "frequency_bad": "X,,weekly,5,,10,\n",
+    "no_schedule": "X,,annual,,,10,\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_CSV))
+def test_invalid_obligations_csv_is_503_not_500(client, monkeypatch, tmp_path, name):
+    path = tmp_path / "o.csv"
+    path.write_text(
+        "item,account,frequency,due_day,due_date,amount,note\n" + BAD_CSV[name],
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(access.TOKEN_ENV, TOKEN)
+    monkeypatch.setenv(ac.OBLIGATIONS_ENV, str(path))
+    res = client.get(
+        "/advisor/obligations",
+        params={"snapshot_date": AS_OF},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert res.status_code == 503
+    assert "obligations file" in res.json()["detail"]
+    assert "abc" not in res.text
+
+
+def test_unrelated_equal_amounts_are_not_paired():
+    rows = [
+        row(CHK, "checking", "2026-11-03", "", -50.00, "CORNER STORE"),
+        row(SAV, "savings", "2026-11-04", "", 50.00, "FRIEND PAYBACK"),
+    ]
+    assert {t.category for t in classified(rows)} == {ac.SPENDING, ac.INCOME}
+
+
+def test_linked_accounts_pair_only_the_declared_accounts():
+    rows = [
+        row(CHK, "checking", "2026-11-03", "", -1000.00, "MYSTERY DEBIT"),
+        row(CARD, "credit_card", "2026-11-05", "", 1000.00, "MYSTERY CREDIT"),
+    ]
+    linked = {**ac.DEFAULT_RULES, "linked_accounts": [[CARD, CHK]]}
+    txns = classified(rows, linked)
+    assert {t.category for t in txns} == {ac.CARD_PAYMENT}
+    other = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, SAV]]}
+    assert {t.category for t in classified(rows, other)} == {ac.SPENDING, ac.REFUND}
+
+
+def test_pattern_on_one_leg_still_pairs():
+    rows = [
+        row(CHK, "checking", "2026-11-25", "", -500.00, "ONLINE BANKING TRANSFER TO X"),
+        row(SAV, "savings", "2026-11-26", "", 500.00, "DEPOSIT"),
+    ]
+    assert {t.category for t in classified(rows)} == {ac.TRANSFER}
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [
+        ("Rent", "Parent Care", False),
+        ("Parent Care", "Rent", False),
+        ("Acme Properties", "Acme Properties Rent", True),
+        ("rent", "RENT", True),
+        ("Car", "Carpet Co", False),
+        ("", "Rent", False),
+    ],
+)
+def test_same_item_matches_whole_tokens(a, b, same):
+    assert ac._same_item(a, b) is same
