@@ -10,10 +10,14 @@ by fakes, so no database or provider is ever contacted.
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import math
 import os
 import statistics
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -34,6 +38,8 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 OWNER_A, OWNER_B = "Owner Alpha", "Owner Beta"
 ACCT_A1, ACCT_A2, ACCT_B1 = "ACCT-SYN-A1", "ACCT-SYN-A2", "ACCT-SYN-B1"
 RESTRICTED = frozenset({ACCT_A1, ACCT_B1})
+REAL_LOAD_POSITIONS = account_scope.load_positions  # before any monkeypatch
+API_TOKEN = "synthetic-portfolio-api-token"  # noqa: S105
 
 
 def _row(acct, owner, symbol, value, day="2026-12-01"):
@@ -325,3 +331,168 @@ def test_risk_dashboard_endpoint_serves_computed_figures(client, monkeypatch):
     monkeypatch.setattr(scope_analytics, "default_history", lambda s: [])
     thin = client.get("/pi/risk/dashboard", params={"owner": OWNER_B}, headers=AUTH)
     assert thin.headers["x-pi-data-state"] == "unavailable"
+
+
+# -- household option bound to the ``account`` param (review finding 1) -------
+
+
+def test_household_option_value_in_account_param_resolves(client):
+    """``/pi/options/get_accounts`` values are bound to ``account``."""
+    options = [
+        o["value"]
+        for o in client.get("/pi/options/get_accounts", headers=AUTH).json()
+        if o["value"].startswith(account_scope.HOUSEHOLD_PREFIX)
+    ]
+    assert len(options) == 2
+    for value in options:
+        assert _sector(client, account=value).status_code == 200
+
+
+def test_household_in_account_param_matches_account_id_form(client):
+    value = f"household:{OWNER_A}"
+    assert _weights(_sector(client, account=value), "sector") == _weights(
+        _sector(client, account_id=value), "sector"
+    )
+
+
+def test_household_in_account_param_unknown_or_unauthorized_is_403(client, monkeypatch):
+    assert _sector(client, account="household:Nobody").status_code == 403
+    monkeypatch.setenv(account_scope.PRINCIPAL_ENV, ACCT_B1)
+    assert _sector(client, account=f"household:{OWNER_A}").status_code == 403
+    monkeypatch.setattr(_shared, "_AUTH_MODE", "loopback-dev")
+    assert _sector(client, account=f"household:{OWNER_B}").status_code == 403
+
+
+# -- positions fetched from portfolio-api (review finding 2) ------------------
+
+
+class _FakePortfolioApi:
+    """A fake portfolio-api: token-gated ``/portfolio/positions``."""
+
+    def __init__(self, rows, token=API_TOKEN, delay=0.0, status=200):
+        outer = self
+        self.requests: list[tuple[str, str]] = []
+        self.rows, self.token, self.delay, self.status = rows, token, delay, status
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                outer.requests.append(
+                    (self.path, self.headers.get("Authorization", ""))
+                )
+                if outer.delay:
+                    time.sleep(outer.delay)
+                ok = self.headers.get("Authorization") == f"Bearer {outer.token}"
+                code = outer.status if ok else 403
+                body = json.dumps(outer.rows if code == 200 else {"detail": "no"})
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *_a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture()
+def api(monkeypatch, tmp_path):
+    """Wire the real HTTP loader to a fake portfolio-api (no in-process DB)."""
+    servers = []
+
+    def start(**kw):
+        srv = _FakePortfolioApi(kw.pop("rows", ROWS), **kw)
+        servers.append(srv)
+        monkeypatch.setenv(account_scope.API_URL_ENV, srv.url)
+        return srv
+
+    token_file = tmp_path / "portfolio_api_token"
+    token_file.write_text(API_TOKEN + "\n")
+    monkeypatch.setenv(account_scope.API_TOKEN_FILE_ENV, str(token_file))
+    monkeypatch.delenv(account_scope.API_TOKEN_ENV, raising=False)
+    monkeypatch.setenv(account_scope.API_TIMEOUT_ENV, "0.5")
+    monkeypatch.setattr(account_scope, "load_positions", REAL_LOAD_POSITIONS)
+    yield start
+    for srv in servers:
+        srv.close()
+
+
+def test_positions_come_from_portfolio_api_with_the_bearer_token(client, api):
+    srv = api()
+    resp = _sector(client, owner=OWNER_A)
+    assert resp.status_code == 200
+    assert _weights(resp, "sector")["Technology"] == pytest.approx(700 / 1100)
+    assert srv.requests
+    path, auth = srv.requests[0]
+    assert path.startswith("/portfolio/positions")
+    assert auth == f"Bearer {API_TOKEN}"
+
+
+def test_portfolio_api_does_not_touch_the_in_process_store(client, api, monkeypatch):
+    api()
+
+    def boom():
+        raise AssertionError("in-process store used")
+
+    monkeypatch.setattr(account_scope, "_load_in_process", boom)
+    assert _sector(client, owner=OWNER_A).status_code == 200
+
+
+@pytest.mark.parametrize("failure", ["wrong-token", "slow", "server-error", "down"])
+def test_portfolio_api_failures_fail_closed_to_unavailable(client, api, failure):
+    if failure == "wrong-token":
+        api(token="other")  # noqa: S106
+    elif failure == "slow":
+        api(delay=2.0)
+    elif failure == "server-error":
+        api(status=500)
+    else:
+        os.environ[account_scope.API_URL_ENV] = "http://127.0.0.1:9"
+    resp = _sector(client, owner=OWNER_A)
+    assert resp.status_code == 200
+    assert resp.headers["x-pi-data-state"] == "unavailable"
+    assert "Technology" not in resp.text
+    # never the demo book, even with the demo flag set
+    assert (
+        _sector(client, account_id="demo", owner=OWNER_A).headers["x-pi-data-state"]
+        == "unavailable"
+    )
+
+
+def test_missing_token_or_url_fails_closed(client, api, monkeypatch):
+    api()
+    monkeypatch.delenv(account_scope.API_TOKEN_FILE_ENV)
+    assert _sector(client, owner=OWNER_A).headers["x-pi-data-state"] == "unavailable"
+    api()
+    monkeypatch.delenv(account_scope.API_URL_ENV)
+    monkeypatch.setenv(account_scope.API_TOKEN_ENV, API_TOKEN)
+    assert _sector(client, owner=OWNER_A).headers["x-pi-data-state"] == "unavailable"
+
+
+def test_non_list_payload_fails_closed(client, api):
+    api(rows={"detail": "unexpected"})
+    assert _sector(client, owner=OWNER_A).headers["x-pi-data-state"] == "unavailable"
+
+
+def test_options_come_from_portfolio_api_too(client, api):
+    api()
+    values = [
+        o["value"] for o in client.get("/pi/options/get_accounts", headers=AUTH).json()
+    ]
+    assert ACCT_A1 in values and f"household:{OWNER_A}" in values
+
+
+def test_principal_accounts_file_still_limits_api_rows(
+    client, api, monkeypatch, tmp_path
+):
+    api()
+    f = tmp_path / "principal"
+    f.write_text(f"{ACCT_A1}\n")
+    monkeypatch.setenv(account_scope.PRINCIPAL_FILE_ENV, str(f))
+    assert _sector(client, owner=OWNER_A, account=ACCT_A2).status_code == 403

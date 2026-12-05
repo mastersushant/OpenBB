@@ -26,9 +26,11 @@ name; logs carry counts only.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -56,6 +58,13 @@ DEMO_ENV = "PI_ALLOW_DEMO_ACCOUNT"
 PRINCIPAL_ENV = "PI_PRINCIPAL_ACCOUNTS"
 PRINCIPAL_FILE_ENV = "PI_PRINCIPAL_ACCOUNTS_FILE"
 HOUSEHOLD_PREFIX = "household:"
+API_URL_ENV = "PI_PORTFOLIO_API_URL"
+API_TOKEN_FILE_ENV = "PORTFOLIO_API_TOKEN_FILE"  # noqa: S105  # nosec B105
+API_TOKEN_ENV = "PORTFOLIO_API_TOKEN"  # noqa: S105  # nosec B105
+API_TIMEOUT_ENV = "PI_PORTFOLIO_API_TIMEOUT"
+SOURCE_ENV = "PI_POSITIONS_SOURCE"
+DEFAULT_API_TIMEOUT = 10.0
+MAX_API_BYTES = 32 * 1024 * 1024
 POSITIONS_SOURCE = "portfolio-positions"
 # A snapshot older than this many days is reported ``stale``.
 STALE_AFTER_DAYS = 7
@@ -96,12 +105,20 @@ def principal_accounts() -> frozenset[str] | None:
     return frozenset(p.strip() for p in re.split(r"[,\n]", raw) if p.strip())
 
 
-def load_positions() -> list[dict[str, Any]]:
-    """Return the latest ``Portfolio_Positions`` snapshot rows per account.
+def _api_token() -> str:
+    """Return the portfolio-api bearer token (file secret wins), or ``""``."""
+    path = os.environ.get(API_TOKEN_FILE_ENV, "").strip()
+    if path:
+        try:
+            return Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            logger.warning("%s is set but unreadable", API_TOKEN_FILE_ENV)
+            return ""
+    return os.environ.get(API_TOKEN_ENV, "").strip()
 
-    Reads through the Portfolio backend's data layer (the store behind its
-    token-gated owners/accounts routes). Tests replace this function.
-    """
+
+def _load_in_process() -> list[dict[str, Any]]:
+    """Read the positions store in-process (a test seam, never the default)."""
     # pylint: disable=import-outside-toplevel
     try:
         from openbb_portfolio.data import get_positions_df
@@ -109,6 +126,52 @@ def load_positions() -> list[dict[str, Any]]:
         raise BasketNotFoundError("the positions store is not installed") from exc
     frame = get_positions_df()
     return [] if frame.empty else frame.to_dict("records")
+
+
+def _load_from_api() -> list[dict[str, Any]]:
+    """Fetch the latest positions from portfolio-api's token-gated route.
+
+    portfolio-intel-ux holds no database credentials; portfolio-api (#1486)
+    serves the same rows over the compose network behind a bearer token. Any
+    missing setting, timeout, HTTP error or odd payload raises, which the
+    resolver turns into "unavailable".
+    """
+    base = os.environ.get(API_URL_ENV, "").strip().rstrip("/")
+    token = _api_token()
+    if not base or not token:
+        raise RuntimeError("portfolio-api is not configured")
+    if not base.lower().startswith(("http://", "https://")):
+        raise RuntimeError("portfolio-api url must be http(s)")
+    try:
+        timeout = float(os.environ.get(API_TIMEOUT_ENV, "") or DEFAULT_API_TIMEOUT)
+    except ValueError:
+        timeout = DEFAULT_API_TIMEOUT
+    req = urllib.request.Request(  # noqa: S310 - scheme checked above
+        f"{base}/portfolio/positions",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(  # noqa: S310  # nosec B310
+        req, timeout=timeout
+    ) as resp:
+        if resp.status != 200:
+            raise RuntimeError("portfolio-api refused the request")
+        payload = json.loads(resp.read(MAX_API_BYTES + 1)[:MAX_API_BYTES])
+    if not isinstance(payload, list) or not all(isinstance(r, dict) for r in payload):
+        raise RuntimeError("portfolio-api returned an unexpected payload")
+    return payload
+
+
+def load_positions() -> list[dict[str, Any]]:
+    """Return the latest ``Portfolio_Positions`` snapshot rows per account.
+
+    Fetched from portfolio-api (``PI_PORTFOLIO_API_URL`` plus the file-mounted
+    ``PORTFOLIO_API_TOKEN_FILE`` secret). ``PI_POSITIONS_SOURCE=in-process``
+    selects the direct data-layer read, a test seam only. Failures raise;
+    callers treat that as unavailable and never fall back to demo data.
+    """
+    if os.environ.get(SOURCE_ENV, "").strip().lower() == "in-process":
+        return _load_in_process()
+    return _load_from_api()
 
 
 def mask_label(name: str, index: int) -> str:
@@ -208,6 +271,9 @@ def validate_scope_params(account_id: str, owner: str = "", account: str = "") -
     """
     if account_id.startswith(HOUSEHOLD_PREFIX):
         names = [account_id[len(HOUSEHOLD_PREFIX) :], owner, account]
+    elif account.startswith(HOUSEHOLD_PREFIX):
+        _shared.validate_account(account_id)
+        names = [account[len(HOUSEHOLD_PREFIX) :], owner]
     else:
         _shared.validate_account(account_id)
         names = [owner, account]
@@ -257,6 +323,9 @@ def _resolve(
 ) -> Resolved:
     owner = owner.strip()
     account = account.strip()
+    if account.startswith(HOUSEHOLD_PREFIX):
+        # The household option value is bound to the ``account`` param.
+        owner, account = account[len(HOUSEHOLD_PREFIX) :].strip(), ""
     if account_id.startswith(HOUSEHOLD_PREFIX):
         owner = account_id[len(HOUSEHOLD_PREFIX) :].strip()
     elif account_id != "demo" and not (owner or account):

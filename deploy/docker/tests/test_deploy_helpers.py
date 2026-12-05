@@ -264,7 +264,7 @@ def _service_block(compose: str, name: str) -> str:
     return "\n".join(lines[start:end])
 
 
-def test_portfolio_api_token_mounted_only_into_portfolio_api():
+def test_portfolio_api_token_mounted_only_into_portfolio_consumers():
     compose = (DOCKER_DIR / "compose.yaml").read_text()
     assert (
         "file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/portfolio_api_token"
@@ -275,11 +275,35 @@ def test_portfolio_api_token_mounted_only_into_portfolio_api():
     assert "PORTFOLIO_API_TOKEN_FILE: /run/secrets/portfolio_api_token" in block
     assert 'OPENBB_MAP_DB_TO_MYSQL: "1"' in block
     assert "PORTFOLIO_API_TOKEN:" not in compose  # never a plain env value
-    for other in ("openbb-api", "portfolio-intel-ux", "jobs-worker", "mcp-server"):
+    # portfolio-intel-ux reads positions from portfolio-api (#1494): it gets
+    # the token file, never DB credentials (no MYSQL mapping).
+    pi = _service_block(compose, "portfolio-intel-ux")
+    assert "- portfolio_api_token" in pi
+    assert "PORTFOLIO_API_TOKEN_FILE: /run/secrets/portfolio_api_token" in pi
+    assert "PI_PORTFOLIO_API_URL: http://portfolio-api:6902" in pi
+    assert "MYSQL_" not in pi
+    assert "OPENBB_MAP_DB_TO_MYSQL" not in pi
+    for other in ("openbb-api", "jobs-worker", "mcp-server"):
         other_block = _service_block(compose, other)
         assert other_block.strip()
         assert "portfolio_api_token" not in other_block
         assert "OPENBB_MAP_DB_TO_MYSQL" not in other_block
+    for other in ("openbb-api", "portfolio-intel-ux", "jobs-worker", "mcp-server"):
+        assert "OPENBB_MAP_DB_TO_MYSQL" not in _service_block(compose, other)
+
+
+def test_principal_accounts_file_is_an_optional_host_secret():
+    compose = (DOCKER_DIR / "compose.yaml").read_text()
+    pi = _service_block(compose, "portfolio-intel-ux")
+    # unset host path: the env var is empty and /dev/null is mounted, so the
+    # resolver sees no list and allows all of the owner's accounts
+    assert (
+        "PI_PRINCIPAL_ACCOUNTS_FILE: "
+        "${PI_PRINCIPAL_ACCOUNTS_HOST_FILE:+/run/secrets/pi_principal_accounts}"
+    ) in pi
+    assert "source: ${PI_PRINCIPAL_ACCOUNTS_HOST_FILE:-/dev/null}" in pi
+    assert "target: /run/secrets/pi_principal_accounts" in pi
+    assert "pi_principal_accounts" not in _service_block(compose, "portfolio-api")
 
 
 def _posix(path: Path) -> str:

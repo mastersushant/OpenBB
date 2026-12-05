@@ -153,6 +153,22 @@ service also sets `OPENBB_MAP_DB_TO_MYSQL=1`, so the entrypoint maps `DB_*`
 (password from the `db_password` secret) onto the `MYSQL_*` names
 `openbb_portfolio/db.py` reads.
 
+portfolio-intel-ux (#1494): the PI account widgets resolve the owner's real
+accounts by calling portfolio-api over the compose network
+(`PI_PORTFOLIO_API_URL=http://portfolio-api:6902`, `GET /portfolio/positions`)
+with the same `secrets/portfolio_api_token`, mounted read-only as
+`PORTFOLIO_API_TOKEN_FILE`. portfolio-intel-ux gets no `MYSQL_*` mapping and
+never reads the database itself. A timeout, an HTTP error or a missing token
+makes the widgets report "unavailable" (never the demo account).
+
+Optional `PI_PRINCIPAL_ACCOUNTS_HOST_FILE` (host secret, not generated): path
+of a file listing the principal's account names, comma or newline separated.
+Compose mounts it at `/run/secrets/pi_principal_accounts` and sets
+`PI_PRINCIPAL_ACCOUNTS_FILE`; only those accounts are then visible and any
+other name answers 403. If the variable is unset, `/dev/null` is mounted, the
+file variable stays empty and all of the owner's accounts are allowed. A set
+but unreadable file fails closed (nothing visible).
+
 ## LLM access: reverse tunnel + relay
 
 LiteLLM stays loopback-only (127.0.0.1:4000) on the owner's PC. Nothing on
