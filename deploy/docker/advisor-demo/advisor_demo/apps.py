@@ -77,6 +77,8 @@ CONFIG_PARAMS = ("household_id", "as_of", "group_by")
 NETWORTH_PARAMS = ("household_id", "account_scope", "as_of")
 # Bucket rollup views (#1500) also take the header's account scope.
 ROLLUP_PARAMS = ("household_id", "account_scope", "as_of", "group_by")
+# Tax-year widgets (#1505): owner, account, as-of and household.
+TAX_YEAR_PARAMS = (OWNER, ACCOUNT, SNAPSHOT, "household_id")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -199,6 +201,14 @@ REAL: dict[str, Real] = {
     # viewer carries disableRetrievalForCopilot (raw documents, source rows).
     "adv_doc_review": Real(IMPORT, 22, 16, (UPLOAD, "pdf_anchor")),
     "adv_doc_evidence": Real(IMPORT, 18, 16, ("pdf_anchor",)),
+    # Tax year status, rough estimate and contributions (#1505, AC-14) from the
+    # owner tax inputs, imported realized gains and cited tables in code.
+    "adv_tax_kpis": Real(IMPORT, 28, 5, TAX_YEAR_PARAMS),
+    "adv_tax_compare": Real(IMPORT, 40, 10, TAX_YEAR_PARAMS),
+    "adv_tax_missing": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
+    "adv_tax_brackets": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
+    "adv_tax_payments": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
+    "adv_tax_contrib": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.
@@ -219,6 +229,16 @@ DRIFT_WIDGETS = (
     "pm_al_bands",
     "pm_bk_location",
     "adv_plan_drift",
+)
+
+# The tax-year widgets (#1505), in their Tax & Retirement order.
+TAX_YEAR_WIDGETS = (
+    "adv_tax_kpis",
+    "adv_tax_compare",
+    "adv_tax_missing",
+    "adv_tax_brackets",
+    "adv_tax_payments",
+    "adv_tax_contrib",
 )
 
 # The owner-config widgets (#1493), in their Profiles & Models order.

@@ -60,7 +60,7 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "asset_class_overrides_csv": "Asset-class overrides (CSV)",
         "asset_class_targets_csv": "Asset-class targets (CSV)",
         "tlh_replacements_csv": "TLH replacements (CSV)",
-        "tax_inputs_csv": "Tax inputs: gains budget (CSV)",
+        "tax_inputs_csv": "Tax inputs: budget, income, payments (CSV)",
     },
 }
 INSTITUTION_LABELS = {

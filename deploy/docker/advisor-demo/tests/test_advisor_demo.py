@@ -936,3 +936,24 @@ def test_intake_register_widgets_are_real_and_match_their_backend():
         assert not served[wid]["name"].startswith("MOCK"), wid
     assert "adv_doc_duplicates" not in apps.placed_ids()
     assert "adv_doc_duplicates" not in apps.REAL
+
+
+def test_tax_year_widgets_are_real_and_follow_the_header(client):
+    """#1505 (AC-14): the six Tax & Retirement tax-year views are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    pfa = client.get("/apps.json").json()[0]
+    layout = _layout(pfa)
+    groups = {g.get("paramName"): g for g in pfa["groups"]}
+    for wid in apps.TAX_YEAR_WIDGETS:
+        assert wid not in REGISTRY  # no mock left
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        for param in ("owner", "account", "snapshot_date", "household_id"):
+            assert param in {p["paramName"] for p in served[wid]["params"]}
+        assert wid in groups["household_id"]["widgetIds"], wid

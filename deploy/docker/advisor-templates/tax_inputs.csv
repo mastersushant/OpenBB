@@ -1,2 +1,6 @@
 year,field,value
 2026,gains_budget,15000
+2026,wages,100000
+2026,taxable_interest,500
+2026,ordinary_dividends,1000
+2026,federal_withholding,9000
