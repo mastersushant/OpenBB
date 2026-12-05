@@ -21,9 +21,12 @@ ids and hashes only.
 from __future__ import annotations
 
 import logging
+import math
 import re
+from decimal import Decimal
 from typing import Any
 
+from .masking import is_masked_ok
 from .store import SHA_RE, EvidenceStore, StoreError, check_upload_id
 
 LOG = logging.getLogger("portfolio_utils.import_wizard")
@@ -48,41 +51,44 @@ REVIEW_STATE = {
     "rejected": "Rejected",
 }
 
-# Staged value keys that are free text (masked as labels); the rest are
-# dates/numbers and are shown as stored.
-_LABEL_FIELDS = frozenset({"account_name", "description", "payee", "address"})
 _HIDDEN_FIELDS = frozenset({"source_line", "import_receipt_id"})
+_DIGIT = re.compile(r"\d")  # same digit class as .masking
 
-_DIGIT = re.compile(r"\d")
-# Cells that may legitimately hold more than 4 digits: dates and plain
-# US-formatted numbers/currency (grouped thousands or a single decimal point).
-_DATE_CELL = re.compile(
-    r"^(\d{4}-\d{2}-\d{2}([ T][\d:]+)?|\d{1,2}/\d{1,2}/\d{2,4}|[A-Za-z]{3}-\d{1,2}-\d{4})$"
+# Only these may show more than 4 digits, and only in their strict form:
+# numbers whose integer part has at most 8 digits, and ISO dates/times.
+MAX_NUMBER_INT_DIGITS = 8
+_NUMERIC_FIELDS = frozenset(
+    {
+        "amount",
+        "running_balance",
+        "quantity",
+        "current_value",
+        "cost_basis_total",
+        "avg_cost_basis",
+        "total_gain_loss",
+        "pct_gain_loss",
+    }
 )
-_NUMBER_CELL = re.compile(r"^[+-]?\(?\$?\s?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?%?\)?$")
-_PLAIN_BIG_INT = re.compile(r"^[+-]?\$?\d{9,}$")
+_DATE_VALUE = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$")
+# Decimal text with a fractional part (the BofA importer stores amounts as
+# ``str(Decimal)``), held to the same integer-digit cap as real numbers. Text
+# without a decimal point is indistinguishable from an account number, so it
+# gets no exemption.
+_DECIMAL_TEXT = re.compile(r"^-?\d+\.\d+$")
 
 
 def mask_text(text: Any) -> str:
     """Mask a string that leaves this module (account-number safe).
 
-    Digits are counted over the WHOLE string with separators removed. A string
-    with more than 4 digits is replaced by ``****NNNN`` (last four), except
-    dates and ordinary numbers, which are kept (amounts routinely exceed four
-    digits). Plain integers of 9+ digits, grouped numbers using other
-    separators (``1.234.567``, ``1234 5678``, ``4111-1111-1111-1111``) are
-    masked.
+    AC-02 :mod:`.masking` semantics with NO exemptions: digits are counted over
+    the WHOLE string with separators removed, and a string with more than 4 is
+    replaced by ``****NNNN`` (last four). Dates and amounts are exempted only
+    by :func:`_shown`, per field, from typed values.
     """
     value = "" if text is None else str(text)
-    digits = _DIGIT.findall(value)
-    if len(digits) <= 4:
+    if is_masked_ok(value):
         return value
-    stripped = value.strip()
-    if _DATE_CELL.match(stripped):
-        return value
-    if _NUMBER_CELL.match(stripped) and not _PLAIN_BIG_INT.match(stripped):
-        return value
-    return f"****{''.join(digits)[-4:]}"
+    return f"****{''.join(_DIGIT.findall(value))[-4:]}"
 
 
 def mask_cell(text: Any) -> str:
@@ -90,15 +96,46 @@ def mask_cell(text: Any) -> str:
     return mask_text(text)
 
 
+def _is_date_field(field: str) -> bool:
+    return field.endswith("_date") or field == "acquired"
+
+
+def _number(value: Any) -> int | float | Decimal | None:
+    """Return a real number (never ``bool``) or parsed decimal text, else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        return value
+    if isinstance(value, str) and _DECIMAL_TEXT.match(value.strip()):
+        return Decimal(value.strip())
+    return None
+
+
+def _small_number_text(number: int | float | Decimal) -> str | None:
+    """Display text when the integer part has <= 8 digits, else None."""
+    if isinstance(number, float) and not math.isfinite(number):
+        return None
+    if isinstance(number, Decimal) and not number.is_finite():
+        return None
+    if len(str(abs(int(number)))) > MAX_NUMBER_INT_DIGITS:
+        return None
+    if isinstance(number, float):
+        return f"{number:.4f}".rstrip("0").rstrip(".")
+    return str(number)
+
+
 def _shown(field: str, value: Any) -> str:
     if value is None or value == "":
         return ""
-    text = str(value)
-    if isinstance(value, float):
-        text = f"{value:.4f}".rstrip("0").rstrip(".")
-    if field in _LABEL_FIELDS:
-        return mask_cell(text)
-    return mask_text(text)
+    if field in _NUMERIC_FIELDS:
+        number = _number(value)
+        if number is not None:
+            text = _small_number_text(number)
+            if text is not None:
+                return text
+    if _is_date_field(field) and isinstance(value, str) and _DATE_VALUE.match(value):
+        return value
+    return mask_text(value)
 
 
 # -- anchors ----------------------------------------------------------------
@@ -164,9 +201,10 @@ def select_state(store: EvidenceStore, upload_id: str) -> dict[str, Any] | None:
     """Upload to review: the named one, else the newest viewable one."""
     if (upload_id or "").strip():
         try:
-            return store.load_state(check_upload_id(upload_id.strip()))
+            state = store.load_state(check_upload_id(upload_id.strip()))
         except StoreError:
             return None
+        return state if state.get("state") in VIEWABLE_STATES else None
     for state in store.list_states():
         if state.get("state") in VIEWABLE_STATES:
             return state

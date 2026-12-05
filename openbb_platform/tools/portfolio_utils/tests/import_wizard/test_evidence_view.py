@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import base64
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from portfolio_utils.import_wizard.app import create_app
 from portfolio_utils.import_wizard.evidence_view import (
+    _shown,
     doc_of,
     mask_text,
     review_rows,
@@ -189,11 +191,107 @@ def test_masking_counts_all_digits(label: str) -> None:
     assert out.startswith("****") and len(out) == 8
 
 
-@pytest.mark.parametrize(
-    "ok", ["2026-01-15", "1/5/2026", "$1,234.56", "12345.67", "Checking 1234", "-5"]
-)
-def test_masking_keeps_dates_amounts_and_short_labels(ok: str) -> None:
+@pytest.mark.parametrize("ok", ["Checking 1234", "-5", "Payee 12", ""])
+def test_masking_keeps_short_labels(ok: str) -> None:
     assert mask_text(ok) == ok
+
+
+# Formerly exempted as "dates" or "numbers"; text gets NO exemption now.
+LEAKY = [
+    "4111111111111111.00",
+    "12345678",
+    "2026-01-15 4111111111111111",
+    "4,111,111,111,111,111",
+]
+
+
+@pytest.mark.parametrize("text", LEAKY)
+def test_mask_text_has_no_date_or_number_exemption(text: str) -> None:
+    out = mask_text(text)
+    assert out.startswith("****") and len(out) == 8
+    assert out[4:] == "".join(c for c in text if c.isdigit())[-4:]
+
+
+def _first_record_state(store, uid):
+    state = store.load_state(uid)
+    rec = state["records"][0]
+    return state, rec
+
+
+@pytest.mark.parametrize("text", LEAKY)
+def test_leaky_text_masked_in_review_rows_and_source_cells(env, text: str) -> None:
+    client, store = env
+    uid = _csv(client)
+    state, rec = _first_record_state(store, uid)
+    rec["values"]["description"] = text
+    rec["values"]["payee"] = text
+    rec["values"]["posted_date"] = text
+    rec["values"]["amount"] = text
+    rec["source"] = [text, text]
+    store.save_state(state)
+    rows = review_rows(store, uid)
+    first = [r for r in rows if r["line"] == rec["line"]]
+    for field in ("description", "payee", "posted_date", "amount"):
+        shown = next(r["accepted"] for r in first if r["field"] == field)
+        assert shown.startswith("****") and len(shown) == 8, (field, shown)
+    assert "411111" not in json.dumps(rows) and "12345678" not in json.dumps(rows)
+    pdf = client.get(
+        "/w/evidence", params={"pdf_anchor": first[0]["pdf_anchor"]}, headers=AUTH
+    )
+    assert pdf.status_code == 200
+    assert b"411111" not in pdf.content and b"12345678" not in pdf.content
+    assert b"4,111" not in pdf.content
+
+
+@pytest.mark.parametrize(
+    "value, kept",
+    [
+        (12345678, True),
+        (-12345678.5, True),
+        (Decimal("99999999.99"), True),
+        ("12345.67", True),  # str(Decimal) amount, as the BofA importer stores
+        ("12345678", False),  # integer text: could be an account number
+        ("4111111111111111.00", False),
+        (123456789, False),
+        (4111111111111111.0, False),
+        (Decimal("4111111111111111.00"), False),
+        (True, True),  # bool is not a number; "True" has no digits
+    ],
+)
+def test_numeric_field_exemption_is_eight_integer_digits(value, kept) -> None:
+    shown = _shown("amount", value)
+    if kept:
+        assert not shown.startswith("****"), shown
+    else:
+        assert shown.startswith("****") and len(shown) == 8, shown
+
+
+@pytest.mark.parametrize(
+    "value, kept",
+    [
+        ("2026-01-15", True),
+        ("2026-01-15T09:30", True),
+        ("2026-01-15 09:30:15", True),
+        ("2026-01-15 4111111111111111", False),
+        ("2026-01-15T4111:11:11", False),
+        ("1/5/2026 4111111111", False),
+    ],
+)
+def test_date_field_exemption_is_strict_iso(value, kept) -> None:
+    shown = _shown("posted_date", value)
+    assert (shown == value) is kept, shown
+    # Dates get no exemption outside date fields.
+    assert _shown("description", "2026-01-15").startswith("****")
+
+
+def test_explicit_upload_id_limited_to_viewable_states(env) -> None:
+    client, store = env
+    uid = _csv(client)
+    assert review_rows(store, uid)
+    state = store.load_state(uid)
+    state["state"] = "rejected"
+    store.save_state(state)
+    assert review_rows(store, uid) == []
 
 
 def test_unmasked_account_in_state_is_masked_in_outputs(env) -> None:
