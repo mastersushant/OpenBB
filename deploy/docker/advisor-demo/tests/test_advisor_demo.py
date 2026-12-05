@@ -82,7 +82,8 @@ def _check_shape(wtype: str, body, wid: str) -> None:
 
 
 def test_manifest_is_rich_and_well_formed(manifest):
-    assert len(manifest) >= 40
+    # Shrinks as components go real (#1487); batch 3 leaves 36 placed mocks.
+    assert len(manifest) >= 30
     assert set(manifest) == apps.placed_mock_ids()
     types = {w["type"] for w in manifest.values()}
     assert {"metric", "table", "chart", "markdown"} <= types
@@ -309,10 +310,10 @@ def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
         "pm_rk_mc",
     }
     assert pm_mocks - fixed <= set(group["widgetIds"])
-    # Mocks honour the pivot (the matrix itself is real since #1501).
-    by_tag = client.get("/w/pm_pf_twr", params={"group_by": "tag"}).json()
-    by_goal = client.get("/w/pm_pf_twr", params={"group_by": "goal"}).json()
-    assert by_tag != by_goal
+    # Since advisor batch 3 (#1487) every Portfolio Manager widget outside the
+    # walled tab is real, so no mock is left to pivot; the real backend's
+    # group_by handling is covered by the pm tests.
+    assert not pm_mocks & set(REGISTRY)
 
 
 def test_trading_accounts_are_walled_off_and_read_only(client, manifest):
