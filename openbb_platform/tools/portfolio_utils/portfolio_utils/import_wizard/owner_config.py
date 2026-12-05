@@ -42,6 +42,7 @@ from typing import Any
 from portfolio_utils.parse_fidelity_positions import mask_account_number
 
 from .importers import CONFIG_ITEM_TABLE, NOTE, Context, Extraction, StagedRecord
+from .masking import is_masked_ok, mask_label
 from .validate import Validated, formula_like
 
 SCHEMA_VERSION = 1
@@ -86,8 +87,8 @@ _SLUG = {"type": "string", "pattern": r"[a-z0-9][a-z0-9_-]{0,31}"}
 _SYMBOL = {"type": "string", "pattern": r"[A-Z0-9][A-Z0-9.^=/-]{0,14}"}
 _PCT = {"type": "number", "minimum": 0, "maximum": 100}
 _DATE = {"type": "string", "format": "date"}
-# Masked account label: no run of 5+ digits survives (masking runs first).
-_LABEL = {"type": "string", "pattern": r"(?!.*\d{5})[\w .,&/()#*-]{1,64}"}
+# Masked account label: at most 4 numerals in total (masking runs first).
+_LABEL = {"type": "string", "pattern": r"(?!(?:\D*\d){5})[\w .,&/()#*-]{1,64}"}
 
 
 def _obj(required: tuple[str, ...], **props: Any) -> dict[str, Any]:
@@ -399,9 +400,9 @@ def _mask(payload: dict[str, Any], kind: str) -> bool:
     """Mask account digit runs in place; True when something was masked."""
     field_name = {"account": "label", "holding_map": "account"}.get(kind, "")
     text = payload.get(field_name) if field_name else None
-    if not isinstance(text, str) or not _DIGIT_RUN.search(text):
+    if not isinstance(text, str) or is_masked_ok(text):
         return False
-    payload[field_name] = _DIGIT_RUN.sub(lambda m: mask_account_number(m.group()), text)
+    payload[field_name] = mask_label(text)
     return True
 
 
@@ -523,8 +524,14 @@ def _from_rows(rows: list[list[str]], kind: str, out: ConfigExtraction) -> None:
         if err:
             out.problem = err
             return
+        label_col = {"account": "label", "holding_map": "account"}.get(kind, "")
         source = [
-            _DIGIT_RUN.sub(lambda m: mask_account_number(m.group()), c) for c in row
+            (
+                mask_label(c)
+                if i < len(header) and header[i] == label_col
+                else _DIGIT_RUN.sub(lambda m: mask_account_number(m.group()), c)
+            )
+            for i, c in enumerate(row)
         ]
         _record(out, n, source, kind, payload)
     out.config = {"covered": [kind]}

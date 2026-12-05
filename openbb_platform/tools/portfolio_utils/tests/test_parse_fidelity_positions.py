@@ -18,10 +18,10 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from parse_fidelity_positions import (  # noqa: E402
+    mask_account_number,
     parse_currency,
     parse_percent,
     parse_quantity,
-    mask_account_number,
 )
 
 

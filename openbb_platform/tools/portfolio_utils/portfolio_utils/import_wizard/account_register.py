@@ -31,10 +31,11 @@ import argparse
 import csv
 import io
 import os
-import re
 import sys
 from dataclasses import dataclass, field
 from typing import Any
+
+from . import masking
 
 TABLE = "advisor_account_register"
 
@@ -69,23 +70,19 @@ _TRUE = frozenset({"1", "true", "yes", "y"})
 _FALSE = frozenset({"0", "false", "no", "n"})
 MAX_CADENCE_DAYS = 400
 MAX_ROWS = 500
-# A masked label may carry at most the last four digits of an account number,
-# counted over the whole label so separators (4111-1111-...) cannot hide a number.
-MAX_LABEL_DIGITS = 4
-_DIGIT = re.compile(r"\d")
+# Masking is the shared AC-02 helper (``masking.py``): at most the last four
+# digits, counted over the whole label so separators cannot hide a number.
+MAX_LABEL_DIGITS = masking.MAX_LABEL_DIGITS
 
 
 def label_is_masked(label: str) -> bool:
     """Return True when ``label`` carries at most 4 digits in total."""
-    return len(_DIGIT.findall(label or "")) <= MAX_LABEL_DIGITS
+    return masking.is_masked_ok(label)
 
 
 def safe_label(label: str) -> str:
     """``label`` unchanged when masked, else ``Account (****NNNN)`` (last 4 digits)."""
-    if label_is_masked(label):
-        return label
-    digits = "".join(_DIGIT.findall(label))
-    return f"Account (****{digits[-4:]})"
+    return masking.mask_label(label)
 
 
 DDL_MYSQL = f"""
