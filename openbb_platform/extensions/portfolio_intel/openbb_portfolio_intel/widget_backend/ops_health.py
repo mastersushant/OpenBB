@@ -166,12 +166,15 @@ def ops_cache_kpis(request: Request) -> list[dict[str, str]]:
     fresh = sum(f.fresh_rows or 0 for f in known)
     registry = plan_limited_registry()
     health = jobs.health
+    # Families that could not be read stay visible; they are never a 0.
+    unknown = len(stats.families) - len(known)
+    suffix = f" ({unknown} unknown)" if unknown else ""
     _stats_state(stats)
     return [
         {
             "label": "Families with data",
             "value": (
-                f"{sum(bool(f.rows) for f in known)} / {len(FAMILIES)}"
+                f"{sum(bool(f.rows) for f in known)} / {len(FAMILIES)}{suffix}"
                 if known
                 else "unknown"
             ),
@@ -183,7 +186,9 @@ def ops_cache_kpis(request: Request) -> list[dict[str, str]]:
         {
             "label": "Stale families",
             "value": (
-                str(sum(f.state == "stale" for f in known)) if known else "unknown"
+                f"{sum(f.state == 'stale' for f in known)}{suffix}"
+                if known
+                else "unknown"
             ),
         },
         {

@@ -535,25 +535,47 @@ _FAILED_SQL = (
 )
 
 
+def _read_only_job_store(path: Path) -> Any:
+    """Open the jobs store over a ``mode=ro`` connection that only reads.
+
+    ``SqliteJobStore.__init__`` opens read-write, creates the parent folder
+    and switches the file to WAL; none of that is allowed here. The store's
+    own query methods run over a read-only, ``query_only`` connection.
+    """
+    from openbb_core.app.jobs.sqlite_store import SqliteJobStore
+
+    class _ReadOnlyJobStore(SqliteJobStore):
+        def __init__(self, db: Path) -> None:  # pylint: disable=super-init-not-called
+            self._path = db
+            self._busy_timeout_ms = 2_000
+            self._connection = sqlite3.connect(
+                db.resolve().as_uri() + "?mode=ro",
+                uri=True,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+            self._connection.row_factory = sqlite3.Row
+            self._connection.execute("PRAGMA query_only = ON")
+            self._connection.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+
+    return _ReadOnlyJobStore(path)
+
+
 def jobs_status(path: Path | None, *, now: datetime) -> JobsStatus:
     """Read the jobs store; a missing store is unavailable, never created."""
     if path is None or not Path(path).is_file():
         return JobsStatus(error="JOBS_STORE_MISSING")
     try:
-        from openbb_core.app.jobs.sqlite_store import SqliteJobStore
-
-        store = SqliteJobStore(Path(path))
+        store = _read_only_job_store(Path(path))
         try:
             health = store.health_snapshot(now=now, lease_timeout=LEASE)
             schedules = store.list_schedules()
-        finally:
-            store.close()
-        uri = Path(path).resolve().as_uri() + "?mode=ro"
-        with sqlite3.connect(uri, uri=True) as conn:
-            conn.row_factory = sqlite3.Row
+            conn = store._connection  # pylint: disable=protected-access
             runs = [dict(r) for r in conn.execute(_RUNS_SQL, (RECENT_RUNS,))]
             since = (now - timedelta(hours=24)).isoformat()
             failed = int(conn.execute(_FAILED_SQL, (since,)).fetchone()[0])
+        finally:
+            store.close()
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.warning("ops health: jobs store unreadable (%s)", type(exc).__name__)
         return JobsStatus(error="JOBS_STORE_UNREADABLE")
@@ -745,7 +767,7 @@ def readiness_checks(  # pylint: disable=too-many-locals
             (
                 prices["reason"]
                 if warm_state is S.UNAVAILABLE
-                else f"OUTCOME_{prices['state']}"
+                else _outcome_code(prices["state"])
             ),
             required=False,
         )
@@ -762,6 +784,12 @@ def readiness_checks(  # pylint: disable=too-many-locals
     return out
 
 
+def _outcome_code(outcome: str) -> str:
+    """``OUTCOME_<x>`` for a code-shaped status.json outcome, else ``OUTCOME_INVALID``."""
+    return f"OUTCOME_{outcome}" if _OUTCOME_RE.fullmatch(outcome) else "OUTCOME_INVALID"
+
+
+_OUTCOME_RE = re.compile(r"^[A-Za-z0-9_]{1,48}$")
 _CORE = {f.key for f in FAMILIES if f.core}
 CHECK_LABEL = {
     "process.up": "Backend process",

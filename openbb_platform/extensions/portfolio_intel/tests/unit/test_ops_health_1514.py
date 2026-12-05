@@ -435,7 +435,9 @@ def test_cache_kpis(wired):
     }
     # eod 3 + quotes 0 + fundamentals 2 fresh of 9 known rows.
     assert cards["Fresh rows (within SLA)"] == "55.6%"
-    assert cards["Families with data"] == "3 / 8"
+    # Ownership, ETF holdings and calendars have no tables: unknown, never 0.
+    assert cards["Families with data"] == "3 / 8 (3 unknown)"
+    assert cards["Stale families"] == "1 (3 unknown)"
     assert cards["Plan-limited endpoints"] == str(
         len(ops_sources.plan_limited_registry())
     )
@@ -479,6 +481,34 @@ def test_jobs_store_missing_is_unavailable(monkeypatch, tmp_path, cache_conn, au
     assert rows[0]["state"] == "unavailable"
     assert rows[0]["reason"] == "JOBS_STORE_MISSING"
     assert not (tmp_path / "absent.db").exists()
+
+
+def test_jobs_store_is_opened_read_only(tmp_path):
+    path = _jobs_db(tmp_path / "ro.db")
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode = DELETE")
+    conn.close()
+    before = path.read_bytes()
+    jobs = ops_sources.jobs_status(path, now=NOW)
+    assert jobs.error is None
+    assert jobs.health.queued_runs == 1
+    assert jobs.failed_24h == 1
+    assert [r.job_name for r in jobs.schedules] == ["portfolio.position_history"]
+    conn = sqlite3.connect(path)
+    mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    conn.close()
+    # No WAL switch, no schema writes, no sidecar files: the store is only read.
+    assert mode == "delete"
+    assert path.read_bytes() == before
+    assert not (tmp_path / "ro.db-wal").exists()
+
+
+def test_jobs_store_without_schema_is_unreadable_not_created(tmp_path):
+    path = tmp_path / "empty.db"
+    path.write_bytes(b"")
+    jobs = ops_sources.jobs_status(path, now=NOW)
+    assert jobs.error == "JOBS_STORE_UNREADABLE"
+    assert path.read_bytes() == b""
 
 
 def test_warming_rows(wired):
@@ -585,6 +615,21 @@ def test_readiness_unknown_when_database_is_down(monkeypatch, tmp_path, authed):
     rows = _readiness(authed)
     assert rows["Cache database"]["result"].startswith("⚪")
     assert rows["Verdict"]["result"] != "✅ ready"
+
+
+def test_readiness_survives_an_odd_warming_outcome(
+    monkeypatch, tmp_path, cache_conn, authed
+):
+    sources = _sources(
+        tmp_path,
+        cache_conn,
+        warming_root=_warming_root(tmp_path / "odd", outcome="not a code token!"),
+    )
+    monkeypatch.setattr(ops_health, "sources", lambda: sources)
+    resp = authed.get("/pi/ops/readiness", headers=AUTH)
+    assert resp.status_code == 200
+    rows = {r["check"]: r for r in resp.json()}
+    assert rows["Price warming"]["evidence"] == "OUTCOME_INVALID"
 
 
 # --- Plan-limited ------------------------------------------------------------------

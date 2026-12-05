@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "5816a1c691138abdbbfa43bec160f949bcf018bf7722d7679668e686c41da559"
+    "sha256": "c9ca633c3b22089dcb8813316e175b5f3672f49296a2c076e5ddbd860bc677b0"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -459,6 +459,17 @@
       "reason": "Workspace manifests, health, and selector helpers remain outside the Portfolio MCP tool surface."
     },
     {
+      "id": "deny-ops-health-reads",
+      "priority": 85,
+      "scopes": ["live-intelligence-custom"],
+      "methods": ["GET"],
+      "path_prefixes": ["/pi/ops/"],
+      "disposition": "restricted",
+      "access_class": "public_metadata",
+      "admitted_profiles": [],
+      "reason": "Advisor ops and cache health reads (#1514) are operator widgets behind the backend token; they probe the cache database, jobs store and MCP servers and stay outside the MCP tool surface."
+    },
+    {
       "id": "portfolio-custom-private",
       "priority": 80,
       "scopes": ["live-portfolio-custom"],
@@ -563,7 +574,6 @@
         "/pi/context/provenance",
         "/pi/equity",
         "/pi/health",
-        "/pi/ops",
         "/tt/scan",
         "/tt/position",
         "/tt/validation",
@@ -864,6 +874,7 @@
       "portfolio-custom-provider": "portfolio-custom-api",
       "deny-raw-portfolio-private": "portfolio-custom-api",
       "deny-portfolio-non-tools": "portfolio-custom-api",
+      "deny-ops-health-reads": "intelligence-widgets",
       "core-provider-and-compute": "fmp-routing-waves",
       "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
       "fmp-cached-xlsx-restricted": "fmp-cached-gap-fetchers",
