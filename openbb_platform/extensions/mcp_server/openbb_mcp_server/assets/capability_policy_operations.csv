@@ -194,7 +194,6 @@ portfolio-venv-core-in-process,POST,/api/v1/portfolio_intel/sentiment/rollup,act
 portfolio-venv-core-in-process,POST,/api/v1/portfolio_intel/backtest/run,activatable,portfolio_intel_backtest_run,True,
 portfolio-venv-core-in-process,POST,/api/v1/portfolio_intel/paper/alerts,activatable,portfolio_intel_paper_alerts,False,
 portfolio-venv-core-in-process,GET,/api/v1/regime/detect,activatable,regime_detect,True,
-portfolio-venv-core-in-process,GET,/api/v1/regime/history,activatable,regime_history,True,
 portfolio-venv-core-in-process,GET,/api/v1/regulators/sec/filing_headers,activatable,regulators_sec_filing_headers,False,SecFiling
 portfolio-venv-core-in-process,GET,/api/v1/regulators/sec/htm_file,activatable,regulators_sec_htm_file,False,SecHtmFile
 portfolio-venv-core-in-process,GET,/api/v1/regulators/sec/cik_map,activatable,regulators_sec_cik_map,False,CikMap

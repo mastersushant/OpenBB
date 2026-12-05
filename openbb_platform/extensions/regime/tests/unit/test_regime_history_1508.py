@@ -134,3 +134,11 @@ def test_history_route_is_served_with_an_as_of_param():
     assert {"as_of", "sessions"} <= params
     bad = TestClient(app).get("/history", params={"as_of": "today"})
     assert bad.status_code == 422
+
+
+def test_history_route_stays_out_of_mcp_but_keeps_its_widget():
+    """The widget route is served to Workspace, never as an MCP tool (#1508)."""
+    route = next(r for r in router.api_router.routes if r.path == "/history")
+    extra = route.openapi_extra or {}
+    assert extra["mcp_config"] == {"expose": False}
+    assert extra["widget_config"]["name"] == "Market Regime History"

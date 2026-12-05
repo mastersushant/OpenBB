@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "5816a1c691138abdbbfa43bec160f949bcf018bf7722d7679668e686c41da559"
+    "sha256": "36dd6da8abfaeef4b458935a6e5f332024a94a15c27d3bf877ae2aeb4f279133"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",

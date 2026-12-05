@@ -315,6 +315,9 @@ _DEFAULT_HISTORY_SESSIONS: int = 20
         "refetchInterval": False,
         "gridData": {"w": 20, "h": 9},
     },
+    # Served for the Workspace regime widget only; like /about it stays out
+    # of the reviewed MCP analytics surface (#1508).
+    mcp_config={"expose": False},
 )
 def history(
     as_of: date | None = None,
