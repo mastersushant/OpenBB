@@ -1,0 +1,44 @@
+{
+  "body": {
+    "data": [
+      {
+        "hoverinfo": "skip",
+        "meta": {
+          "placeholder": true
+        },
+        "mode": "markers",
+        "showlegend": false,
+        "type": "scatter",
+        "x": [],
+        "y": []
+      }
+    ],
+    "layout": {
+      "annotations": [
+        {
+          "showarrow": false,
+          "text": "Unavailable: no cache freshness, blocked: the server has no token configured.",
+          "x": 0.5,
+          "xref": "paper",
+          "y": 0.5,
+          "yref": "paper"
+        }
+      ],
+      "meta": {
+        "asOf": "unknown",
+        "reason": "blocked: the server has no token configured",
+        "source": "ops-health",
+        "state": "unavailable"
+      },
+      "xaxis": {
+        "visible": false
+      },
+      "yaxis": {
+        "visible": false
+      }
+    }
+  },
+  "endpoint": "pi/ops/freshness",
+  "params": {},
+  "status_code": 200
+}

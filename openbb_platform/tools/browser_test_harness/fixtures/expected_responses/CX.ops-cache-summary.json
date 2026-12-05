@@ -1,0 +1,15 @@
+{
+  "body": [
+    {
+      "label": "Access",
+      "value": "Blocked"
+    },
+    {
+      "label": "Data State",
+      "value": "Unavailable: blocked: the server has no token configured"
+    }
+  ],
+  "endpoint": "pi/ops/cache/summary",
+  "params": {},
+  "status_code": 200
+}
