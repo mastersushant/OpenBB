@@ -1,0 +1,18 @@
+
+
+Run Date,Account,Account Number,Action,Symbol,Description,Type,Price ($),Quantity,Commission ($),Fees ($),Accrued Interest ($),Amount ($),Cash Balance ($),Settlement Date
+ 11/20/2026,"ROTH IRA","Z99990022","FOREIGN TAX PAID SYNTHETIC DIVIDEND ETF (SDIV) (Cash)", SDIV,"SYNTHETIC DIVIDEND ETF",Cash,,0.000,,,,-1.25,Processing,
+ 11/20/2026,"ROTH IRA","Z99990022","DIVIDEND RECEIVED SYNTHETIC DIVIDEND ETF (SDIV) (Cash)", SDIV,"SYNTHETIC DIVIDEND ETF",Cash,,0.000,,,,62.25,Processing,
+ 11/20/2026,"Individual","Z99990011","LONG-TERM CAP GAIN SYNTHETIC TOTAL MARKET ETF (STMK) (Cash)", STMK,"SYNTHETIC TOTAL MARKET ETF",Cash,,0.000,,,,15.00,Processing,
+ 11/03/2026,"Individual","Z99990011","YOU SOLD SYNTHETIC GROWTH CORP (SGRO) (Cash)", SGRO,"SYNTHETIC GROWTH CORP",Cash,210.00,-5.000,,0.05,,1049.95,Processing,11/04/2026
+ 10/31/2026,"Individual","Z99990011","INTEREST EARNED SYNTHETIC MONEY MARKET (SMMKT) (Cash)", SMMKT,"SYNTHETIC MONEY MARKET",Cash,,0.000,,,,3.90,Processing,
+ 10/15/2026,"Individual","Z99990011","YOU BOUGHT SYNTHETIC GROWTH CORP (SGRO) (Cash)", SGRO,"SYNTHETIC GROWTH CORP",Cash,200.00,10.000,,,,-2000.00,Processing,10/16/2026
+ 09/30/2026,"Individual","Z99990011","INTEREST EARNED SYNTHETIC MONEY MARKET (SMMKT) (Cash)", SMMKT,"SYNTHETIC MONEY MARKET",Cash,,0.000,,,,4.10,Processing,
+ 09/20/2026,"ROTH IRA","Z99990022","DIVIDEND RECEIVED SYNTHETIC DIVIDEND ETF (SDIV) (Cash)", SDIV,"SYNTHETIC DIVIDEND ETF",Cash,,0.000,,,,60.00,Processing,
+ 09/15/2026,"Individual","Z99990011","REINVESTMENT SYNTHETIC TOTAL MARKET ETF (STMK) (Cash)", STMK,"SYNTHETIC TOTAL MARKET ETF",Cash,301.25,0.400,,,,-120.50,Processing,
+ 09/15/2026,"Individual","Z99990011","DIVIDEND RECEIVED SYNTHETIC TOTAL MARKET ETF (STMK) (Cash)", STMK,"SYNTHETIC TOTAL MARKET ETF",Cash,,0.000,,,,120.50,Processing,
+ 09/01/2026,"ROTH IRA","Z99990022","CONTRIBUTION CURRENT YEAR (Cash)", ,"No Description",Cash,,0.000,,,,7000.00,Processing,
+
+"The data and information in this spreadsheet is provided to you solely for your use and is not for distribution. SYNTHETIC FIXTURE: no real account data."
+"Brokerage services are provided by a SYNTHETIC broker. This is a test fixture."
+"Date downloaded 11/30/2026 9:15 am"

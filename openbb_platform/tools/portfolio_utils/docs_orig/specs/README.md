@@ -40,6 +40,7 @@ flowchart LR
 |------|--------|----------|--------|
 | [parse_fidelity_positions.md](parse_fidelity_positions.md) | `parse_fidelity_positions.py` | DB loader | `Portfolio_Positions`, `Account_Owner` |
 | [load_espp_plan.md](load_espp_plan.md) | `load_espp_plan.py` | DB loader | `ESPP_Plan` |
+| [fidelity_history_imports.md](fidelity_history_imports.md) | `import_wizard/fidelity_history.py` | DB loader (import wizard) | `account_activity`, `realized_lots`, `open_lots`, `equity_grants`, `equity_vests` |
 | [build_sp500_constituents.md](build_sp500_constituents.md) | `build_sp500_constituents.py` | DB loader | `sp500_constituents` |
 | [populate_market_holidays.md](populate_market_holidays.md) | `populate_market_holidays.py` | DB loader | `market_holidays` |
 | [populate_cusip_map.md](populate_cusip_map.md) | `populate_cusip_map.py` | DB loader | `sec_13f_cusip_map` |

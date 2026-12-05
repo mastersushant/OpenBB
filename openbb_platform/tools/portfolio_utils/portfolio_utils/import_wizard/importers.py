@@ -39,6 +39,10 @@ DOC_TYPES: dict[str, dict[str, str]] = {
     "fidelity": {
         "positions": "Positions (CSV/XLSX)",
         "lots": "Positions with lots (CSV/XLSX)",
+        "activity": "Account history / activity (CSV)",
+        "realized_gains": "Realized gain/loss (CSV)",
+        "unrealized_lots": "Unrealized gain/loss by lot (CSV)",
+        "stock_plan": "Stock plan: RSU vesting / ESPP purchases (CSV)",
         "statement_pdf": "Statement (PDF, evidence only)",
     },
     "bofa": {
@@ -55,6 +59,8 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "manual_balances_csv": "Manual balances and mortgage (CSV)",
         "asset_class_overrides_csv": "Asset-class overrides (CSV)",
         "asset_class_targets_csv": "Asset-class targets (CSV)",
+        "tlh_replacements_csv": "TLH replacements (CSV)",
+        "tax_inputs_csv": "Tax inputs: gains budget (CSV)",
     },
 }
 INSTITUTION_LABELS = {
@@ -65,9 +71,22 @@ INSTITUTION_LABELS = {
 
 POSITIONS_TABLE = "Portfolio_Positions"
 BANK_TABLE = "bank_transactions"
+# Fidelity history tables (#1495); DDL in migrate_fidelity_history.
+ACTIVITY_TABLE = "account_activity"
+REALIZED_TABLE = "realized_lots"
+OPEN_LOTS_TABLE = "open_lots"
+GRANTS_TABLE = "equity_grants"
+VESTS_TABLE = "equity_vests"
+HISTORY_TABLES = (
+    ACTIVITY_TABLE,
+    REALIZED_TABLE,
+    OPEN_LOTS_TABLE,
+    GRANTS_TABLE,
+    VESTS_TABLE,
+)
 CONFIG_VERSION_TABLE = "owner_config_version"
 CONFIG_ITEM_TABLE = "owner_config_item"
-FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE, CONFIG_ITEM_TABLE)
+FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE, *HISTORY_TABLES, CONFIG_ITEM_TABLE)
 
 # Flag kinds shown in the preview.
 DUPLICATE, CORRECTION, UNMAPPED, NOTE = "duplicate", "correction", "unmapped", "note"
