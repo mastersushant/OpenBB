@@ -159,7 +159,7 @@ def detect(
       :func:`openbb_regime.detect_market_regime` for the algorithm.
     """
     # Lazy OpenBB import — keeps the extension import cycle clean.
-    from openbb import obb
+    from openbb import obb  # pylint: disable=import-outside-toplevel
 
     # Compute the fetch window: as_of is the endpoint, lookback_days
     # back is the start.
