@@ -26,7 +26,13 @@ Wash-sale check: a loss lot is flagged when a buy or reinvestment of the same
 symbol, or of a symbol the owner map declares substantially identical, falls
 within 30 days of the as-of date in ANY account of the owner (IRAs
 included). Symbols match as whole tokens, never as substrings. Without
-activity covering the window the check reads "unknown", not "clear".
+activity covering the window the check reads "unknown", not "clear"; when the
+activity ends before the window does (as-of + 30 days) it reads "partial
+through <date>", never "clear". Unknown and partial losses are left out of
+"Harvestable losses", which then reads "partial".
+
+Short- and long-term (ST/LT) come from the broker's term as of the snapshot
+(or sale) date; they are not recomputed from the acquired date.
 
 States (never a made-up 0): ``ok``, ``zero`` (data covers it and the true
 value is 0), ``partial`` (some lots or sales have no basis), ``stale``,
@@ -374,12 +380,20 @@ def wash_check(
             "wash_sale_buy_date": None,
         }
     through = min(act.coverage[a][1] for a in act.universe) if act.universe else None
-    text = "clear: no buys within 30 days"
-    if through is not None and through < as_of:
-        text += " (activity ends before the as-of date)"
+    if through is None or through < hi:
+        # A buy after the imported activity could still fall in the window.
+        until = through.isoformat() if through else "no activity"
+        return {
+            "wash_sale_flag": None,
+            "wash_sale": f"partial through {until}: no buys found; the window "
+            f"runs to {hi.isoformat()}",
+            "wash_sale_account": None,
+            "wash_sale_buy_date": None,
+            "activity_through": through.isoformat() if through else None,
+        }
     return {
         "wash_sale_flag": False,
-        "wash_sale": text,
+        "wash_sale": "clear: no buys within 30 days",
         "wash_sale_account": None,
         "wash_sale_buy_date": None,
         "activity_through": through.isoformat() if through else None,
@@ -422,11 +436,16 @@ def _status_row(status: str, note: str, doc: tuple[str, str] | None = None) -> d
     return row
 
 
-def _taxable(lot: Lot, cfg: OwnerConfig) -> bool:
-    kind = lot.account_type
+def _is_taxable(account_type: Any, account: Any, cfg: OwnerConfig) -> bool:
+    """Return True unless the account type (or its configured tax type) is exempt."""
+    kind = str(account_type or "unknown")
     if kind == "unknown":
-        kind = cfg.tax_types.get(lot.account, "unknown")
+        kind = cfg.tax_types.get(str(account), "unknown")
     return kind not in NOT_TAXABLE
+
+
+def _taxable(lot: Lot, cfg: OwnerConfig) -> bool:
+    return _is_taxable(lot.account_type, lot.account, cfg)
 
 
 def _replacement(symbol: str, cfg: OwnerConfig) -> str:
@@ -504,7 +523,8 @@ def harvest_candidates(  # pylint: disable=too-many-arguments
     """``pm_tx_tlh`` rows: loss / basis-unknown lots with the wash-sale preview.
 
     ``group_by=account`` (the PM pivot) orders the rows by account first;
-    any other pivot keeps the largest loss first.
+    any other pivot keeps the largest loss first. ``term`` is the broker's
+    ST/LT as of the lot snapshot date; it is not recomputed here.
     """
     try:
         rows, _lots = _candidates(target, owner, account, as_of, household)
@@ -538,17 +558,18 @@ def _metric(label: str, amount: Decimal | None, status: str, note: str) -> dict:
 
 
 def _realized(
-    target: Any, accounts: list[str] | None, as_of: date
+    target: Any, accounts: list[str] | None, as_of: date, cfg: OwnerConfig
 ) -> list[dict[str, Any]]:
+    """Realized ST/LT cards; the term is the broker's, as of the sale date."""
     where, params = _scope(accounts)
     start = date(as_of.year, 1, 1)
-    rows = target.query(
-        "SELECT account_type, term, gain, date_sold "  # noqa: S608  # nosec B608 - constant identifiers
+    raw = target.query(
+        "SELECT account_type, term, gain, date_sold, account_name "  # noqa: S608  # nosec B608 - constant identifiers
         f"FROM {REALIZED_TABLE} WHERE date_sold >= %s AND date_sold <= %s"  # noqa: S608
         f"{where}",
         (start.isoformat(), as_of.isoformat(), *params),
     )
-    rows = [r for r in rows if str(r[0] or "unknown") not in NOT_TAXABLE]
+    rows = [r for r in raw if _is_taxable(r[0], r[4], cfg)]
     sales = target.query(
         "SELECT COUNT(*), MAX(trade_date) "  # noqa: S608  # nosec B608 - constant identifiers
         f"FROM {ACTIVITY_TABLE} WHERE trade_date >= %s AND trade_date <= %s"  # noqa: S608
@@ -556,12 +577,12 @@ def _realized(
         (start.isoformat(), as_of.isoformat(), *params),
     )
     sells = target.query(
-        f"SELECT account_type FROM {ACTIVITY_TABLE} WHERE action = %s "  # noqa: S608
+        f"SELECT account_type, account_name FROM {ACTIVITY_TABLE} WHERE action = %s "  # noqa: S608
         f"AND trade_date >= %s AND trade_date <= %s{where}",
         ("sell", start.isoformat(), as_of.isoformat(), *params),
     )
     n_activity, last_activity = sales[0] if sales else (0, None)
-    n_sells = sum(1 for (kind,) in sells if str(kind or "unknown") not in NOT_TAXABLE)
+    n_sells = sum(1 for kind, acct in sells if _is_taxable(kind, acct, cfg))
     last = max(
         [d for d in (as_day(last_activity),) if d]
         + [d for d in (as_day(r[3]) for r in rows) if d],
@@ -573,7 +594,12 @@ def _realized(
         if rows:
             mine = [r for r in rows if _term(r[1]) == term]
             known = [d for d in (as_dec(r[2]) for r in mine) if d is not None]
-            missing = sum(1 for r in rows if as_dec(r[2]) is None or not _term(r[1]))
+            # This card's sales without a gain, plus sales of unknown term.
+            missing = sum(
+                1
+                for r in rows
+                if not _term(r[1]) or (_term(r[1]) == term and as_dec(r[2]) is None)
+            )
             total = sum(known, Decimal(0))
             if stale:
                 status = "stale"
@@ -609,7 +635,11 @@ def _realized(
 def gains_budget(
     target: Any, *, owner: str, account: str, as_of: date, household: str
 ) -> list[dict[str, Any]]:
-    """``pm_tx_kpis`` metric cards (value plus status; never a made-up 0)."""
+    """``pm_tx_kpis`` metric cards (value plus status; never a made-up 0).
+
+    ST/LT come from the broker's term as of the snapshot or sale date; they are
+    not recomputed here.
+    """
     try:
         accounts = scope_accounts(target, owner, account)
     except ScopeError:
@@ -618,8 +648,9 @@ def gains_budget(
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("tax: ownership unavailable: %s", type(exc).__name__)
         return [_metric(lb, None, "unavailable", "cannot be read") for lb in KPI_LABELS]
+    cfg = load_config(target, household, as_of)
     try:
-        realized = _realized(target, accounts, as_of)
+        realized = _realized(target, accounts, as_of, cfg)
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("tax: realized gains unavailable: %s", type(exc).__name__)
         realized = [
@@ -632,7 +663,6 @@ def gains_budget(
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("tax: lots unavailable: %s", type(exc).__name__)
         harvest = _metric(KPI_LABELS[2], None, "unavailable", "lots cannot be read")
-    cfg = load_config(target, household, as_of)
     out = [*realized, harvest, _budget_metric(cfg, realized, as_of)]
     LOG.info("tax: gains budget %s", ",".join(m["status"] for m in out))
     return out
@@ -647,18 +677,24 @@ def _harvest_metric(rows: list[dict[str, Any]]) -> dict[str, Any]:
     usable = [
         Decimal(str(r["loss"]))
         for r in rows
-        if r["loss"] is not None and r["wash_sale_flag"] is not True
+        if r["loss"] is not None and r["wash_sale_flag"] is False
     ]
     flagged = sum(1 for r in rows if r["wash_sale_flag"] is True)
+    wash_unknown = sum(
+        1 for r in rows if r["loss"] is not None and r["wash_sale_flag"] is None
+    )
     unknown = sum(1 for r in rows if r["basis_status"] != "known")
     total = sum(usable, Decimal(0))
     if any(r["status"] == "stale" for r in rows):
         status = "stale"
-    elif unknown:
+    elif unknown or wash_unknown:
         status = "partial"
     else:
         status = "ok" if usable else "zero"
-    note = f"{len(usable)} lots; {flagged} wash-sale flagged; {unknown} basis unknown"
+    note = (
+        f"{len(usable)} lots; {flagged} wash-sale flagged; "
+        f"{wash_unknown} wash-sale unknown; {unknown} basis unknown"
+    )
     return _metric(label, total, status, note)
 
 

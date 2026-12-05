@@ -161,6 +161,12 @@ def full_activity(account: str) -> dict[str, Any]:
     return activity(account, "dividend", AS_OF - timedelta(days=90), quantity="0")
 
 
+def full_window(account: str) -> list[dict[str, Any]]:
+    """Activity rows on both sides of the +/-30 day wash window."""
+    after = activity(account, "dividend", AS_OF + timedelta(days=31), quantity="0")
+    return [full_activity(account), after]
+
+
 # ---------------------------------------------------------------------------
 # Acceptance
 # ---------------------------------------------------------------------------
@@ -174,8 +180,8 @@ def test_reinvestment_in_another_account_ten_days_before_flags_wash_sale(
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "reinvestment", AS_OF - timedelta(days=10)),
         ],
     )
@@ -214,8 +220,8 @@ def test_no_buys_in_window_is_clear(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "reinvestment", AS_OF - timedelta(days=31)),
             activity(ROTH, "dividend", AS_OF - timedelta(days=5), quantity="0"),
         ],
@@ -230,8 +236,8 @@ def test_window_edge_thirty_days_is_included(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "buy", AS_OF - timedelta(days=30)),
         ],
     )
@@ -244,8 +250,8 @@ def test_the_lots_own_purchase_does_not_flag_it(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot(date_acquired=bought.isoformat())],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(TAXABLE, "buy", bought),
         ],
     )
@@ -257,8 +263,8 @@ def test_substring_symbols_never_match(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "buy", AS_OF - timedelta(days=3), symbol="STMKX"),
             activity(ROTH, "buy", AS_OF - timedelta(days=3), symbol="TMK"),
         ],
@@ -271,8 +277,8 @@ def test_substantially_identical_only_via_the_owner_map(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "buy", AS_OF - timedelta(days=4), symbol="SIDX"),
         ],
     )
@@ -293,8 +299,8 @@ def test_identical_mapping_is_symmetric(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "buy", AS_OF - timedelta(days=4), symbol="SIDX"),
         ],
     )
@@ -312,8 +318,8 @@ def test_accounts_of_other_owners_do_not_count(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(OTHER, "buy", AS_OF - timedelta(days=2)),
         ],
     )
@@ -326,8 +332,8 @@ def test_account_scope_still_checks_every_owner_account(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "reinvestment", AS_OF - timedelta(days=10)),
         ],
     )
@@ -466,8 +472,8 @@ def test_budget_from_realized_ytd_and_owner_config(wizard: Wizard) -> None:
         ],
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(TAXABLE, "sell", AS_OF - timedelta(days=3), quantity="-1"),
         ],
     )
@@ -541,8 +547,8 @@ def test_wash_flagged_losses_are_not_harvestable(wizard: Wizard) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "reinvestment", AS_OF - timedelta(days=10)),
         ],
     )
@@ -623,8 +629,8 @@ def test_routes_pass_the_header_context(client: TestClient, wizard: Wizard) -> N
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "reinvestment", AS_OF - timedelta(days=10)),
         ],
     )
@@ -653,8 +659,8 @@ def test_logs_carry_counts_only(wizard: Wizard, caplog) -> None:
         wizard,
         open_lots=[lot()],
         account_activity=[
-            full_activity(TAXABLE),
-            full_activity(ROTH),
+            *full_window(TAXABLE),
+            *full_window(ROTH),
             activity(ROTH, "reinvestment", AS_OF - timedelta(days=10)),
         ],
     )
@@ -681,3 +687,104 @@ def test_group_by_account_orders_rows_by_account(wizard: Wizard) -> None:
         wizard.target, **params, group_by="account"
     )
     assert [r["account"] for r in by_account] == [TAXABLE, OTHER]
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (#1506): window end, tax types, missing-basis count, unknowns
+# ---------------------------------------------------------------------------
+
+IRA = "Rollover IRA ****0044"
+
+
+def test_activity_ending_inside_the_window_is_never_clear(wizard: Wizard) -> None:
+    as_of = date(2026, 6, 30)
+    rows = []
+    for acct in (TAXABLE, ROTH):
+        rows.append(activity(acct, "dividend", date(2026, 3, 1), quantity="0"))
+        rows.append(activity(acct, "dividend", date(2026, 7, 5), quantity="0"))
+    publish(
+        wizard,
+        open_lots=[lot(snapshot_date=as_of.isoformat())],
+        account_activity=rows,
+    )
+    (row,) = candidates(wizard, as_of=as_of)
+    assert row["wash_sale_flag"] is None
+    assert not row["wash_sale"].startswith("clear")
+    assert row["wash_sale"].startswith("partial through 2026-07-05")
+
+
+def _ira_config(wizard: Wizard) -> None:
+    tree = yaml.safe_load((FIX / "household_config_synthetic.yaml").read_text())
+    ira = dict(tree["accounts"][0], label=IRA, tax_type="tax_deferred")
+    config(wizard, accounts=[*tree["accounts"], ira])
+
+
+def test_realized_gains_in_configured_tax_deferred_accounts_are_excluded(
+    wizard: Wizard,
+) -> None:
+    publish(
+        wizard,
+        owners=(TAXABLE, ROTH, IRA),
+        realized_lots=[
+            realized("ST", "100.00", "2026-11-20"),
+            realized("ST", "5000.00", "2026-11-21", account_name=IRA,
+                     account_type="unknown"),  # fmt: skip
+        ],
+    )
+    _ira_config(wizard)
+    st = budget(wizard)["Realized ST gains YTD"]
+    assert st["amount"] == pytest.approx(100.0)
+    assert st["note"].startswith("1 sales YTD")
+
+
+def test_sells_in_configured_tax_deferred_accounts_are_not_taxable_sales(
+    wizard: Wizard,
+) -> None:
+    publish(
+        wizard,
+        owners=(TAXABLE, ROTH, IRA),
+        account_activity=[
+            activity(TAXABLE, "dividend", date(2026, 11, 1), quantity="0"),
+            activity(IRA, "sell", date(2026, 11, 20), quantity="-1",
+                     account_type="unknown"),  # fmt: skip
+        ],
+    )
+    _ira_config(wizard)
+    st = budget(wizard)["Realized ST gains YTD"]
+    assert st["status"] == "zero" and st["amount"] == 0
+
+
+def test_missing_lt_basis_does_not_make_the_st_card_partial(wizard: Wizard) -> None:
+    publish(
+        wizard,
+        realized_lots=[
+            realized("ST", "100.00", "2026-11-20"),
+            realized("LT", None, "2026-11-21"),
+        ],
+    )
+    kpis = budget(wizard)
+    assert kpis["Realized ST gains YTD"]["status"] == "ok"
+    assert "basis unknown" not in kpis["Realized ST gains YTD"]["note"]
+    assert kpis["Realized LT gains YTD"]["status"] == "partial"
+
+
+def test_unknown_term_counts_as_missing_on_both_cards(wizard: Wizard) -> None:
+    publish(
+        wizard,
+        realized_lots=[
+            realized("ST", "100.00", "2026-11-20"),
+            realized("LT", "200.00", "2026-11-20"),
+            realized("", "50.00", "2026-11-21"),
+        ],
+    )
+    kpis = budget(wizard)
+    assert kpis["Realized ST gains YTD"]["status"] == "partial"
+    assert kpis["Realized LT gains YTD"]["status"] == "partial"
+
+
+def test_unknown_wash_status_losses_are_not_harvestable(wizard: Wizard) -> None:
+    publish(wizard, open_lots=[lot()], account_activity=[full_activity(TAXABLE)])
+    harvest = budget(wizard)["Harvestable losses"]
+    assert harvest["amount"] == 0
+    assert harvest["status"] == "partial"
+    assert "1 wash-sale unknown" in harvest["note"]
