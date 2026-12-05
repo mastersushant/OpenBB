@@ -25,7 +25,9 @@ the tax widgets (#1506): ``GET /pm/tax/gains_budget`` (``pm_tx_kpis``) and
 ``GET /pm/tax/harvest_candidates`` (``pm_tx_tlh``), previews only, and the
 tax-year widgets (#1505): ``GET /advisor/tax/{status,compare,missing,
 brackets,payments,contributions}`` (``adv_tax_*``), a rough estimate that is
-not tax or filing advice.
+not tax or filing advice. Goals and
+projections (#1504): ``GET /advisor/goals``, ``/advisor/goal_progress``,
+``/advisor/retirement_projection``, ``/pm/goal_fan``, ``/pm/goal_success``.
 
 No access log, and the app logs ids, states, counts and hashes only.
 """
@@ -105,6 +107,32 @@ def build_target(root: Path) -> SqlTarget:
         root / "staging" / "sandbox-publish.sqlite"
     )
     return sandbox_target(path)
+
+
+def register_goal_routes(api: FastAPI, get_wizard: Any) -> None:
+    """Goals, funding and projections (#1504, AC-13); projections, not advice."""
+
+    def goal_view(view: str, request: Request) -> Any:
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, view, params)
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
+    @api.get("/advisor/goals")
+    def advisor_goals(request: Request) -> Any:
+        """Goals, funding and projections (#1504, AC-13); not advice."""
+        return goal_view("goals", request)
+
+    @api.get("/advisor/goal_progress")
+    def advisor_goal_progress(request: Request) -> Any:
+        """Funded % per goal (#1504, AC-13)."""
+        return goal_view("goal_progress", request)
+
+    @api.get("/advisor/retirement_projection")
+    def advisor_retirement_projection(request: Request) -> Any:
+        """Retirement goal P10/P50/P90 fan (#1504, AC-13); not advice."""
+        return goal_view("retirement_projection", request)
 
 
 def create_app(wizard: Wizard | None = None) -> FastAPI:
@@ -361,6 +389,8 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
             return pm_render(get_wizard().target, "target_drift", params)
         except ValueError as exc:
             raise HTTPException(422, {"message": str(exc)}) from exc
+
+    register_goal_routes(app, get_wizard)
 
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:

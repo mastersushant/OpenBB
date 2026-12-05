@@ -1,0 +1,5 @@
+asset_class,expected_return_pct,volatility_pct
+equity,7.0,16.0
+bonds,4.0,6.0
+cash,3.0,1.0
+other,5.0,12.0

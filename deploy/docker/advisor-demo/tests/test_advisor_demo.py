@@ -300,7 +300,14 @@ def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
     assert not walled & set(group["widgetIds"])
     pm_mocks = {w for w in _layout(pm) if w.startswith("pm_") and w not in walled}
     # Asset location is always on the account/tax pivot (#1501).
-    fixed = {"pm_pr_profiles", "pm_pr_models", "pm_bk_location"}
+    # Goal projections are always on the goal pivot (#1504).
+    fixed = {
+        "pm_pr_profiles",
+        "pm_pr_models",
+        "pm_bk_location",
+        "pm_bk_fan",
+        "pm_rk_mc",
+    }
     assert pm_mocks - fixed <= set(group["widgetIds"])
     # Mocks honour the pivot (the matrix itself is real since #1501).
     by_tag = client.get("/w/pm_pf_twr", params={"group_by": "tag"}).json()
@@ -987,6 +994,32 @@ def test_intake_register_widgets_are_real_and_match_their_backend():
         assert not served[wid]["name"].startswith("MOCK"), wid
     assert "adv_doc_duplicates" not in apps.placed_ids()
     assert "adv_doc_duplicates" not in apps.REAL
+
+
+def test_goal_widgets_are_real_and_follow_the_header(client):
+    """#1504 (AC-13): goals, progress and projections are real (not advice)."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.GOAL_WIDGETS) & set(REGISTRY)  # no mock left here
+    layouts = [_layout(a) for a in client.get("/apps.json").json()]
+    groups = [
+        {g.get("paramName"): g for g in a["groups"]}
+        for a in client.get("/apps.json").json()
+    ]
+    for wid in apps.GOAL_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        assert set(apps.REAL[wid].params) <= names, wid
+        (n,) = [i for i, layout in enumerate(layouts) if wid in layout]
+        for param in apps.REAL[wid].params:
+            assert wid in groups[n][param]["widgetIds"], (wid, param)
+
 
 
 def test_tax_year_widgets_are_real_and_follow_the_header(client):

@@ -62,6 +62,8 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "tlh_replacements_csv": "TLH replacements (CSV)",
         "tax_inputs_csv": "Tax inputs: budget, income, payments (CSV)",
         "stress_scenarios_csv": "Stress scenarios (CSV)",
+        "goals_csv": "Goals and planned contributions (CSV)",
+        "market_assumptions_csv": "Capital-market assumptions (CSV)",
     },
 }
 INSTITUTION_LABELS = {

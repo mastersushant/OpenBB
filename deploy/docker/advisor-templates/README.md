@@ -58,6 +58,23 @@ default scenarios (2008, 2020-03, 2022 rates) are always shown; an owner
 scenario with the same name replaces a default. The example rows are
 synthetic.
 
+`goals.csv` and `market_assumptions.csv` are the AC-13 (#1504) inputs. Import
+them as "Goals and planned contributions (CSV)" and "Capital-market
+assumptions (CSV)" (or use the `goals:` / `market_assumptions:` sections of
+`household_config.yaml`). A goal is funded by its goal-pivot buckets
+(`funding_buckets`, `;`-separated; default: the bucket named like the goal)
+plus owner manual-balance assets (`funding_assets`, AC-05 labels, which
+must already be imported). Each bucket or asset may fund only one goal, and
+`target_amount` must be above 0 (leave it blank for no target). Its
+projection uses its profile mix, else the household asset-class targets. The
+assumption rows shown are the labelled defaults
+(`portfolio_utils/pm/projection.py`, version `cma-default-2026-12`: annual,
+nominal percent; correlations equity/bonds 0.2, equity/other 0.6,
+bonds/other 0.2). Edit them to accept your own. Outputs are seeded Monte Carlo
+projections (1,000 paths, at most 50 years), not advice. A goal with no
+funding is "unfunded / unknown"; missing inputs give "cannot project" with the
+reason. The example rows are synthetic.
+
 ## Tax inputs (AC-14 #1505)
 
 Synthetic templates for the owner configuration imported through Document

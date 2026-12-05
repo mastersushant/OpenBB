@@ -193,6 +193,15 @@ REAL: dict[str, Real] = {
     "pm_rk_dd": Real(IMPORT, 20, 10, ROLLUP_PARAMS),
     "pm_rk_factor": Real(IMPORT, 14, 10, ROLLUP_PARAMS),
     "pm_rk_stress": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
+    # Goals, funding progress and Monte Carlo projections (#1504, AC-13), same
+    # backend (/advisor/goals, /advisor/goal_progress,
+    # /advisor/retirement_projection, /pm/goal_fan, /pm/goal_success).
+    # Projections, not advice. They follow household, account scope, as-of.
+    "adv_plan_goals": Real(IMPORT, 24, 8, NETWORTH_PARAMS),
+    "adv_plan_goal_chart": Real(IMPORT, 16, 8, NETWORTH_PARAMS),
+    "adv_plan_retirement": Real(IMPORT, 24, 10, NETWORTH_PARAMS),
+    "pm_bk_fan": Real(IMPORT, 20, 12, NETWORTH_PARAMS),
+    "pm_rk_mc": Real(IMPORT, 20, 10, NETWORTH_PARAMS),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -268,6 +277,14 @@ TAX_YEAR_WIDGETS = (
 REBALANCE_WIDGETS = ("pm_ov_actions", "pm_al_rebal")
 # The risk widgets (#1503), in their app order.
 RISK_WIDGETS = ("pm_rk_factor", "pm_rk_corr", "pm_rk_dd", "pm_rk_stress")
+# The goals and projection widgets (#1504), in their app order.
+GOAL_WIDGETS = (
+    "adv_plan_goals",
+    "adv_plan_goal_chart",
+    "adv_plan_retirement",
+    "pm_bk_fan",
+    "pm_rk_mc",
+)
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (
