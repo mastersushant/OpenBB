@@ -377,3 +377,15 @@ def test_manifest_serves_the_two_widgets_without_mock() -> None:
         assert "MOCK" not in spec["name"] and spec["type"] == "table"
         names = {p["paramName"] for p in spec["params"]}
         assert {"household_id", "account_scope", "as_of", "group_by"} <= names
+
+
+def test_no_counterpart_bucket_trades_nothing(target) -> None:
+    # 500 of an unmapped fund (no target): both targeted buckets are under,
+    # and nothing with a target is over, so there is nothing to sell.
+    publish(target)
+    add_positions(target, [*POSITIONS, (BROKER_ACCT, "XYZQ", 5, 500.0)])
+    doc = plan(target)
+    assert not trades(doc)
+    (row,) = doc["rows"]
+    assert row["action"] == "cannot propose" and "counterpart" in row["reason"]
+    assert row["amount"] == 500.0

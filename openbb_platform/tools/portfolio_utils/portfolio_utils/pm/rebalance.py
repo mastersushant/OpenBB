@@ -217,8 +217,8 @@ def _cash_first(plan: _Plan) -> None:
         plan.notes.append(f"{_money(cash)} of new cash stays unallocated")
 
 
-def _needs(plan: _Plan) -> tuple[dict[str, float], dict[str, float]]:
-    """Amounts to sell from and buy into each bucket (0 when in band)."""
+def _needs(plan: _Plan) -> tuple[dict[str, float], dict[str, float], float]:
+    """Amounts to sell from / buy into each bucket, plus any unmatched amount."""
     sells: dict[str, float] = {}
     buys: dict[str, float] = {}
     total = plan.total
@@ -233,7 +233,7 @@ def _needs(plan: _Plan) -> tuple[dict[str, float], dict[str, float]]:
         else:
             buys[group] = (tgt.target - tol) * total - value
     if not sells and not buys:
-        return {}, {}
+        return {}, {}, 0.0
     gap = sum(sells.values()) - sum(buys.values())
     # The counterpart buckets (in band) move toward their target too.
     for group, tgt in sorted(plan.targets.items()):
@@ -248,8 +248,9 @@ def _needs(plan: _Plan) -> tuple[dict[str, float], dict[str, float]]:
             gap += sells[group]
     move = min(sum(sells.values()), sum(buys.values()))
     if move <= _CENT:
-        return sells, {}
-    return _scale(sells, move), _scale(buys, move)
+        # Nothing to pair with: never sell without a buy (or the reverse).
+        return {}, {}, max(sum(sells.values()), sum(buys.values()))
+    return _scale(sells, move), _scale(buys, move), 0.0
 
 
 def _scale(needs: dict[str, float], move: float) -> dict[str, float]:
@@ -471,7 +472,11 @@ def proposal(target: Any, params: dict[str, str]) -> dict[str, Any]:
         notes=list(result.notes),
     )
     _cash_first(plan)
-    sells, buys = _needs(plan)
+    sells, buys, stuck = _needs(plan)
+    if stuck > _CENT:
+        plan.unplaced.append(
+            (stuck, "no counterpart bucket with a target to sell from or buy into")
+        )
     ctx: Any = None
     for group, wanted in sorted(sells.items()):
         need = _sell_tax_free(plan, group, wanted)
@@ -491,8 +496,6 @@ def proposal(target: Any, params: dict[str, str]) -> dict[str, Any]:
             if need > _CENT:
                 why = ", ".join(sorted(ctx.skipped)) or "no sellable taxable lot"
                 plan.unplaced.append((need, f"taxable lots skipped: {why}"))
-    if sells and not buys:
-        plan.unplaced.append((sum(sells.values()), "no underweight bucket to buy"))
     _buys(plan, buys)
     if isinstance(ctx, _TaxContext) and ctx.skipped.get("wash-sale"):
         plan.notes.append(
