@@ -164,8 +164,118 @@ def test_unmasked_account_numbers_never_stored(wizard: Wizard) -> None:
         for r in state["records"]
         if r["values"]["kind"] == "account"
     ]
-    assert "Brokerage ****1234" in labels
+    assert "Account (****1234)" in labels
     assert "99991234" not in json.dumps(state)
+
+
+SPLIT_LABELS = [
+    "Brokerage 1234-5678-9012",
+    "X 123 456 789",
+    "Acct 12.34.56.78",
+    "Acct #12/34/56/78",
+]
+
+
+def test_masking_helper_semantics() -> None:
+    from portfolio_utils.import_wizard.masking import (
+        digit_count,
+        is_masked_ok,
+        mask_label,
+    )
+
+    assert digit_count("X 123 456 789") == 9
+    assert is_masked_ok("Joint 1234") and not is_masked_ok("Joint 12345")
+    assert mask_label("Joint 1234") == "Joint 1234"
+    assert mask_label("X 123 456 789") == "Account (****6789)"
+    assert mask_label("Brokerage 1234-5678-9012") == "Account (****9012)"
+
+
+@pytest.mark.parametrize("label", SPLIT_LABELS)
+def test_separator_split_digits_masked_in_account_label(
+    wizard: Wizard, label: str
+) -> None:
+    tree = yaml.safe_load((FIX / "household_config_synthetic.yaml").read_text())
+    tree["accounts"][0]["label"] = label
+    state = upload(wizard, yaml.safe_dump(tree).encode())
+    labels = [
+        r["values"]["payload"]["label"]
+        for r in state["records"]
+        if r["values"]["kind"] == "account"
+    ]
+    assert any(x.startswith("Account (****") for x in labels)
+    assert all(owner_config.is_masked_ok(x) for x in labels)
+    assert not any(c in json.dumps(state) for c in ("1234-5678", "123 456", "12.34.56"))
+
+
+@pytest.mark.parametrize("label", SPLIT_LABELS)
+def test_separator_split_digits_masked_in_holding_map_account(
+    wizard: Wizard, label: str
+) -> None:
+    tree = yaml.safe_load((FIX / "household_config_synthetic.yaml").read_text())
+    tree["accounts"][0]["label"] = label
+    tree["holding_map"] = [{"symbol": "VTI", "account": label}]
+    state = upload(wizard, yaml.safe_dump(tree).encode())
+    maps = [
+        r["values"]["payload"].get("account")
+        for r in state["records"]
+        if r["values"]["kind"] == "holding_map"
+    ]
+    assert all(owner_config.is_masked_ok(x or "") for x in maps)
+    assert "Account (****" in json.dumps(maps)
+    assert not any(c in json.dumps(state) for c in ("1234-5678", "123 456", "12.34.56"))
+
+
+@pytest.mark.parametrize("label", SPLIT_LABELS)
+def test_label_schema_rejects_unmasked_split_digits(label: str) -> None:
+    for kind, fld in (("account", "label"), ("holding_map", "account")):
+        base = {
+            "account": {
+                "label": "ok",
+                "institution": "inst",
+                "type": "brokerage",
+                "tax_type": "taxable",
+            },
+            "holding_map": {"symbol": "VTI", "account": "ok"},
+        }[kind]
+        base[fld] = label
+        assert owner_config.check(owner_config.KIND_SCHEMAS[kind], base)
+
+
+@pytest.mark.parametrize("label", SPLIT_LABELS)
+def test_account_register_csv_masks_split_digits(wizard: Wizard, label: str) -> None:
+    csv_text = f'label,institution,type,tax_type\n"{label}",inst,brokerage,taxable\n'
+    state = upload(wizard, csv_text.encode(), "account_register_csv", "r.csv")
+    blob = json.dumps(state)
+    assert "Account (****" in blob
+    assert not any(c in blob for c in ("1234-5678", "123 456", "12.34.56"))
+
+
+def test_yaml_unhashable_key_is_quarantined_not_a_500() -> None:
+    result = validate(b"? [a, b]\n: 1\n", "c.yaml")
+    assert not result.ok and "keys" in result.reason
+    assert not validate(b"? {a: b}\n: 1\n", "c.yaml").ok
+
+
+def test_validate_catches_type_error(monkeypatch) -> None:
+    from portfolio_utils.import_wizard import validate as v
+
+    def boom(*_a, **_k):
+        raise TypeError("unhashable")
+
+    monkeypatch.setattr(v, "_validate_csv", boom)
+    assert not v.validate(b"a,b\n1,2\n", "c.csv").ok
+
+
+def test_http_unhashable_yaml_key_is_not_a_500(client: TestClient) -> None:
+    file_value = json.dumps(
+        {"name": "c.yaml", "data": base64.b64encode(b"? [a, b]\n: 1\n").decode()}
+    )
+    res = client.post(
+        "/upload",
+        json={"document": "owner:config_yaml", "file": file_value},
+        headers=AUTH,
+    )
+    assert res.status_code < 500, res.text
 
 
 # -- versions, duplicates and as_of ----------------------------------------------

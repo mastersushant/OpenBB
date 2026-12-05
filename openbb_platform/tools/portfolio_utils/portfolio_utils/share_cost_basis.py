@@ -26,14 +26,14 @@ import io
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, date
-from typing import Optional
+from datetime import date, datetime
 
 
 @dataclass
 class ShareLot:
     """Represents a single acquisition lot of shares."""
-    acquired: Optional[date] = None
+
+    acquired: date | None = None
     term: str = ""  # Short or Long
     total_gain_loss: float = 0.0
     pct_gain_loss: float = 0.0
@@ -41,9 +41,9 @@ class ShareLot:
     quantity: float = 0.0
     avg_cost_basis: float = 0.0
     cost_basis_total: float = 0.0
-    transfer_avail_date: Optional[date] = None
+    transfer_avail_date: date | None = None
     share_source: str = ""
-    grant_date: Optional[date] = None
+    grant_date: date | None = None
 
     @property
     def current_price(self) -> float:
@@ -57,6 +57,7 @@ class ShareLot:
 @dataclass
 class Portfolio:
     """Aggregated portfolio of share lots."""
+
     lots: list = field(default_factory=list)
 
     @property
@@ -121,7 +122,7 @@ def parse_percent(val: str) -> float:
         return 0.0
 
 
-def parse_date(val: str) -> Optional[date]:
+def parse_date(val: str) -> date | None:
     """Parse date strings like 'Dec-01-2025' or '2025-12-01'."""
     if not val or val.strip() in ("--", "N/A", ""):
         return None
@@ -284,7 +285,7 @@ def main():
     args = parser.parse_args()
 
     if args.file:
-        with open(args.file, "r", encoding="utf-8") as f:
+        with open(args.file, encoding="utf-8") as f:
             text = f.read()
     elif args.clipboard:
         try:

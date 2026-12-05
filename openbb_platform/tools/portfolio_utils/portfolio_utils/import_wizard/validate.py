@@ -153,7 +153,14 @@ def validate(data: bytes, filename: str, limits: Limits | None = None) -> Valida
             result = _validate_yaml(data, limits)
         else:
             result = _validate_pdf(data)
-    except (zipfile.BadZipFile, ValueError, KeyError, OSError, EOFError) as exc:
+    except (
+        zipfile.BadZipFile,
+        ValueError,
+        KeyError,
+        OSError,
+        EOFError,
+        TypeError,
+    ) as exc:
         # openpyxl/zipfile raise a variety of errors on malformed files.
         return _fail(f"unreadable or malformed file ({type(exc).__name__})", ext)
     result.ext = ext
@@ -367,12 +374,18 @@ def _validate_pdf(data: bytes) -> Validated:
     return Validated(ok=True, kind="pdf", warnings=["PDFs are kept as evidence only"])
 
 
+class _UnhashableKey(Exception):
+    """A YAML mapping key is not a plain scalar."""
+
+
 class _StrictLoader(yaml.SafeLoader):  # pylint: disable=too-many-ancestors
     """Safe loader that refuses duplicate mapping keys."""
 
     def construct_mapping(self, node: Any, deep: bool = False) -> Any:
         seen = set()
         for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                raise _UnhashableKey()
             key = self.construct_object(key_node, deep=deep)
             if key in seen:
                 raise ValueError("duplicate key")
@@ -418,12 +431,16 @@ def _validate_yaml(data: bytes, limits: Limits) -> Validated:  # noqa: PLR0911
         if reason:
             return _fail(reason)
         tree = yaml.load(text, Loader=_StrictLoader)  # noqa: S506  # nosec B506
+    except _UnhashableKey:
+        return _fail("YAML mapping keys must be plain scalars")
     except yaml.YAMLError:
         return _fail("malformed YAML")
     except RecursionError:
         return _fail("YAML nested too deeply")
     except ValueError:
         return _fail("YAML has duplicate keys")
+    except TypeError:  # defensive: e.g. an unhashable key reaching a dict
+        return _fail("YAML mapping keys must be plain scalars")
     if _has_formula(tree):
         return _fail("formula-like text (possible CSV injection)")
     return Validated(ok=True, kind="yaml", encoding="utf-8", tree=tree)

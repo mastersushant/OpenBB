@@ -17,9 +17,9 @@ NYSE/NASDAQ observed holidays:
     - Special closures (state funerals, etc.)
 """
 
+import argparse
 import os
 import sys
-import argparse
 from datetime import date, timedelta
 
 # ---------------------------------------------------------------------------
