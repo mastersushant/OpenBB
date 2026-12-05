@@ -1,0 +1,6 @@
+Run Date,Action,Symbol,Security Description,Security Type,Quantity,Price ($),Commission ($),Fees ($),Accrued Interest ($),Amount ($),Settlement Date
+ 11/20/2026,"DIVIDEND RECEIVED SYNTHETIC TOTAL MARKET ETF (STMK) (Cash)", STMK,"SYNTHETIC TOTAL MARKET ETF",Cash,0.000,,,,,15.00,
+ 11/20/2026,"LONG-TERM CAP GAIN SYNTHETIC TOTAL MARKET ETF (STMK) (Cash)", STMK,"SYNTHETIC TOTAL MARKET ETF",Cash,0.000,,,,,15.00,
+ 11/25/2026,"INTEREST EARNED SYNTHETIC MONEY MARKET (SMMKT) (Cash)", SMMKT,"SYNTHETIC MONEY MARKET",Cash,0.000,,,,,1.11,
+
+"SYNTHETIC FIXTURE: single-account history in the older column order (account comes from the wizard's label)."

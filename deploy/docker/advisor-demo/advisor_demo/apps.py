@@ -128,6 +128,12 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Fidelity history imports (#1495, AC-04): aggregates and upcoming events
+    # over the accepted account history and stock-plan exports, served by the
+    # import-wizard backend. Header context: owner, account, as-of (and, in
+    # PM, the Group-by pivot: "account" splits income per account).
+    "pm_pf_income": Real(IMPORT, 20, 10, (OWNER, ACCOUNT, SNAPSHOT, "group_by")),
+    "adv_plan_vesting": Real(IMPORT, 16, 8, (OWNER, ACCOUNT, SNAPSHOT)),
 }
 
 # The import wizard's widgets, in their Documents & Review order.

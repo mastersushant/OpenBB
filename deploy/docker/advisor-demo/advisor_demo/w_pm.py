@@ -909,21 +909,8 @@ def pm_pf_bench(_: Params) -> dict[str, Any]:
     return figure(traces, "Growth of 100")
 
 
-@widget(
-    "pm_pf_income",
-    "Income (dividends and interest)",
-    "chart",
-    20,
-    10,
-    params=CTX_PM,
-    sub=SUB,
-    desc="Monthly dividend and interest income.",
-)
-def pm_pf_income(p: Params) -> dict[str, Any]:
-    k = scale(p)
-    base = [210, 95, 480, 230, 110, 520, 240, 120, 560, 250, 125, 610]
-    trace = {"type": "bar", "x": data.MONTHS, "y": [round(v * k) for v in base]}
-    return figure([trace], "Income (USD)")
+# pm_pf_income is real since #1495 (AC-04): served by the import-wizard
+# backend from imported Fidelity account history (apps.REAL).
 
 
 # === Tax Lots & Harvesting ===================================================

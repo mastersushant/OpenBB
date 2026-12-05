@@ -1,0 +1,9 @@
+Account Number,Account Name,Symbol,Description,Date Acquired,Term,Quantity,Cost Basis Per Share,Cost Basis Total,Current Value,Total Gain/Loss Dollar
+Z99990011,Individual,STMK,SYNTHETIC TOTAL MARKET ETF,Jan-05-2025,Long,10,$250.00,"$2,500.00","$3,000.00",+$500.00
+Z99990011,Individual,STMK,SYNTHETIC TOTAL MARKET ETF,Oct-01-2026,Short,5,$310.00,"$1,550.00","$1,500.00",-$50.00
+Z99990011,Individual,SGRO,SYNTHETIC GROWTH CORP,Oct-15-2026,Short,5,$200.00,"$1,000.00","$1,050.00",+$50.00
+Z99990022,ROTH IRA,SDIV,SYNTHETIC DIVIDEND ETF,Jun-20-2026,Short,8,$100.00,--,$720.00,--
+Z99990011,Individual,Pending Activity,,,,,,,$12.00,
+
+"SYNTHETIC FIXTURE: no real account data."
+"Date downloaded Nov-30-2026 10:00 am"

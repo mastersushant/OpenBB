@@ -1,0 +1,10 @@
+Realized Gain/Loss for 01/01/2026 - 11/30/2026 (SYNTHETIC)
+
+Account Name,Account Number,Symbol(CUSIP),Security Description,Quantity,Date Acquired,Date Sold,Proceeds,Cost Basis,Short Term Gain/Loss,Long Term Gain/Loss,Wash Sale Loss Disallowed
+Individual,Z99990011,SGRO(000000001),SYNTHETIC GROWTH CORP,5,10/15/2026,11/03/2026,"$1,049.95","$1,000.00",$49.95,,
+Individual,Z99990011,SOLD(000000002),SYNTHETIC OLD CORP,10,03/01/2024,06/10/2026,$900.00,"$1,200.00",,-$300.00,
+Individual,Z99990011,SNDQ(000000003),SYNTHETIC NASDAQ ETF,4,VARIOUS,07/01/2026,$800.00,$850.00,-$50.00,,$50.00
+Individual,Z99990011,SCMP(000000004),SYNTHETIC COMPUTE INC,3,01/10/2025,02/10/2026,"$1,200.00",$900.00,,,
+Total,,,,,,,"$3,949.95","$3,950.00",-$0.05,-$300.00,$50.00
+
+"SYNTHETIC FIXTURE: no real account data. Date downloaded 11/30/2026 9:20 am"

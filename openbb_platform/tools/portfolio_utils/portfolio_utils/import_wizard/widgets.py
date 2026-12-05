@@ -20,7 +20,8 @@ from __future__ import annotations
 import html
 from typing import Any
 
-from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
+from .fidelity_history import staged_summary as history_summary
+from .importers import DOC_TYPES, FACT_TABLES, HISTORY_TABLES, INSTITUTION_LABELS
 from .service import STEPS
 
 CATEGORY = "Documents & Review"
@@ -65,9 +66,9 @@ UPLOAD_FORM = {
         },
         {
             "paramName": "account_label",
-            "label": "Account label (bank imports)",
+            "label": "Account label (bank, single-account history, stock plan)",
             "type": "text",
-            "placeholder": "e.g. Checking 1234 (only the last 4 digits are kept)",
+            "placeholder": "e.g. Checking 1234 or Stock Plan 5678 (last 4 digits kept)",
         },
         {
             "paramName": "as_of",
@@ -117,6 +118,45 @@ DECIDE_FORM = {
 
 def _col(field: str, header: str, **kw: Any) -> dict[str, Any]:
     return {"field": field, "headerName": header, **kw}
+
+
+# Header context (#1487): the advisor overlay drives these through the
+# Owner / Account / Snapshot date groups, same names as the Portfolio API.
+OWNER_PARAM = {
+    "paramName": "owner",
+    "label": "Owner",
+    "description": "Owner (Account_Owner); empty: all owners.",
+    "type": "endpoint",
+    "optionsEndpoint": "options/owners",
+    "value": "",
+    "optional": True,
+}
+ACCOUNT_PARAM = {
+    "paramName": "account",
+    "label": "Account",
+    "description": "Masked account label; empty: every account of the owner.",
+    "type": "endpoint",
+    "optionsEndpoint": "options/accounts",
+    "value": "",
+    "optional": True,
+}
+AS_OF_PARAM = {
+    "paramName": "snapshot_date",
+    "label": "As of",
+    "description": "As-of date (YYYY-MM-DD); empty: today.",
+    "type": "date",
+    "value": None,
+    "optional": True,
+}
+GROUP_BY_PARAM = {
+    "paramName": "group_by",
+    "label": "Group by",
+    "description": "account: one series per account; anything else (goal, "
+    "sleeve, tag, empty): per account type (taxable, tax-deferred, Roth, HSA).",
+    "type": "text",
+    "value": "",
+    "optional": True,
+}
 
 
 WIDGETS: dict[str, dict[str, Any]] = {
@@ -223,6 +263,53 @@ WIDGETS: dict[str, dict[str, Any]] = {
             }
         },
     },
+    # Advisor widgets over accepted Fidelity history (#1495, AC-04). They
+    # show aggregates and upcoming events, not source rows, so the AI
+    # sidebar may read them (#1489).
+    "pm_pf_income": {
+        "name": "Income (dividends and interest)",
+        "description": "Monthly dividend, interest and capital-gain-distribution "
+        "income from imported Fidelity account history, by account type (or "
+        "account). Months outside the imported history are gaps (unknown), "
+        "not zero.",
+        "category": "Portfolio Manager",
+        "subCategory": "Performance & Attribution",
+        "type": "chart",
+        "endpoint": "advisor/income/monthly",
+        "gridData": {"w": 20, "h": 10},
+        "params": [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM, GROUP_BY_PARAM],
+    },
+    "adv_plan_vesting": {
+        "name": "Vesting Schedule",
+        "description": "Upcoming RSU vests and ESPP purchases from the imported "
+        "stock-plan export: date, shares and value estimated at the last close "
+        "(from the newest positions snapshot). Unknown shares or prices stay "
+        "blank with a status.",
+        "category": "Personal Financial Advisor",
+        "subCategory": "Plans & Goals",
+        "type": "table",
+        "endpoint": "advisor/equity_comp/vesting",
+        "gridData": {"w": 16, "h": 8},
+        "params": [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM],
+        "data": {
+            "table": {
+                "showAll": True,
+                "columnsDefs": [
+                    _col("event_date", "Date"),
+                    _col("event", "Event"),
+                    _col("plan", "Plan"),
+                    _col("symbol", "Symbol"),
+                    _col("shares", "Shares", cellDataType="number"),
+                    _col("last_close", "Last close", cellDataType="number"),
+                    _col("price_date", "Price date"),
+                    _col("est_value", "Est. value (USD)", cellDataType="number"),
+                    _col("value_status", "Value"),
+                    _col("status", "Status", width=220),
+                    _col("account", "Account"),
+                ],
+            }
+        },
+    },
 }
 
 
@@ -231,7 +318,10 @@ def widgets_manifest() -> dict[str, Any]:
     out = {}
     for wid, spec in WIDGETS.items():
         entry = dict(
-            spec, category=CATEGORY, subCategory="Import", source="import-wizard"
+            spec,
+            category=spec.get("category", CATEGORY),
+            subCategory=spec.get("subCategory", "Import"),
+            source="import-wizard",
         )
         out[wid] = entry
     return out
@@ -412,7 +502,9 @@ def render_wizard(states: list[dict[str, Any]], selected: dict[str, Any] | None)
     return "".join(parts)
 
 
-def _staged_summary(values: dict[str, Any]) -> tuple[str, Any]:
+def _staged_summary(values: dict[str, Any], table: str = "") -> tuple[str, Any]:
+    if table in HISTORY_TABLES:
+        return history_summary(table, values)
     if "symbol" in values:
         text = (
             f'{values["account_name"]} · {values["symbol"]} · qty {values["quantity"]}'
@@ -444,7 +536,7 @@ def preview_rows(state: dict[str, Any] | None) -> list[dict[str, Any]]:
         ]
     rows = []
     for rec in state["records"]:
-        staged, value = _staged_summary(rec["values"])
+        staged, value = _staged_summary(rec["values"], rec.get("table", ""))
         rows.append(
             {
                 "line": rec["line"],

@@ -452,10 +452,12 @@
   "tt_validation_verdict"
  ],
  "Document Import": [
+  "adv_plan_vesting",
   "import_duplicates",
   "import_history",
   "import_preview",
   "import_quarantine",
-  "import_wizard"
+  "import_wizard",
+  "pm_pf_income"
  ]
 }

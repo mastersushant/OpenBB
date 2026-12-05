@@ -39,6 +39,10 @@ DOC_TYPES: dict[str, dict[str, str]] = {
     "fidelity": {
         "positions": "Positions (CSV/XLSX)",
         "lots": "Positions with lots (CSV/XLSX)",
+        "activity": "Account history / activity (CSV)",
+        "realized_gains": "Realized gain/loss (CSV)",
+        "unrealized_lots": "Unrealized gain/loss by lot (CSV)",
+        "stock_plan": "Stock plan: RSU vesting / ESPP purchases (CSV)",
         "statement_pdf": "Statement (PDF, evidence only)",
     },
     "bofa": {
@@ -52,7 +56,20 @@ INSTITUTION_LABELS = {"fidelity": "Fidelity", "bofa": "Bank of America"}
 
 POSITIONS_TABLE = "Portfolio_Positions"
 BANK_TABLE = "bank_transactions"
-FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE)
+# Fidelity history tables (#1495); DDL in migrate_fidelity_history.
+ACTIVITY_TABLE = "account_activity"
+REALIZED_TABLE = "realized_lots"
+OPEN_LOTS_TABLE = "open_lots"
+GRANTS_TABLE = "equity_grants"
+VESTS_TABLE = "equity_vests"
+HISTORY_TABLES = (
+    ACTIVITY_TABLE,
+    REALIZED_TABLE,
+    OPEN_LOTS_TABLE,
+    GRANTS_TABLE,
+    VESTS_TABLE,
+)
+FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE, *HISTORY_TABLES)
 
 # Flag kinds shown in the preview.
 DUPLICATE, CORRECTION, UNMAPPED, NOTE = "duplicate", "correction", "unmapped", "note"

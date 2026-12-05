@@ -16,6 +16,12 @@ Configuration (environment):
   503 (fail closed).
 * ``IMPORT_WIZARD_ALLOWED_ORIGINS`` CORS origins (comma separated).
 
+Besides the wizard's own widgets, the app serves two advisor widgets over the
+accepted Fidelity history (#1495): ``GET /advisor/income/monthly``
+(``pm_pf_income``) and ``GET /advisor/equity_comp/vesting``
+(``adv_plan_vesting``), plus their ``/options/owners`` and
+``/options/accounts`` choices. They sit behind the same token gate.
+
 No access log, and the app logs ids, states, counts and hashes only.
 """
 
@@ -35,7 +41,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import IMPORTER_VERSION
+from . import IMPORTER_VERSION, advisor_reads
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
@@ -211,6 +217,56 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     @app.get("/w/duplicates")
     def duplicates_widget() -> list[dict[str, Any]]:
         return duplicate_rows(get_wizard().store.list_states())
+
+    # -- Advisor widgets over the accepted Fidelity history (#1495) ---------
+    def read_target() -> SqlTarget:
+        return get_wizard().target
+
+    @app.get("/options/owners")
+    def owners_options() -> list[dict[str, str]]:
+        try:
+            return advisor_reads.owner_options(read_target())
+        except HTTPException:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("owner options unavailable: %s", type(exc).__name__)
+            return [{"label": "Owners unavailable", "value": ""}]
+
+    @app.get("/options/accounts")
+    def accounts_options() -> list[dict[str, str]]:
+        try:
+            return advisor_reads.account_options(read_target())
+        except HTTPException:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.warning("account options unavailable: %s", type(exc).__name__)
+            return [{"label": "Accounts unavailable", "value": ""}]
+
+    @app.get("/advisor/income/monthly")
+    def income_monthly(
+        owner: str = "",
+        account: str = "",
+        snapshot_date: str = "",
+        group_by: str = "",
+    ) -> dict[str, Any]:
+        return advisor_reads.income_monthly(
+            read_target(),
+            owner=owner.strip(),
+            account=account.strip(),
+            as_of=advisor_reads.parse_as_of(snapshot_date),
+            group_by=group_by.strip(),
+        )
+
+    @app.get("/advisor/equity_comp/vesting")
+    def equity_vesting(
+        owner: str = "", account: str = "", snapshot_date: str = ""
+    ) -> list[dict[str, Any]]:
+        return advisor_reads.vesting_schedule(
+            read_target(),
+            owner=owner.strip(),
+            account=account.strip(),
+            as_of=advisor_reads.parse_as_of(snapshot_date),
+        )
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

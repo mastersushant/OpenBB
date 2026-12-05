@@ -757,8 +757,15 @@ def test_wizard_widget_ids_exist_in_the_import_wizard_widgets_json():
     assert set(REAL_IDS[apps.IMPORT]) == set(served)
     for wid in apps.IMPORT_WIDGETS:
         assert apps.REAL[wid].backend == apps.IMPORT
+    # Every widget placed from this backend matches its served size (#1495).
+    for wid in (w for w, r in apps.REAL.items() if r.backend == apps.IMPORT):
+        assert wid in served, wid
         grid = served[wid]["gridData"]
         assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        served_params = {p["paramName"] for p in served[wid]["params"]}
+        for marker in apps.REAL[wid].params:
+            name = apps.REAL_PARAM_GROUPS.get(marker, (None, None, marker))[2]
+            assert name in served_params, (wid, name)
     # The preview stays hidden from the AI sidebar (#1488).
     assert served["import_preview"]["disableRetrievalForCopilot"] is True
     # The separate one-tab "Document Import" app is gone.
