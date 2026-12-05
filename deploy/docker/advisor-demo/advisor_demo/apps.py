@@ -242,6 +242,10 @@ REAL: dict[str, Real] = {
     "adv_tax_brackets": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
     "adv_tax_payments": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
     "adv_tax_contrib": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
+    # Report list and input manifest (#1516, AC-25 part a): ids, hashes, dates
+    # and masked labels only. The export preview and approval queue stay MOCK.
+    "adv_rep_list": Real(IMPORT, 24, 9, ("household_id",)),
+    "adv_rep_manifest": Real(IMPORT, 16, 9, (OWNER, SNAPSHOT, "household_id")),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.

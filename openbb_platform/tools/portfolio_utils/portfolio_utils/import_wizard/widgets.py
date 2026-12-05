@@ -26,6 +26,7 @@ from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .fidelity_history import staged_summary as history_summary
 from .importers import DOC_TYPES, FACT_TABLES, HISTORY_TABLES, INSTITUTION_LABELS
 from .intake_widgets import INTAKE_WIDGETS
+from .report_routes import REPORT_WIDGETS
 from .service import STEPS
 from .tax_estimate import widgets_manifest_entries as tax_year_entries
 from .tax_lots import widgets_manifest_entries as tax_widget_entries
@@ -484,6 +485,13 @@ def widgets_manifest() -> dict[str, Any]:
             source="import-wizard",
         )
         out[wid] = entry
+    # Advisor reports (#1516, part a): report list and input manifest.
+    out.update(
+        {
+            wid: dict(spec, source="import-wizard")
+            for wid, spec in REPORT_WIDGETS.items()
+        }
+    )
     # Owner configuration readouts (#1493): Portfolio Manager widgets.
     out.update(config_widget_entries())
     # Bucket rollup views (#1500, AC-09): Portfolio Manager widgets.

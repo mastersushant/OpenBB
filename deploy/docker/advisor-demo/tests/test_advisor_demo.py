@@ -996,6 +996,25 @@ def test_intake_register_widgets_are_real_and_match_their_backend():
     assert "adv_doc_duplicates" not in apps.REAL
 
 
+def test_report_list_and_manifest_are_real_and_match_their_backend():
+    """AC-25 part a (#1516): list and manifest real; preview and approvals MOCK."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    for wid in ("adv_rep_list", "adv_rep_manifest"):
+        assert wid not in REGISTRY, wid
+        assert apps.REAL[wid].backend == apps.IMPORT
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        assert not served[wid]["name"].startswith("MOCK"), wid
+        assert wid in apps.placed_ids()
+    for wid in ("adv_rep_preview", "adv_rep_approvals"):
+        assert wid in REGISTRY and wid not in apps.REAL, wid
+
+
+
 def test_goal_widgets_are_real_and_follow_the_header(client):
     """#1504 (AC-13): goals, progress and projections are real (not advice)."""
     sys.path.insert(0, str(IMPORT_WIZARD_PKG))
