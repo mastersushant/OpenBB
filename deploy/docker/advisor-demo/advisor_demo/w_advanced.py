@@ -1299,37 +1299,8 @@ def bt_verdicts(_: Params) -> list[dict[str, Any]]:
     ]
 
 
-@widget(
-    "bt_regime",
-    "Regime Indicators",
-    "chart",
-    24,
-    9,
-    params=ADV,
-    sub="Backtesting",
-    desc="Volatility and trend regime over time.",
-)
-def bt_regime(_: Params) -> dict[str, Any]:
-    return figure(
-        [
-            {
-                "type": "scatter",
-                "x": data.MONTHS,
-                "y": [14, 15, 19, 22, 18, 16, 15, 17, 21, 18, 16, 15],
-                "name": "Realized vol %",
-            },
-            {
-                "type": "scatter",
-                "x": data.MONTHS,
-                "y": [1, 1, 0, -1, 0, 1, 1, 1, 0, 1, 1, 1],
-                "name": "Trend regime (+1/0/-1)",
-                "yaxis": "y2",
-                "line": {"shape": "hv"},
-            },
-        ],
-        "Regimes",
-        yaxis2={"overlaying": "y", "side": "right", "range": [-1.5, 1.5]},
-    )
+# bt_regime is real since #1508: the OpenBB Platform regime history
+# (regime_history_fmp_cached_obb), placed by apps.py.
 
 
 @widget(

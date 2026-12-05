@@ -35,6 +35,7 @@ from openbb_fmp_cached.models.search_endpoints import (
     _DateRangeQueryParams,
     _SearchFetcherBase,
 )
+from openbb_fmp_cached.utils import trading_days
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +48,13 @@ logger = logging.getLogger(__name__)
 class _DateQueryParams(QueryParams):
     """Query params for endpoints keyed by ``date=YYYY-MM-DD``."""
 
-    date: str = Field(description="ISO date (YYYY-MM-DD) — must be a market weekday.")
+    date: str | None = Field(
+        default=None,
+        description=(
+            "ISO date (YYYY-MM-DD), a market weekday. Defaults to the latest "
+            "trading day that has a snapshot."
+        ),
+    )
 
 
 class _SectorQueryParams(QueryParams):
@@ -178,6 +185,34 @@ class FMPCachedHistoricalIndustryPeData(Data):
 _HIST_ALIASES = {"averageChange": "average_change"}
 
 
+# FMP has no snapshot for a session until it closes, so a request without a
+# date walks back from the latest trading day to the newest session that has
+# one, at most this many sessions (#1508). An explicit date is never changed.
+SNAPSHOT_WALKBACK_SESSIONS = 5
+
+
+async def _fetch_snapshot(
+    fetcher: Any, query: _DateQueryParams, credentials: dict[str, str] | None
+) -> list[dict]:
+    """Fetch a date snapshot; without a date, the latest session that has one."""
+    # pylint: disable=protected-access
+    if query.date:
+        return await fetcher._fetch_query(query, credentials)
+    day = trading_days.latest_trading_day()
+    for _ in range(SNAPSHOT_WALKBACK_SESSIONS):
+        dated = query.model_copy(update={"date": day.isoformat()})
+        rows = await fetcher._fetch_query(dated, credentials)
+        if rows:
+            return rows
+        day = trading_days.previous_trading_day(day)
+    logger.warning(
+        "%s: no snapshot in the last %d sessions",
+        fetcher._path,
+        SNAPSHOT_WALKBACK_SESSIONS,
+    )
+    return []
+
+
 # ---------------------------------------------------------------------------
 # Fetchers — 4 date-snapshot + 4 historical
 # ---------------------------------------------------------------------------
@@ -205,8 +240,8 @@ class FMPCachedSectorPerformanceSnapshotFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedSectorPerformanceSnapshotFetcher._fetch_query(
-            query, credentials
+        return await _fetch_snapshot(
+            FMPCachedSectorPerformanceSnapshotFetcher, query, credentials
         )
 
     @staticmethod
@@ -241,8 +276,8 @@ class FMPCachedIndustryPerformanceSnapshotFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedIndustryPerformanceSnapshotFetcher._fetch_query(
-            query, credentials
+        return await _fetch_snapshot(
+            FMPCachedIndustryPerformanceSnapshotFetcher, query, credentials
         )
 
     @staticmethod
@@ -275,7 +310,9 @@ class FMPCachedSectorPeSnapshotFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedSectorPeSnapshotFetcher._fetch_query(query, credentials)
+        return await _fetch_snapshot(
+            FMPCachedSectorPeSnapshotFetcher, query, credentials
+        )
 
     @staticmethod
     def transform_data(
@@ -307,7 +344,9 @@ class FMPCachedIndustryPeSnapshotFetcher(
         **kwargs: Any,
     ) -> list[dict]:
         """Live pass-through fetch."""
-        return await FMPCachedIndustryPeSnapshotFetcher._fetch_query(query, credentials)
+        return await _fetch_snapshot(
+            FMPCachedIndustryPeSnapshotFetcher, query, credentials
+        )
 
     @staticmethod
     def transform_data(

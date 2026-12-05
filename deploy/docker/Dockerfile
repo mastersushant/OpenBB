@@ -47,6 +47,7 @@ RUN pip install --upgrade pip setuptools wheel \
         ./openbb_platform/extensions/news \
         ./openbb_platform/extensions/regulators \
         ./openbb_platform/extensions/technical \
+        ./openbb_platform/extensions/regime \
         ./openbb_platform/tools/portfolio_utils
 # Report (do not fail on) metadata conflicts between local packages.
 RUN pip check || true

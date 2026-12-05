@@ -187,6 +187,13 @@ REAL.update(
         "index_constituents_fmp_cached_obb": Real(
             OPENBB, 20, 12, state={"params": {"symbol": "sp500"}}
         ),
+        # Trading Intelligence market overview (#1508, AC-17). The sector
+        # snapshot defaults to the latest trading day that has one; breadth
+        # (cached EOD bars only) and the regime history follow the header's
+        # as-of by name.
+        "fmp_cached_sector_performance_snapshot_fmp_cached_obb": Real(OPENBB, 20, 9),
+        "fmp_cached_market_breadth_custom_obb": Real(OPENBB, 20, 9, ("as_of",)),
+        "regime_history_fmp_cached_obb": Real(OPENBB, 20, 9, ("as_of",)),
         "pi_charting": Real(PI, 40, 12, TICKER),
         "pi_risk_vol_chart": Real(PI, 24, 8),
         "tt_export_button": Real(PI, 10, 4),
@@ -201,6 +208,10 @@ UNMAPPED_REAL.update(
         "equity_discovery_active_fmp_cached_obb": "no context params",
         "equity_calendar_earnings_fmp_cached_obb": "date range (no header field)",
         "index_constituents_fmp_cached_obb": "index fixed to sp500 in the layout",
+        "fmp_cached_sector_performance_snapshot_fmp_cached_obb": (
+            "snapshot `date` (the header as-of has another name); it defaults "
+            "to the latest trading day"
+        ),
         "pi_risk_vol_chart": UNMAPPED_REAL["pi_risk_dashboard"],
         "tt_export_button": "no params",
         "tt_execute_paper_status": "no params",
@@ -405,13 +416,13 @@ TRADING = App(
             [
                 CTX_BAR,
                 "equity_price_quote_fmp_cached_obb",
-                "ti_mkt_heat",
+                "fmp_cached_sector_performance_snapshot_fmp_cached_obb",
                 "equity_discovery_gainers_fmp_cached_obb",
                 "equity_discovery_losers_fmp_cached_obb",
-                "ti_mkt_breadth",
+                "fmp_cached_market_breadth_custom_obb",
                 "equity_discovery_active_fmp_cached_obb",
                 "equity_calendar_earnings_fmp_cached_obb",
-                "ti_mkt_regime",
+                "regime_history_fmp_cached_obb",
                 NAV,
             ],
         ),
@@ -485,7 +496,7 @@ TRADING = App(
                 "tt_tuning_report",
                 "bt_walkforward",
                 "bt_cpcv",
-                "bt_regime",
+                "regime_history_fmp_cached_obb",
                 "bt_nautilus",
             ],
         ),

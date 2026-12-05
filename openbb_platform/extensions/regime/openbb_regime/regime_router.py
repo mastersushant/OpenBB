@@ -35,14 +35,14 @@ exported for direct import.
 # from __future__ import annotations  # removed: breaks FastAPI OBBject resolution (#824)
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Optional
+from datetime import date, datetime, timedelta, timezone
 
 from openbb_core.app.model.example import APIEx
 from openbb_core.app.model.obbject import OBBject
 from openbb_core.app.router import Router
 
 from openbb_regime.detector import MarketRegime, detect_market_regime
+from openbb_regime.history import MAX_SESSIONS, regime_history, unavailable_row
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +111,11 @@ def about() -> OBBject:
     ],
 )
 def detect(
-    as_of: Optional[str] = None,
+    as_of: str | None = None,
     lookback_days: int = _DEFAULT_FETCH_DAYS,
     spy_symbol: str = _DEFAULT_SPY_SYMBOL,
     vix_symbol: str = _DEFAULT_VIX_SYMBOL,
-    provider: Optional[str] = _DEFAULT_PROVIDER,
+    provider: str | None = _DEFAULT_PROVIDER,
 ) -> OBBject:
     """Detect the current MarketRegime from SPY + VIX daily bars.
 
@@ -266,7 +266,7 @@ def detect(
 def _unknown_result(
     *,
     reason: str,
-    as_of: Optional[str],
+    as_of: str | None,
     error: str,
     spy_symbol: str,
     vix_symbol: str,
@@ -287,3 +287,78 @@ def _unknown_result(
             "vix_symbol": vix_symbol,
         }
     )
+
+
+_DEFAULT_HISTORY_SESSIONS: int = 20
+
+
+@router.command(
+    methods=["GET"],
+    examples=[
+        APIEx(description="Regime over the last 20 sessions", parameters={}),
+        APIEx(
+            description="One year of regime history to a date",
+            parameters={"as_of": "2026-07-17", "sessions": 252},
+        ),
+    ],
+    widget_config={
+        "name": "Market Regime History",
+        "description": (
+            "Market regime per session (newest first) with its inputs: SPY "
+            "close, its 200-day average and the gap between them, and the VIX "
+            "close. 'regime' applies the detector's 3-day hysteresis; "
+            "'daily_signal' is that day's raw classification. status is ok, "
+            "unknown (not enough history), stale or unavailable."
+        ),
+        "category": "Analysis",
+        "subCategory": "Regime",
+        "refetchInterval": False,
+        "gridData": {"w": 20, "h": 9},
+    },
+)
+def history(
+    as_of: date | None = None,
+    sessions: int = _DEFAULT_HISTORY_SESSIONS,
+    provider: str | None = _DEFAULT_PROVIDER,
+) -> OBBject:
+    """Market regime per session up to ``as_of``, with the classifier's inputs.
+
+    Parameters
+    ----------
+    as_of : date, optional
+        Last session to show. Defaults to today.
+    sessions : int, default 20
+        Sessions to show, newest first (1 to 520).
+    provider : str, optional
+        OpenBB data provider for the SPY and VIX bars (default fmp_cached).
+
+    Returns
+    -------
+    OBBject
+        One row per session: date, regime, daily_signal, spy_close,
+        spy_sma200, spy_vs_sma200_pct, vix_close, status and note. When the
+        bars cannot be fetched, a single ``unavailable`` row with no values.
+    """
+    from openbb import obb  # pylint: disable=import-outside-toplevel
+
+    end = as_of or datetime.now(tz=timezone.utc).date()
+    sessions = max(1, min(int(sessions), MAX_SESSIONS))
+    # 200-day SMA + 33-day walk-back + the sessions shown, in calendar days.
+    start = end - timedelta(days=_DEFAULT_FETCH_DAYS + int(sessions * 1.5))
+    fetch_kwargs = {"start_date": start.isoformat(), "end_date": end.isoformat()}
+    if provider is not None:
+        fetch_kwargs["provider"] = provider
+    try:
+        spy_df = obb.equity.price.historical(
+            symbol=_DEFAULT_SPY_SYMBOL, **fetch_kwargs
+        ).to_df()
+        vix_df = obb.index.price.historical(
+            symbol=_DEFAULT_VIX_SYMBOL, **fetch_kwargs
+        ).to_df()
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning(
+            "regime.history: bar fetch failed (%s) — returning unavailable",
+            type(exc).__name__,
+        )
+        return OBBject(results=[unavailable_row(end, "SPY or VIX bars unavailable")])
+    return OBBject(results=regime_history(spy_df, vix_df, sessions=sessions, as_of=end))

@@ -77,6 +77,10 @@ def test_snapshot_and_history_queries_keep_real_filters(model, argument, value):
     fetcher = fmp_cached_provider.fetcher_dict[model]
     query = fetcher.transform_query({argument: value})
     assert getattr(query, argument) == value
+    if argument == "date":
+        # Snapshots default to the latest trading day (#1508).
+        assert fetcher.transform_query({}).date is None
+        return
     with pytest.raises(ValidationError):
         fetcher.transform_query({})
 
