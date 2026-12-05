@@ -866,8 +866,7 @@
         "source_evidence": [
           "openbb_platform/extensions/portfolio/openbb_portfolio/advisor_cashflow.py",
           "openbb_platform/extensions/portfolio_intel/openbb_portfolio_intel/widget_backend/widgets_endpoints.py",
-          "openbb_platform/extensions/portfolio/tests/test_advisor_cashflow_1497.py",
-          "openbb_platform/extensions/portfolio_intel/tests/unit/test_account_scope_1494.py"
+          "openbb_platform/extensions/mcp_server/tests/app/test_intelligence_dispositions.py"
         ],
         "review_triggers": ["advisor route added", "selector helper changed", "privacy disposition changed", "admitted profile changed"],
         "implementation_state": "implemented_product"
