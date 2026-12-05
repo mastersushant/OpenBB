@@ -46,6 +46,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from portfolio_utils.pm.widgets import render as pm_render
 
 from . import IMPORTER_VERSION, advisor_accounts, advisor_reads, networth, tax_lots
+from .cli_api import register as register_cli_api
 from .config_widgets import readout
 from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
@@ -433,6 +434,7 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
         )
 
     register_intake(app, get_wizard)
+    register_cli_api(app, get_wizard)
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

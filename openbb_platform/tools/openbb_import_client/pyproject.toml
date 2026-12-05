@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openbb-import-client"
+version = "0.1.0"
+description = "openbb-import: script the document import wizard over its HTTPS gateway (#1519)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Rashmi Jain" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+openbb-import = "openbb_import_client.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["openbb_import_client*"]
+exclude = ["tests*"]
