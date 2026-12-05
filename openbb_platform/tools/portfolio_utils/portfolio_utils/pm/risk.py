@@ -19,19 +19,28 @@ view                   widget          output
 
 Method: a constant-weight historical simulation. Each basket (a bucket, or the
 Total) holds its CURRENT holdings at their current market-value weights,
-rebalanced daily, over the trading days that every priced member shares. Cash
-(``CASH`` / bank balances) is flat. This is the risk of today's mix, not the
-realized history of the account (that needs ``fetch_position_history``).
+rebalanced daily. Returns are price returns from split-adjusted closes
+(``splits_only``), excluding dividends; a symbol with only other adjustment
+types is treated as missing. Every included symbol's returns are computed
+between the close dates that ALL included symbols share (a day one symbol lacks
+folds into the next return of every symbol). Cash (``CASH`` / bank balances)
+is flat. This is the risk of today's mix, not the realized history of the
+account (that needs ``fetch_position_history``).
 
 Every series carries a ``status``:
 
 * ``ok``: every holding with a known value is priced (or is cash);
-* ``partial``: computed, but some holdings are excluded (no prices, too short
-  a history, unknown value); ``reason`` counts them and ``covered_weight`` is
-  the share of the basket's known value that is included;
+* ``partial``: computed, but some holdings are excluded (no prices, only
+  unadjusted prices, too short a history, unknown value); ``reason`` counts
+  them and ``covered_weight`` is the share of the basket's known value that is
+  included;
 * ``unknown``: nothing to compute on (no priced holding, or fewer than
   :data:`MIN_RETURNS` overlapping daily returns); values are null, never 0;
 * ``unavailable``: the price store is not configured or could not be read.
+
+The document is ``stale`` when the last shared close is more than
+:data:`STALE_DAYS` calendar days before ``as_of``; ``prices_end`` (also in the
+chart titles) is that last close.
 
 Bucket labels are masked (:func:`rollup.mask_label`); logs carry counts only.
 Factor exposures (``pm_rk_factor``) and stress scenarios (``pm_rk_stress``)
@@ -43,7 +52,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Protocol
@@ -54,12 +63,14 @@ LOG = logging.getLogger("portfolio_utils.pm")
 
 LOOKBACK_DAYS = 365
 MIN_RETURNS = 60  # fewer overlapping daily returns: unknown
+STALE_DAYS = 5  # last shared close older than this (calendar days): stale
 TOP_HOLDINGS = 12  # holdings on the holding-level correlation matrix
 TOTAL = "Total"
 LEVELS = ("bucket", "holding")
 VIEWS = ("risk_correlation", "risk_drawdown", "risk_summary")
-STATUS_ORDER = ("ok", "partial", "unknown", "unavailable")
-PREFERRED_ADJUSTMENT = "splits_only"
+STATUS_ORDER = ("ok", "partial", "stale", "unknown", "unavailable")
+ADJUSTMENT = "splits_only"
+PRICE_BASIS = "price return (split-adjusted, excl. dividends)"
 
 Closes = dict[str, list[tuple[str, float]]]
 
@@ -74,17 +85,20 @@ class PriceData(Protocol):  # pylint: disable=too-few-public-methods
 class SqlPriceData:  # pylint: disable=too-few-public-methods
     """Read-only fmp_cached reader for ``equity_historical`` daily closes.
 
-    Valid, non-filled ``1d`` rows only. One adjustment type per symbol:
-    ``splits_only`` when present, else the one with the most rows (never a
-    mix, which would put jumps in the series).
+    Valid, non-filled ``1d`` rows with ``adjustment_type = 'splits_only'``
+    only. A symbol that has rows of other adjustment types but no
+    ``splits_only`` rows is omitted and listed in :attr:`unadjusted` (an
+    unadjusted series would show a split as a crash).
     """
 
     def __init__(self, target: Any) -> None:
         self.target = target
+        self.unadjusted: set[str] = set()
 
     def closes(self, symbols: list[str], start: str, end: str) -> Closes:
         """Return the daily closes of ``symbols`` between ``start`` and ``end``."""
-        by: dict[str, dict[str, dict[str, float]]] = {}
+        by: dict[str, dict[str, float]] = {}
+        other: set[str] = set()
         for at in range(0, len(symbols), 500):
             chunk = symbols[at : at + 500]
             marks = ", ".join(["%s"] * len(chunk))
@@ -100,25 +114,15 @@ class SqlPriceData:  # pylint: disable=too-few-public-methods
                     (*chunk, start, end),
                 )
                 for sym, day, close, adj in cur.fetchall():
+                    if str(adj) != ADJUSTMENT:
+                        other.add(str(sym))
+                        continue
                     key = day.isoformat() if isinstance(day, date) else str(day)[:10]
-                    by.setdefault(str(sym), {}).setdefault(str(adj), {})[key] = float(
-                        close
-                    )
+                    by.setdefault(str(sym), {})[key] = float(close)
             finally:
                 conn.close()
-        out: Closes = {}
-        for sym, kinds in by.items():
-            pick = (
-                PREFERRED_ADJUSTMENT
-                if PREFERRED_ADJUSTMENT in kinds
-                else max(sorted(kinds), key=_counter(kinds))
-            )
-            out[sym] = sorted(kinds[pick].items())
-        return out
-
-
-def _counter(kinds: dict[str, dict[str, float]]) -> Callable[[str], int]:
-    return lambda k: len(kinds[k])
+        self.unadjusted = other - set(by)
+        return {sym: sorted(days.items()) for sym, days in by.items()}
 
 
 def price_data_from_env() -> PriceData | None:
@@ -198,6 +202,35 @@ def daily_returns(closes: list[tuple[str, float]]) -> tuple[dict[str, float], di
     return rets, prev_of
 
 
+def aligned_returns(
+    closes: Closes, symbols: Iterable[str], min_returns: int = MIN_RETURNS
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, str]]]:
+    """Daily returns per symbol between the close dates every included symbol has.
+
+    A symbol is included when its own series has at least ``min_returns``
+    returns. Included symbols' returns run between consecutive SHARED close
+    dates, so a day one symbol lacks folds into the next return of every
+    symbol instead of silently dropping the others' move on that day. Excluded
+    symbols keep their own (too short) series, which is only counted.
+    """
+    valid = {
+        s: [(d, c) for d, c in closes.get(s) or [] if c is not None and c > 0]
+        for s in symbols
+    }
+    included = [s for s, rows in valid.items() if len(rows) - 1 >= min_returns]
+    shared = (
+        set.intersection(*({d for d, _ in valid[s]} for s in included))
+        if included
+        else set()
+    )
+    rets: dict[str, dict[str, float]] = {}
+    prev: dict[str, dict[str, str]] = {}
+    for sym, rows in valid.items():
+        keep = [(d, c) for d, c in rows if d in shared] if sym in included else rows
+        rets[sym], prev[sym] = daily_returns(keep)
+    return rets, prev
+
+
 # -- baskets ---------------------------------------------------------------------------
 def _is_cash(h: Holding) -> bool:
     return h.symbol == CASH_SYMBOL or h.source == "bank"
@@ -254,6 +287,7 @@ class Market:
     prev_of: dict[str, dict[str, str]]
     status: str = "ok"
     reason: str = ""
+    unadjusted: set[str] = field(default_factory=set)  # only non-split-adjusted
 
 
 def basket(  # pylint: disable=too-many-locals
@@ -272,6 +306,7 @@ def basket(  # pylint: disable=too-many-locals
         h for h in members if h.value is not None and h.value > 0 and not _is_cash(h)
     ]
     missing = [h for h in priced if not market.returns.get(h.symbol)]
+    unadjusted = [h for h in missing if h.symbol in market.unadjusted]
     short = [
         h
         for h in priced
@@ -279,7 +314,19 @@ def basket(  # pylint: disable=too-many-locals
     ]
     covered = [h for h in priced if h not in missing and h not in short]
     notes = [
-        _plural(len(missing), "holding without prices") if missing else "",
+        (
+            _plural(len(missing) - len(unadjusted), "holding without prices")
+            if len(missing) > len(unadjusted)
+            else ""
+        ),
+        (
+            _plural(
+                len(unadjusted),
+                f"holding with only unadjusted prices (no {ADJUSTMENT})",
+            )
+            if unadjusted
+            else ""
+        ),
         (
             _plural(
                 len(short),
@@ -335,10 +382,8 @@ def _market(prices: PriceData | None, symbols: list[str], start: str, end: str):
         return Market(
             {}, {}, "unavailable", f"price read failed ({type(exc).__name__})"
         )
-    rets, prev = {}, {}
-    for sym in symbols:
-        rets[sym], prev[sym] = daily_returns(closes.get(sym) or [])
-    return Market(rets, prev)
+    rets, prev = aligned_returns(closes, symbols)
+    return Market(rets, prev, unadjusted=set(getattr(prices, "unadjusted", ())))
 
 
 def _corr(a: dict[str, float], b: dict[str, float]) -> tuple[float | None, int]:
@@ -371,6 +416,8 @@ def _holdings(result: Rollup, market: Market) -> list[tuple[str, Series]]:
         rets = market.returns.get(sym) or {}
         if market.status != "ok":
             series = Series(sym, market.status, market.reason)
+        elif sym in market.unadjusted:
+            series = Series(sym, "unknown", f"only unadjusted prices (no {ADJUSTMENT})")
         elif len(rets) < MIN_RETURNS:
             series = Series(sym, "unknown", f"{len(rets)} daily returns")
         else:
@@ -418,7 +465,19 @@ def analyse(
             )
             pairs.append({"a": la, "b": lb, "correlation": corr, "observations": n})
     pairs.sort(key=lambda p: (p["correlation"] is None, -abs(p["correlation"] or 0.0)))
-    status = _worst(s.status for _, s in series)
+    statuses = [s.status for _, s in series]
+    reason = total.reason
+    prices_end = total.dates[-1] if total.known else None
+    lag = (
+        (date.fromisoformat(end) - date.fromisoformat(prices_end)).days
+        if prices_end
+        else 0
+    )
+    if lag > STALE_DAYS:
+        statuses.append("stale")
+        why = f"prices end {prices_end}, {lag} days before {end}"
+        reason = "; ".join(x for x in (why, reason) if x)
+    status = _worst(statuses)
     LOG.info(
         "pm risk %s/%s: %d series (%d unknown, %d partial), %d of %d symbols priced",
         result.group_by,
@@ -432,11 +491,12 @@ def analyse(
     return {
         "as_of": end,
         "window_start": start,
+        "prices_end": prices_end,
         "group_by": result.group_by,
         "level": level,
-        "method": "current weights, daily rebalanced, 1y daily closes",
+        "method": f"current weights, daily rebalanced, 1y daily closes, {PRICE_BASIS}",
         "status": status,
-        "reason": total.reason,
+        "reason": reason,
         "positions_as_of": result.positions_as_of,
         "positions_status": result.status,
         "config_version": result.config_version,
@@ -451,7 +511,11 @@ def analyse(
 def _title(text: str, doc: dict[str, Any]) -> dict[str, Any]:
     status = doc["status"]
     why = f": {doc['reason']}" if status != "ok" and doc["reason"] else ""
-    return {"text": f"{text} · {doc['window_start']} to {doc['as_of']} · {status}{why}"}
+    last = doc["prices_end"] or doc["as_of"]
+    return {
+        "text": f"{text} · {PRICE_BASIS} · {doc['window_start']} to {last}"
+        f" · {status}{why}"
+    }
 
 
 def _correlation_figure(doc: dict[str, Any]) -> dict[str, Any]:

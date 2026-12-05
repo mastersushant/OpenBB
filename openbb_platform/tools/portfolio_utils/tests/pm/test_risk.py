@@ -30,7 +30,7 @@ from portfolio_utils.pm.widgets import RISK_WIDGETS
 
 from .test_drift import AS_OF, AUTH, SNAPSHOT, TOKEN, add_positions, publish
 
-START = date(2025, 7, 1)
+START = date(2025, 7, 15)  # 251 weekdays end on 2026-06-30, the day before AS_OF
 
 
 def _days(n: int, start: date = START) -> list[str]:
@@ -245,6 +245,48 @@ def test_no_price_reader_is_unavailable() -> None:
     assert outage["status"] == "unavailable" and "ConnectionError" in outage["reason"]
 
 
+def test_returns_use_the_close_dates_every_symbol_shares() -> None:
+    """B has no d3 close: both series get one d2->d4 return, A's d3 move kept."""
+    d = _days(5)
+    closes = {
+        "A": list(zip(d, [100.0, 110.0, 99.0, 121.0, 133.1])),
+        "B": [(d[0], 50.0), (d[1], 50.0), (d[3], 55.0), (d[4], 55.0)],
+    }
+    rets, prev = risk.aligned_returns(closes, ["A", "B"], min_returns=1)
+    assert set(rets["A"]) == set(rets["B"]) == {d[1], d[3], d[4]}
+    assert rets["A"][d[3]] == pytest.approx(121.0 / 110.0 - 1.0)
+    assert rets["B"][d[3]] == pytest.approx(0.10)
+    assert prev["A"][d[3]] == prev["B"][d[3]] == d[1]
+
+
+def test_a_missing_day_does_not_drop_the_other_symbols_move() -> None:
+    prices = _stub()  # AAA and BBB have identical returns
+    gap = prices.series["BBB"][100][0]
+    prices.series["BBB"] = [r for r in prices.series["BBB"] if r[0] != gap]
+    doc = risk.analyse(_result(), prices, AS_OF, level="holding")
+    got = {frozenset((p["a"], p["b"])): p["correlation"] for p in doc["correlations"]}
+    assert got[frozenset(("AAA", "BBB"))] == pytest.approx(1.0, abs=1e-9)
+    assert doc["drawdowns"][risk.TOTAL]["observations"] == 249
+
+
+def test_old_prices_are_stale_and_the_title_shows_the_last_date() -> None:
+    assert "stale" in risk.STATUS_ORDER
+    prices = _stub()
+    for sym in prices.series:
+        prices.series[sym] = prices.series[sym][:-10]  # two weeks old
+    last = prices.series["AAA"][-1][0]
+    doc = risk.analyse(_result(), prices, AS_OF)
+    assert doc["status"] == "stale" and last in doc["reason"]
+    assert doc["prices_end"] == last
+    for view in ("risk_drawdown", "risk_correlation"):
+        title = risk.render_result(_result(), view, {}, prices)["layout"]["title"]
+        assert f"to {last} ·" in title["text"] and f"to {AS_OF}" not in title["text"]
+        assert "stale" in title["text"]
+    # 2026-06-30 is the last close: 5 calendar days later is still fresh.
+    assert risk.analyse(_result(), _stub(), "2026-07-05")["status"] == "ok"
+    assert risk.analyse(_result(), _stub(), "2026-07-06")["status"] == "stale"
+
+
 def test_window_ends_at_as_of() -> None:
     prices = _stub()
     risk.analyse(_result(), prices, AS_OF)
@@ -289,14 +331,8 @@ def test_logs_carry_counts_only(caplog) -> None:
 
 
 # -- fmp_cached reader -------------------------------------------------------------------
-def test_sql_price_reader_prefers_splits_only_and_skips_fills(tmp_path: Path) -> None:
+def test_sql_price_reader_uses_splits_only_and_skips_fills(tmp_path: Path) -> None:
     path = tmp_path / "fmp.sqlite"
-    conn = sqlite3.connect(path)
-    conn.execute(
-        "CREATE TABLE equity_historical (symbol TEXT, date TEXT, close REAL, "
-        "interval_type TEXT, adjustment_type TEXT, is_filled INTEGER, "
-        "is_valid INTEGER)"
-    )
     rows = [
         ("AAA", "2026-01-02", 10.0, "1d", "splits_only", 0, 1),
         ("AAA", "2026-01-02", 9.0, "1d", "dividends", 0, 1),
@@ -305,19 +341,50 @@ def test_sql_price_reader_prefers_splits_only_and_skips_fills(tmp_path: Path) ->
         ("AAA", "2026-01-06", 13.0, "1h", "splits_only", 0, 1),  # intraday
         ("AAA", "2026-01-07", 14.0, "1d", "splits_only", 0, 1),
         ("AAA", "2025-01-07", 1.0, "1d", "splits_only", 0, 1),  # out of window
-        ("BBB", "2026-01-02", 20.0, "1d", "dividends", 0, 1),
+        ("BBB", "2026-01-02", 20.0, "1d", "dividends", 0, 1),  # no splits_only
     ]
+    reader = _sql_reader(path, rows)
+    got = reader.closes(["AAA", "BBB", "ZZZ"], "2026-01-01", "2026-01-31")
+    assert got == {"AAA": [("2026-01-02", 10.0), ("2026-01-07", 14.0)]}
+    assert reader.unadjusted == {"BBB"}
+
+
+def _sql_reader(path: Path, rows: list[tuple]) -> risk.SqlPriceData:
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE equity_historical (symbol TEXT, date TEXT, close REAL, "
+        "interval_type TEXT, adjustment_type TEXT, is_filled INTEGER, "
+        "is_valid INTEGER)"
+    )
     conn.executemany("INSERT INTO equity_historical VALUES (?,?,?,?,?,?,?)", rows)
     conn.commit()
     conn.close()
-    reader = risk.SqlPriceData(
-        SqlTarget("fmp", lambda: sqlite3.connect(path), "sqlite")
+    return risk.SqlPriceData(SqlTarget("fmp", lambda: sqlite3.connect(path), "sqlite"))
+
+
+def test_unadjusted_only_symbol_is_missing_not_a_split_crash(tmp_path: Path) -> None:
+    stub = _stub()
+    rows = [
+        (sym, d, c, "1d", "splits_only", 0, 1)
+        for sym in ("AAA", "CCC")
+        for d, c in stub.series[sym]
+    ]
+    # BBB only has unadjusted closes, with a 2:1 split halfway through.
+    rows += [
+        ("BBB", d, c / (2.0 if i >= 125 else 1.0), "1d", "unadjusted", 0, 1)
+        for i, (d, c) in enumerate(stub.series["BBB"])
+    ]
+    reader = _sql_reader(tmp_path / "fmp.sqlite", rows)
+    doc = risk.analyse(_result(), reader, AS_OF)
+    growth = doc["drawdowns"]["Growth"]
+    assert growth["status"] == "partial"
+    assert "1 holding with only unadjusted prices" in growth["reason"]
+    assert growth["covered_weight"] == pytest.approx(0.6)
+    assert doc["method"].endswith("price return (split-adjusted, excl. dividends)")
+    fig = risk.render_result(_result(), "risk_drawdown", {}, reader)
+    assert "price return (split-adjusted, excl. dividends)" in (
+        fig["layout"]["title"]["text"]
     )
-    got = reader.closes(["AAA", "BBB", "ZZZ"], "2026-01-01", "2026-01-31")
-    assert got == {
-        "AAA": [("2026-01-02", 10.0), ("2026-01-07", 14.0)],
-        "BBB": [("2026-01-02", 20.0)],
-    }
 
 
 # -- HTTP and manifest ----------------------------------------------------------------
