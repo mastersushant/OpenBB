@@ -1713,22 +1713,3 @@ def set_backup(_: Params) -> list[dict[str, Any]]:
             "state": "🟢 ok",
         },
     ]
-
-
-@widget(
-    "adv_set_cache",
-    "Data-Cache Health",
-    "metric",
-    40,
-    5,
-    sub="Settings & Health",
-    desc="Market-data cache freshness and coverage for held symbols.",
-)
-def set_cache(_: Params) -> list[dict[str, Any]]:
-    return [
-        metric("Held symbols priced", "11 / 11"),
-        metric("Quotes age", "6 min"),
-        metric("EOD coverage", "100%"),
-        metric("Fundamentals age", "2 days"),
-        metric("Failed refreshes (24h)", 0),
-    ]

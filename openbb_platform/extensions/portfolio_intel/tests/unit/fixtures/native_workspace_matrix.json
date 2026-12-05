@@ -3,12 +3,12 @@
   "summary": {
     "apps": 3,
     "placements": 96,
-    "widgets": 61,
+    "widgets": 70,
     "types": {
-      "chart": 14,
-      "markdown": 14,
-      "metric": 4,
-      "table": 29
+      "chart": 15,
+      "markdown": 15,
+      "metric": 6,
+      "table": 34
     }
   },
   "apps": [
@@ -244,6 +244,171 @@
     }
   ],
   "widgets": [
+    {
+      "id": "adv_set_cache",
+      "name": "Data-Cache Health",
+      "type": "metric",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/cache/summary",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [],
+      "placements": []
+    },
+    {
+      "id": "ops_cache_kpis",
+      "name": "Cache Coverage",
+      "type": "metric",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/cache/kpis",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [],
+      "placements": []
+    },
+    {
+      "id": "ops_coverage",
+      "name": "Coverage by Endpoint Family",
+      "type": "table",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/coverage",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [
+        "family",
+        "rows",
+        "fresh_pct",
+        "latest",
+        "sla_hours",
+        "state",
+        "reason",
+        "data_state",
+        "data_source",
+        "data_as_of"
+      ],
+      "placements": []
+    },
+    {
+      "id": "ops_freshness",
+      "name": "Freshness by Family",
+      "type": "chart",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/freshness",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": {
+        "plotly": true,
+        "raw": false,
+        "type": null,
+        "labelColumn": null,
+        "valueColumn": null
+      },
+      "tableFields": [],
+      "placements": []
+    },
+    {
+      "id": "ops_jobs",
+      "name": "Jobs Worker",
+      "type": "table",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/jobs",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [
+        "run",
+        "handler",
+        "state",
+        "duration",
+        "lease",
+        "reason",
+        "data_state",
+        "data_source",
+        "data_as_of"
+      ],
+      "placements": []
+    },
+    {
+      "id": "ops_mcp",
+      "name": "MCP Server Health",
+      "type": "table",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/mcp",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [
+        "server",
+        "tools",
+        "latency",
+        "state",
+        "reason",
+        "data_state",
+        "data_source",
+        "data_as_of"
+      ],
+      "placements": []
+    },
+    {
+      "id": "ops_readiness",
+      "name": "Readiness Audit",
+      "type": "table",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/readiness",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [
+        "check",
+        "result",
+        "evidence",
+        "data_state",
+        "data_source",
+        "data_as_of"
+      ],
+      "placements": []
+    },
+    {
+      "id": "ops_warming",
+      "name": "Warming Jobs",
+      "type": "table",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/warming",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [
+        "job",
+        "scope",
+        "state",
+        "last",
+        "next",
+        "reason",
+        "data_state",
+        "data_source",
+        "data_as_of"
+      ],
+      "placements": []
+    },
     {
       "id": "pi_alerts_panel",
       "name": "Alerts Panel",
@@ -1786,6 +1951,20 @@
       ]
     },
     {
+      "id": "pi_plan_blocked",
+      "name": "Unavailable on Current Data Plan",
+      "type": "markdown",
+      "category": "Data & Operations",
+      "endpoint": "pi/ops/plan-limited",
+      "endpointRegistered": true,
+      "source": "portfolio-intel",
+      "baselineState": "native-ready",
+      "parameters": [],
+      "chart": null,
+      "tableFields": [],
+      "placements": []
+    },
+    {
       "id": "pi_price_performance",
       "name": "Price Performance",
       "type": "table",
@@ -3063,12 +3242,21 @@
   ],
   "unknownAppPlacements": [],
   "unplacedWidgets": [
+    "adv_set_cache",
+    "ops_cache_kpis",
+    "ops_coverage",
+    "ops_freshness",
+    "ops_jobs",
+    "ops_mcp",
+    "ops_readiness",
+    "ops_warming",
     "pi_charting",
     "pi_company_filings",
     "pi_earnings_transcripts",
     "pi_insider_trading",
     "pi_institutional_ownership",
     "pi_management_team",
+    "pi_plan_blocked",
     "pi_price_performance",
     "pi_stock_ownership",
     "pi_stock_splits",

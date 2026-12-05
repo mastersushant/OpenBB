@@ -389,6 +389,14 @@
   "stock_valuation"
  ],
  "Portfolio Intelligence": [
+  "adv_set_cache",
+  "ops_cache_kpis",
+  "ops_coverage",
+  "ops_freshness",
+  "ops_jobs",
+  "ops_mcp",
+  "ops_readiness",
+  "ops_warming",
   "pi_alerts_panel",
   "pi_backtest_button",
   "pi_basket_analyst_consensus",
@@ -421,6 +429,7 @@
   "pi_paper_performance",
   "pi_paper_ticket",
   "pi_peer_multiples",
+  "pi_plan_blocked",
   "pi_price_performance",
   "pi_price_target_history",
   "pi_provider_health",

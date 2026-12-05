@@ -120,6 +120,17 @@ REAL: dict[str, Real] = {
     "pi_backtest_button": Real(PI, 16, 6),
     "pi_provider_health": Real(PI, 40, 7),
     "pi_data_provenance": Real(PI, 40, 3),
+    # Data and ops health (#1514, AC-23): read-only, token-gated /pi/ops/*
+    # routes on the same backend. Global to the stack, so no header params.
+    "adv_set_cache": Real(PI, 40, 5),
+    "ops_cache_kpis": Real(PI, 40, 5),
+    "ops_coverage": Real(PI, 24, 10),
+    "ops_freshness": Real(PI, 16, 10),
+    "ops_warming": Real(PI, 20, 9),
+    "ops_jobs": Real(PI, 20, 9),
+    "ops_readiness": Real(PI, 24, 9),
+    "ops_mcp": Real(PI, 16, 9),
+    "pi_plan_blocked": Real(PI, 20, 10),
     # Document import wizard (#1488), the primary flow on Documents & Review.
     # The preview carries disableRetrievalForCopilot (it shows source rows);
     # the agent never requests it either (agent.NO_RETRIEVAL).

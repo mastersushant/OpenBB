@@ -294,6 +294,7 @@ def attribution(
 # chain serve live data for wired widgets, falling back to each endpoint's
 # stub on exhaustion. Import after widgets_endpoints so the families exist.
 from openbb_portfolio_intel.widget_backend import (  # noqa: E402, F401  # noqa: E402, F401
+    ops_health as _ops_health,
     tier_calls as _tier_calls,
     widgets_endpoints as _widgets_endpoints,
 )

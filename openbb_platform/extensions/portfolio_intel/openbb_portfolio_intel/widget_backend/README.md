@@ -277,3 +277,24 @@ selected widgets do leave this machine. Do not select widgets whose data you do 
   to their limits before redaction runs.
 - **MCP.** The MCP adapter forces `raw=true` on the cloned chart tools, so MCP clients also get
   rows with the provenance columns.
+
+## Data and ops health (#1514)
+
+`ops_health.py` serves nine read-only widgets under `/pi/ops/*` (`adv_set_cache`,
+`ops_cache_kpis`, `ops_coverage`, `ops_freshness`, `ops_warming`, `ops_jobs`,
+`ops_readiness`, `ops_mcp`, `pi_plan_blocked`). `ops_sources.py` reads the sources.
+
+- **Gate.** Bearer `PI_WIDGET_BACKEND_TOKEN`: 403 without it or with a wrong one; with no
+  server token the routes answer "blocked" and read nothing.
+- **Cache stats.** Row counts, rows within SLA and the newest `cached_at` per endpoint family,
+  over a read-only MySQL session (`fmp_sync.readiness.ReadOnlySession`). Only `SELECT` is
+  needed. `PI_OPS_DB_USER` and `PI_OPS_DB_PASSWORD_FILE` select a dedicated read-only user;
+  otherwise the fmp_cached settings are used. Results are cached for 60 seconds.
+- **SLAs.** Defaults are in `DEFAULT_SLA_HOURS`. Point `PI_OPS_FRESHNESS_SLA_FILE` at a copy of
+  `deploy/docker/advisor-templates/ops_freshness_sla.csv` to change them. A bad file makes the
+  cache widgets unavailable with a reason code.
+- **Jobs and warming.** The core jobs store (`PI_OPS_JOBS_DB`, default the platform's
+  `jobs.db`) and the fmp-sync `status.json` (`FMP_SYNC_STATE_ROOT`). A missing store is
+  unavailable, never created.
+- **MCP.** `PI_OPS_MCP_TARGETS=name=url;name=url`. Responses carry names only.
+- Unknown, stale, unavailable and an observed zero stay distinct. Logs carry counts and codes.

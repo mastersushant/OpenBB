@@ -563,6 +563,7 @@
         "/pi/context/provenance",
         "/pi/equity",
         "/pi/health",
+        "/pi/ops",
         "/tt/scan",
         "/tt/position",
         "/tt/validation",
