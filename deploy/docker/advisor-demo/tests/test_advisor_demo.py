@@ -980,3 +980,23 @@ def test_tax_year_widgets_are_real_and_follow_the_header(client):
         for param in ("owner", "account", "snapshot_date", "household_id"):
             assert param in {p["paramName"] for p in served[wid]["params"]}
         assert wid in groups["household_id"]["widgetIds"], wid
+
+
+def test_market_overview_and_regime_are_real_1508(client, manifest):
+    """AC-17 (#1508): sector heat, breadth and regime come from OpenBB Platform."""
+    heat = "fmp_cached_sector_performance_snapshot_fmp_cached_obb"
+    breadth = "fmp_cached_market_breadth_custom_obb"
+    regime = "regime_history_fmp_cached_obb"
+    for wid in ("ti_mkt_heat", "ti_mkt_breadth", "ti_mkt_regime", "bt_regime"):
+        assert wid not in manifest and wid not in REGISTRY, wid
+    trading = client.get("/apps.json").json()[1]
+    market = [i["i"] for i in trading["tabs"]["ti-market"]["layout"]]
+    assert {heat, breadth, regime} <= set(market)
+    backtest = [i["i"] for i in trading["tabs"]["ti-backtest"]["layout"]]
+    assert regime in backtest
+    assert regime in REAL_IDS["OpenBB Platform"]
+    assert "regime_detect_fmp_cached_obb" in REAL_IDS["OpenBB Platform"]
+    # Breadth and regime follow the header's as-of; the heat map keeps its own date.
+    (as_of,) = [g for g in trading["groups"] if g.get("paramName") == "as_of"]
+    assert {breadth, regime} <= set(as_of["widgetIds"])
+    assert heat not in as_of["widgetIds"] and heat in apps.UNMAPPED_REAL

@@ -583,3 +583,4 @@ portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/house_trades_by_name,activ
 portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/senate_trades_by_name,activatable,fmp_cached_senate_trades_by_name,True,SenateTradesByName
 portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/employee_count,activatable,fmp_cached_employee_count,True,EmployeeCount
 portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/financial_reports_xlsx,excluded,,True,FinancialReportsXlsx
+portfolio-venv-core-in-process,GET,/api/v1/fmp_cached/market_breadth,activatable,fmp_cached_market_breadth,False,

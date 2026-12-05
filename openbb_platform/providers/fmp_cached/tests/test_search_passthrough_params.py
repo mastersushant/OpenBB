@@ -295,6 +295,14 @@ def _all_query_models() -> list[type]:
     return seen
 
 
+_DATE_SNAPSHOTS = {
+    "SectorPerformanceSnapshot",
+    "IndustryPerformanceSnapshot",
+    "SectorPeSnapshot",
+    "IndustryPeSnapshot",
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model", [m for m, _ in _search_fetchers() if m not in _OWN_HTTP]
@@ -307,6 +315,10 @@ async def test_required_only_call_sends_the_same_two_arguments_as_before(
 
     fetcher = fmp_cached_provider.fetcher_dict[model]
     given = _minimal_params(fetcher)
+    if model in _DATE_SNAPSHOTS:
+        # The snapshot date became optional (#1508): without one the fetcher
+        # walks back over sessions, so pin a date to guard the single call.
+        given = {"date": "2025-01-02"}
     fetch = AsyncMock(return_value=[])
     monkeypatch.setattr(fetcher, "_fetch", fetch)
     await fetcher.aextract_data(fetcher.transform_query(given), _CREDS)

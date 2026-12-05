@@ -8,6 +8,9 @@ from openbb_fmp_cached.routers.government_news_router import (
     router as government_news_router,
 )
 from openbb_fmp_cached.routers.intraday_router import router as intraday_router
+from openbb_fmp_cached.routers.market_breadth_router import (
+    router as market_breadth_router,
+)
 from openbb_fmp_cached.routers.market_performance_router import (
     router as market_performance_router,
 )
@@ -36,5 +39,6 @@ router.include_router(corporate_router)
 router.include_router(government_news_router)
 router.include_router(reference_history_router)
 router.include_router(search_router)
+router.include_router(market_breadth_router)
 
 __all__ = ["router", "stock_list"]
