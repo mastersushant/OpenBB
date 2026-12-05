@@ -772,6 +772,17 @@
         "review_triggers": ["widget route added", "account scope changed", "snapshot contract changed"],
         "implementation_state": "implemented_product"
       },
+      "advisor-ops-health": {
+        "owner_issues": ["#1514 Advisor data and ops health"],
+        "rationale": "Nine read-only, token-gated advisor ops health reads (cache coverage and freshness, warming, jobs, readiness, MCP reachability, plan-limited registry) are operator tools admitted to portfolio-ops only.",
+        "source_evidence": [
+          "openbb_platform/extensions/portfolio_intel/openbb_portfolio_intel/widget_backend/ops_health.py",
+          "openbb_platform/extensions/portfolio_intel/openbb_portfolio_intel/widget_backend/ops_sources.py",
+          "openbb_platform/extensions/portfolio_intel/tests/unit/test_ops_health_1514.py"
+        ],
+        "review_triggers": ["ops route added", "new probe target source", "write path added"],
+        "implementation_state": "implemented_product"
+      },
       "jobs-and-cache-operations": {
         "owner_issues": ["#2178 Cache observability", "#2180 Job-backed maintenance"],
         "rationale": "Two sanitized observability tools are available to Portfolio profiles; five durable enqueue/status tools additionally require authenticated portfolio-ops and explicit maintenance opt-in.",
@@ -874,7 +885,7 @@
       "portfolio-custom-provider": "portfolio-custom-api",
       "deny-raw-portfolio-private": "portfolio-custom-api",
       "deny-portfolio-non-tools": "portfolio-custom-api",
-      "operator-ops-health-reads": "jobs-and-cache-operations",
+      "operator-ops-health-reads": "advisor-ops-health",
       "core-provider-and-compute": "fmp-routing-waves",
       "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
       "fmp-cached-xlsx-restricted": "fmp-cached-gap-fetchers",
