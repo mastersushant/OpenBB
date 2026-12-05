@@ -1,0 +1,554 @@
+"""Portfolio Manager bucket widgets over the rollup engine (#1500, AC-09).
+
+Served by the import-wizard backend (Document Import connection) behind its
+bearer-token gate, under ``/pm/<view>``:
+
+==================  ======================  =====================================
+widget id           view                    output
+==================  ======================  =====================================
+``pm_ov_kpis``      ``kpis``                metric cards
+``pm_ov_sunburst``  ``sunburst``            chart: goal -> sleeve -> holding
+``pm_ov_groups``    ``groups``              chart: weight per bucket of the pivot
+``pm_bk_list``      ``buckets``             table: bucket, value, weight, count
+``pm_bk_detail``    ``bucket_detail``       markdown: one bucket (``bucket``)
+``pm_bk_holdings``  ``holdings_by_bucket``  table: each holding and its buckets
+``pm_bk_tags``      ``tags``                table: tag, holdings, value, weight
+(no widget)         ``rollup``              JSON rollup document (AI, AC-10/16)
+==================  ======================  =====================================
+
+Every view honours the header's ``household_id`` (configured household),
+``account_scope`` (all, taxable, retirement, cash), ``as_of`` (the config
+version in force and the latest positions snapshot at that date) and
+``group_by`` (goal, sleeve, account, tag). Table rows carry
+``config_version``, ``config_as_of``, ``positions_as_of`` and ``status``
+(``ok``, ``stale``, ``unknown``, ``unavailable``). Unknown values are null,
+never 0. Unassigned holdings are a visible ``Unassigned`` row.
+
+The Largest drift card (AC-10, #1501) is the first :func:`drift.drift_rows`
+row with a drift on the ``group_by`` pivot (out of band first, then largest
+absolute drift): its masked bucket and drift in pp. It is ``unknown`` only
+when no bucket has a drift (no target bands, or unknown weights).
+Harvestable losses (AC-15, #1506) are not built yet, so that card shows
+``unknown``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date, datetime, timezone
+from typing import Any
+
+from portfolio_utils.import_wizard.owner_config import DIMENSIONS
+
+from . import drift
+from .asset_class import COLUMNS
+from .rollup import (
+    ACCOUNT_SCOPES,
+    DIMENSION_LABELS,
+    UNASSIGNED,
+    Group,
+    Rollup,
+    compute,
+    mask_label,
+    worst,
+)
+
+CATEGORY = "Portfolio Manager"
+
+PARAMS: list[dict[str, Any]] = [
+    {
+        "paramName": "household_id",
+        "label": "Household",
+        "type": "text",
+        "value": "",
+        "show": False,
+        "description": "Household (set in the context header). A store with one "
+        "configured household always shows it.",
+    },
+    {
+        "paramName": "account_scope",
+        "label": "Accounts",
+        "type": "text",
+        "value": "all",
+        "show": False,
+        "description": "Account scope (set in the context header): all, taxable, "
+        "retirement or cash accounts of the owner's register.",
+        "options": [{"label": s, "value": s} for s in ACCOUNT_SCOPES],
+    },
+    {
+        "paramName": "as_of",
+        "label": "As of",
+        "type": "date",
+        "value": "",
+        "show": False,
+        "description": "Latest positions on or before this date, under the "
+        "configuration in force at it (empty: today).",
+    },
+    {
+        "paramName": "group_by",
+        "label": "Group by",
+        "type": "text",
+        "value": "goal",
+        "show": False,
+        "description": "Portfolio Manager pivot (goal, sleeve, account or tag).",
+        "options": [{"label": d, "value": d} for d in DIMENSIONS],
+    },
+]
+BUCKET_PARAM = {
+    "paramName": "bucket",
+    "label": "Bucket",
+    "type": "text",
+    "value": "",
+    "description": "Bucket of the selected pivot (empty: the largest).",
+}
+
+
+def _col(fld: str, header: str, **kw: Any) -> dict[str, Any]:
+    return {"field": fld, "headerName": header, **kw}
+
+
+def _money(fld: str, header: str) -> dict[str, Any]:
+    return _col(fld, header, cellDataType="number", formatterFn="int")
+
+
+def _pct(fld: str, header: str) -> dict[str, Any]:
+    return _col(fld, header, cellDataType="number", formatterFn="percent")
+
+
+_META_DEFS = [
+    _col("config_version", "Config version", cellDataType="number", width=90),
+    _col("config_as_of", "Config as of", width=110),
+    _col("positions_as_of", "Positions as of", width=110),
+    _col("status", "Status", width=100),
+]
+
+
+def _spec(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    name: str,
+    desc: str,
+    wtype: str,
+    view: str,
+    size: tuple[int, int],
+    sub: str,
+    cols: list[dict[str, Any]] | None = None,
+    params: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    spec: dict[str, Any] = {
+        "name": name,
+        "description": desc,
+        "type": wtype,
+        "endpoint": f"pm/{view}",
+        "gridData": {"w": size[0], "h": size[1]},
+        "params": params or PARAMS,
+        "subCategory": sub,
+    }
+    if cols is not None:
+        spec["data"] = {"table": {"showAll": True, "columnsDefs": cols + _META_DEFS}}
+    return spec
+
+
+OVERVIEW, BUCKETS = "Portfolio Manager · Overview", "Portfolio Manager · Buckets"
+GROUP_COLS = [
+    _col("bucket", "Bucket"),
+    _money("value", "Market value"),
+    _pct("weight", "Weight"),
+    _col("holdings", "Holdings", cellDataType="number"),
+    _col("unknown_values", "Unknown values", cellDataType="number"),
+]
+
+ROLLUP_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_ov_kpis": _spec(
+        "Managed Assets KPIs",
+        "Managed assets, buckets on the selected pivot, unassigned holdings, the "
+        "configuration version, largest drift and harvestable losses.",
+        "metric",
+        "kpis",
+        (40, 9),
+        OVERVIEW,
+    ),
+    "pm_ov_sunburst": _spec(
+        "Managed Assets: Goal → Sleeve → Holding",
+        "Sunburst of managed assets: goal bucket, then strategy sleeve, then "
+        "holding (Unassigned where the owner has not mapped one).",
+        "chart",
+        "sunburst",
+        (20, 15),
+        OVERVIEW,
+    ),
+    "pm_ov_groups": _spec(
+        "Rollup by Group-by",
+        "Weight of each bucket on the header's Group-by pivot, Unassigned included.",
+        "chart",
+        "groups",
+        (20, 15),
+        OVERVIEW,
+    ),
+    "pm_bk_list": _spec(
+        "Buckets",
+        "Buckets of the selected pivot with market value, weight and holding "
+        "count; the Unassigned row lists holdings the owner has not mapped.",
+        "table",
+        "buckets",
+        (14, 18),
+        BUCKETS,
+        GROUP_COLS + [_col("symbols", "Symbols", width=200)],
+    ),
+    "pm_bk_detail": _spec(
+        "Bucket Detail",
+        "One bucket of the selected pivot (default: the largest): value, weight, "
+        "holdings, status and configuration version.",
+        "markdown",
+        "bucket_detail",
+        (26, 18),
+        BUCKETS,
+        params=PARAMS + [BUCKET_PARAM],
+    ),
+    "pm_bk_holdings": _spec(
+        "Holdings by Bucket",
+        "Each holding with its bucket on the pivot, goal, sleeve, account tax "
+        "type and tag (mapped = has a holding-map entry).",
+        "table",
+        "holdings_by_bucket",
+        (20, 12),
+        BUCKETS,
+        [
+            _col("symbol", "Symbol"),
+            _col("account", "Account"),
+            _col("bucket", "Bucket (pivot)"),
+            _col("goal", "Goal"),
+            _col("sleeve", "Sleeve"),
+            _col("tax_type", "Tax type"),
+            _col("tag", "Tag"),
+            _money("value", "Market value"),
+            _col("mapped", "Mapped"),
+        ],
+    ),
+    "pm_bk_tags": _spec(
+        "Tags",
+        "The owner's tags across buckets: holdings, market value and weight "
+        "(Unassigned: holdings without a tag).",
+        "table",
+        "tags",
+        (40, 8),
+        BUCKETS,
+        GROUP_COLS + [_col("symbols", "Holdings", width=240)],
+    ),
+}
+# Allocation, drift and asset location (#1501, AC-10), served by pm.drift.
+ALLOC = "Portfolio Manager · Allocation & Drift"
+PLANS = "Plans & Goals"
+NO_PIVOT = [p for p in PARAMS if p["paramName"] != "group_by"]
+_CLASS_DEFS = [_money(c, c.capitalize()) for c in COLUMNS] + [
+    _money("total", "Total"),
+    _col("unknown_values", "Unknown values", cellDataType="number"),
+    _col("classification", "Classification", width=110),
+]
+_DRIFT_DEFS = [
+    _col("group", "Group"),
+    _pct("actual", "Actual"),
+    _pct("target", "Target"),
+    _col("drift_pp", "Drift (pp)", cellDataType="number"),
+    _col("band_pp", "Band ± (pp)", cellDataType="number"),
+    _col("band_source", "Band source", width=100),
+    _col("band_status", "Drift status", width=110),
+]
+DRIFT_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_ov_drift": _spec(
+        "Drift Alerts",
+        "Each bucket of the Group-by pivot against its target band (owner band, "
+        "or ±5 pp labelled default): out of band first, largest drift first.",
+        "table",
+        "drift",
+        (22, 8),
+        OVERVIEW,
+        _DRIFT_DEFS,
+    ),
+    "pm_al_matrix": _spec(
+        "Allocation Matrix (pivot × asset class)",
+        "Market value per Group-by bucket and asset class; funds nobody "
+        "classified are 'unclassified'. Rows sum to the Total row.",
+        "table",
+        "allocation_matrix",
+        (40, 9),
+        ALLOC,
+        [_col("group", "Group")] + _CLASS_DEFS,
+    ),
+    "pm_al_bands": _spec(
+        "Drift vs Band",
+        "Drift (pp) of each Group-by bucket against its band (owner band or "
+        "the ±5 pp default).",
+        "chart",
+        "drift_bands",
+        (16, 12),
+        ALLOC,
+    ),
+    "pm_bk_location": _spec(
+        "Asset Location (account/tax × asset class)",
+        "Market value per account tax bucket and asset class, for tax-aware "
+        "asset location. Rows sum to the Total row.",
+        "table",
+        "asset_location",
+        (40, 12),
+        BUCKETS,
+        [_col("tax_bucket", "Account / tax bucket")] + _CLASS_DEFS,
+        params=NO_PIVOT,
+    ),
+    "adv_plan_drift": dict(
+        _spec(
+            "Target Allocation & Drift",
+            "Household asset-class mix vs the owner's asset-class targets; drift "
+            "beyond the band (default ±5 pp) is flagged.",
+            "chart",
+            "target_drift",
+            (16, 10),
+            PLANS,
+            params=NO_PIVOT,
+        ),
+        endpoint="advisor/target_drift",
+    ),
+}
+
+VIEWS = (
+    "kpis",
+    "sunburst",
+    "groups",
+    "buckets",
+    "bucket_detail",
+    "holdings_by_bucket",
+    "tags",
+    "rollup",
+)
+
+
+def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
+    """Manifest entries for the import-wizard backend's widgets.json."""
+    out = {
+        wid: dict(spec, category=CATEGORY, source="pm-rollup")
+        for wid, spec in ROLLUP_WIDGETS.items()
+    }
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-drift")
+            for wid, spec in DRIFT_WIDGETS.items()
+        }
+    )
+    return out
+
+
+def _as_of(value: str) -> str:
+    text = (value or "").strip()
+    day = date.fromisoformat(text[:10]) if text else datetime.now(timezone.utc).date()
+    return day.isoformat()
+
+
+GROUP_COLS_FIELDS = (
+    "bucket",
+    "value",
+    "weight",
+    "holdings",
+    "unknown_values",
+    "symbols",
+)
+
+
+def _rows(result: Rollup, groups: list[Group]) -> list[dict[str, Any]]:
+    meta = result.meta()
+    if not groups:
+        return [
+            dict.fromkeys(GROUP_COLS_FIELDS)
+            | {"bucket": f"(no holdings: {result.status})"}
+            | meta
+        ]
+    return [
+        g.as_dict() | meta | {"status": worst([g.status, result.config_status])}
+        for g in groups
+    ]
+
+
+def _figure(traces: list[dict[str, Any]], title: str, **layout: Any) -> dict[str, Any]:
+    return {"data": traces, "layout": {"title": {"text": title}, **layout}}
+
+
+def _caption(result: Rollup) -> str:
+    return (
+        f"config v{result.config_version or '?'} · positions "
+        f"{result.positions_as_of or 'none'} · {result.status}"
+    )
+
+
+def _largest_drift(
+    result: Rollup, config: dict[str, list[dict[str, Any]]] | None
+) -> str:
+    for row in drift.drift_rows(result, config or {}):
+        if row["drift_pp"] is not None:
+            return f"{row['group']} {row['drift_pp']:+.2f} pp"
+    return "unknown"
+
+
+def _kpis(
+    result: Rollup,
+    _params: dict[str, str],
+    config: dict[str, list[dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
+    un = result.unassigned
+    total = result.total_value
+    cards: list[dict[str, Any]] = [
+        {
+            "label": "Managed assets",
+            "value": f"{total:,.0f}" if total is not None else "unknown",
+        },
+        {
+            "label": f"Buckets ({DIMENSION_LABELS[result.group_by]})",
+            "value": len(result.groups),
+        },
+        {
+            "label": "Unassigned holdings",
+            "value": un.holdings if un else 0,
+            "delta": f"{un.weight:.1%}" if un and un.weight is not None else None,
+        },
+        {"label": "Largest drift", "value": _largest_drift(result, config)},
+        {"label": "Harvestable losses", "value": "unknown"},
+        {
+            "label": "Config version",
+            "value": result.config_version if result.config_version else "unknown",
+        },
+        {"label": "Status", "value": result.status},
+    ]
+    return [{k: v for k, v in c.items() if v is not None} for c in cards]
+
+
+def _sunburst(result: Rollup, _params: dict[str, str]) -> dict[str, Any]:
+    # Opaque ids (n0, n1, ...): masked path-like ids could collide. Only the
+    # labels carry (masked) names.
+    ids: list[str] = []
+    labels: list[str | None] = []
+    parents: list[str] = []
+    values: list[float] = []
+    nodes: dict[tuple[str, ...], str] = {}
+
+    def add(label: str | None, parent: str, value: float) -> str:
+        ids.append(f"n{len(ids)}")
+        labels.append(label)
+        parents.append(parent)
+        values.append(value)
+        return ids[-1]
+
+    for h in result.holdings:
+        if h.value is None:
+            continue
+        goal, sleeve = h.bucket("goal"), h.bucket("sleeve")
+        if (goal,) not in nodes:
+            nodes[(goal,)] = add(mask_label(goal), "", 0)
+        if (goal, sleeve) not in nodes:
+            nodes[(goal, sleeve)] = add(mask_label(sleeve), nodes[(goal,)], 0)
+        add(h.symbol, nodes[(goal, sleeve)], h.value)
+    trace = {
+        "type": "sunburst",
+        "ids": ids,
+        "labels": labels,
+        "parents": parents,
+        "values": values,
+        "branchvalues": "remainder",
+    }
+    return _figure([trace], f"Managed assets by goal and sleeve · {_caption(result)}")
+
+
+def _groups(result: Rollup, _params: dict[str, str]) -> dict[str, Any]:
+    groups = result.all_groups()
+    trace = {
+        "type": "bar",
+        "x": [mask_label(g.name) for g in groups],
+        "y": [
+            round(g.weight * 100, 2) if g.weight is not None else None for g in groups
+        ],
+        "name": "Weight %",
+    }
+    label = DIMENSION_LABELS[result.group_by].lower()
+    return _figure(
+        [trace],
+        f"Weight by {label} (%) · {_caption(result)}",
+        yaxis={"ticksuffix": "%"},
+    )
+
+
+def _buckets(result: Rollup, _params: dict[str, str]) -> list[dict[str, Any]]:
+    return _rows(result, result.all_groups())
+
+
+def _detail(result: Rollup, params: dict[str, str]) -> str:
+    wanted = (params.get("bucket") or "").strip()
+    groups = result.all_groups()
+    group = result.group(wanted) if wanted else (groups[0] if groups else None)
+    if group is None:
+        what = "this bucket is not on the selected pivot" if wanted else "no holdings"
+        return f"No bucket to show ({what}). Status: **{result.status}**."
+    members = [h for h in result.holdings if h.bucket(result.group_by) == group.name]
+    value = f"{group.value:,.0f}" if group.value is not None else "unknown"
+    weight = f"{group.weight:.1%}" if group.weight is not None else "unknown"
+    lines = [
+        f"### {mask_label(group.name)}",
+        f"Pivot: **{DIMENSION_LABELS[result.group_by]}** · {group.holdings} "
+        f"holdings · market value **{value}** ({weight} of managed assets)",
+        "",
+        f"- Status: {worst([group.status, result.config_status])}"
+        + (f" ({group.unknown_values} unknown values)" if group.unknown_values else ""),
+        f"- Configuration: v{result.config_version or '?'} as of "
+        f"{result.config_as_of or 'none'}; positions as of "
+        f"{result.positions_as_of or 'none'}",
+        "- Holdings: "
+        + (", ".join(f"{h.symbol} ({h.account})" for h in members) or "none"),
+    ]
+    if group.name == UNASSIGNED:
+        lines.append(
+            "- These holdings have no mapping on this pivot: add them to "
+            "`holding_map.csv` (or the account register) and re-import."
+        )
+    return "\n".join(lines)
+
+
+def _holdings(result: Rollup, _params: dict[str, str]) -> list[dict[str, Any]]:
+    meta = result.meta()
+    rows = [
+        h.as_dict(result.group_by) | meta | {"status": h.status}
+        for h in sorted(result.holdings, key=lambda h: -(h.value or 0.0))
+    ]
+    return rows or [{"symbol": f"(no holdings: {result.status})"} | meta]
+
+
+def _tags(result: Rollup, _params: dict[str, str]) -> list[dict[str, Any]]:
+    return _buckets(result if result.group_by == "tag" else result.pivot("tag"), {})
+
+
+def _rollup_doc(result: Rollup, _params: dict[str, str]) -> dict[str, Any]:
+    return result.as_dict()
+
+
+_RENDER: dict[str, Callable[[Rollup, dict[str, str]], Any]] = {
+    "kpis": _kpis,
+    "sunburst": _sunburst,
+    "groups": _groups,
+    "buckets": _buckets,
+    "bucket_detail": _detail,
+    "holdings_by_bucket": _holdings,
+    "tags": _tags,
+    "rollup": _rollup_doc,
+}
+
+
+def render(target: Any, view: str, params: dict[str, str]) -> Any:
+    """Output of one view. KeyError: unknown view; ValueError: bad params."""
+    if view in drift.VIEWS:
+        return drift.render(target, view, params)
+    if view not in _RENDER:
+        raise KeyError(view)
+    if view == "kpis":
+        inputs, result = drift.compute(target, params)
+        return _kpis(result, params, inputs.config)
+    result = compute(
+        target,
+        group_by=params.get("group_by", ""),
+        as_of=_as_of(params.get("as_of", "")),
+        household_id=params.get("household_id", ""),
+        account_scope=params.get("account_scope", ""),
+    )
+    return _RENDER[view](result, params)

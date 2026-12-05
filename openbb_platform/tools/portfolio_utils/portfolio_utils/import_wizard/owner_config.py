@@ -66,7 +66,12 @@ KINDS = (
     "obligation",
     "tax_input",
     "manual_balance",
+    "asset_class_override",
+    "asset_class_target",
 )
+# Asset classes (#1501, AC-10): the profile mix keys. "unclassified" is never
+# an owner input; it is what the classifier shows when nothing is known.
+ASSET_CLASSES = ("equity", "bonds", "cash", "other")
 ROLES = (
     "Owner",
     "Spouse",
@@ -231,6 +236,20 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         first_payment_date=_DATE,
         extra_monthly={"type": "number", "minimum": 0, "maximum": 1e9},
     ),
+    # Asset-class override per fund (#1501, AC-10): wins over fund data.
+    "asset_class_override": _obj(
+        ("symbol", "asset_class"),
+        symbol=_SYMBOL,
+        asset_class={"type": "string", "enum": list(ASSET_CLASSES)},
+        note=_TEXT,
+    ),
+    # Household target mix per asset class (#1501, AC-10); band default 5 pp.
+    "asset_class_target": _obj(
+        ("asset_class", "target_pct"),
+        asset_class={"type": "string", "enum": list(ASSET_CLASSES)},
+        target_pct=_PCT,
+        band_pp=_PCT,
+    ),
 }
 MORTGAGE_TERMS = ("loan_amount", "annual_rate_pct", "term_years", "first_payment_date")
 
@@ -250,6 +269,8 @@ SECTIONS: dict[str, str] = {
     "obligations": "obligation",
     "tax_inputs": "tax_input",
     "manual_balances": "manual_balance",
+    "asset_class_overrides": "asset_class_override",
+    "asset_class_targets": "asset_class_target",
 }
 _MODEL_ENTRY = dict(
     KIND_SCHEMAS["model"],
@@ -285,6 +306,8 @@ CSV_KINDS = {
     "holding_map_csv": "holding_map",
     "account_register_csv": "account",
     "manual_balances_csv": "manual_balance",
+    "asset_class_overrides_csv": "asset_class_override",
+    "asset_class_targets_csv": "asset_class_target",
 }
 DEFAULT_HOUSEHOLD = "household"
 _DIGIT_RUN = re.compile(r"\d{5,}")
@@ -404,6 +427,8 @@ def item_key(kind: str, p: dict[str, Any]) -> str:
         "tlh_replacement": lambda: p["symbol"],
         "tax_input": lambda: f"{p['year']}:{p['field']}",
         "manual_balance": lambda: p["label"],
+        "asset_class_override": lambda: p["symbol"],
+        "asset_class_target": lambda: p["asset_class"],
     }
     return str(keys.get(kind, lambda: p["name"])())
 
@@ -636,6 +661,9 @@ def check_merged(items: list[dict[str, Any]]) -> str:
     for dim, pcts in sorted(bands.items()):
         if not _sums_to_100(pcts):
             return f"target bands for {dim}: weights do not sum to 100%"
+    mix = [float(t["target_pct"]) for t in by["asset_class_target"]]
+    if mix and not _sums_to_100(mix):
+        return "asset class targets: weights do not sum to 100%"
     return _check_references(by, models) or _check_manual(by["manual_balance"])
 
 

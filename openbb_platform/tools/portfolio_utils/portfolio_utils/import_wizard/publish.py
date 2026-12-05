@@ -75,7 +75,7 @@ POSITION_COLUMNS = (
     "grant_date",
 )
 
-SANDBOX_DDL = (
+SANDBOX_DDL: tuple[str, ...] = (
     (
         """CREATE TABLE IF NOT EXISTS Portfolio_Positions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -53,6 +53,8 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "holding_map_csv": "Holding map (CSV)",
         "account_register_csv": "Account register (CSV)",
         "manual_balances_csv": "Manual balances and mortgage (CSV)",
+        "asset_class_overrides_csv": "Asset-class overrides (CSV)",
+        "asset_class_targets_csv": "Asset-class targets (CSV)",
     },
 }
 INSTITUTION_LABELS = {

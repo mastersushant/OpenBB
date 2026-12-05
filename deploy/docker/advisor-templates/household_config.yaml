@@ -114,3 +114,5 @@ target_bands:
 # tlh_replacements: [{symbol, replacements: [symbol, ...]}]
 # obligations:      [{name, amount, due_date?, cadence?, member_role?}]
 # tax_inputs:       [{year, field, value}]
+# asset_class_overrides: [{symbol, asset_class (equity|bonds|cash|other), note?}]
+# asset_class_targets:   [{asset_class, target_pct, band_pp?}]  (sum to 100)

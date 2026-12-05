@@ -18,3 +18,12 @@ card transactions roll it forward and back. Import it through the import
 wizard as Owner -> "Manual balances and mortgage (CSV)"; each accepted upload
 is a new owner-config version, so history uses the values in force each month.
 The example rows are synthetic.
+
+`asset_class_overrides.csv` and `asset_class_targets.csv` are the AC-10
+(#1501) inputs. Import them through the import wizard as "Asset-class
+overrides (CSV)" and "Asset-class targets (CSV)" (or add the same rows under
+`asset_class_overrides:` / `asset_class_targets:` in `household_config.yaml`).
+Asset classes are `equity`, `bonds`, `cash` and `other`. An override wins over
+the fmp_cached fund data; a fund with no class anywhere shows as
+`unclassified`. Targets must sum to 100; a blank `band_pp` means the default
+±5 pp. Per-bucket targets and bands stay in `target_bands:` (AC-02).

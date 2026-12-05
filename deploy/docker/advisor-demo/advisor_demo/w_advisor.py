@@ -1108,25 +1108,8 @@ def plan_retirement(p: Params) -> dict[str, Any]:
     )
 
 
-@widget(
-    "adv_plan_drift",
-    "Target Allocation & Drift",
-    "chart",
-    16,
-    10,
-    sub="Plans & Goals",
-    desc="Current vs target mix; drift beyond ±5 pp is flagged.",
-)
-def plan_drift(_: Params) -> dict[str, Any]:
-    cls = ["US equity", "Intl equity", "Bonds", "Employer stock", "Cash"]
-    return figure(
-        [
-            {"type": "bar", "x": cls, "y": [52, 17, 14, 8.7, 8.3], "name": "Current %"},
-            {"type": "bar", "x": cls, "y": [45, 20, 25, 5, 5], "name": "Target %"},
-        ],
-        "Allocation drift (bonds -11 pp ⚠️)",
-        barmode="group",
-    )
+# adv_plan_drift is real since #1501 (AC-10): Document Import backend,
+# /advisor/target_drift.
 
 
 @widget(

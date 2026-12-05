@@ -35,6 +35,8 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from portfolio_utils.pm.widgets import render as pm_render
+
 from . import IMPORTER_VERSION, advisor_accounts, networth
 from .config_widgets import readout
 from .importers import FACT_TABLES
@@ -306,6 +308,26 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
             return readout(get_wizard().target, view, params)
         except KeyError as exc:
             raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
+    @app.get("/pm/{view}")
+    def pm_view(view: str, request: Request) -> Any:
+        """Bucket rollup views (#1500, AC-09) over positions and owner config."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, view, params)
+        except KeyError as exc:
+            raise HTTPException(404, {"message": "unknown view"}) from exc
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+
+    @app.get("/advisor/target_drift")
+    def target_drift_view(request: Request) -> Any:
+        """Household asset-class mix vs the owner's targets (#1501, AC-10)."""
+        params = {k: v for k, v in request.query_params.items() if isinstance(v, str)}
+        try:
+            return pm_render(get_wizard().target, "target_drift", params)
         except ValueError as exc:
             raise HTTPException(422, {"message": str(exc)}) from exc
 

@@ -20,6 +20,8 @@ from __future__ import annotations
 import html
 from typing import Any
 
+from portfolio_utils.pm.widgets import widgets_manifest_entries as pm_widget_entries
+
 from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .importers import DOC_TYPES, FACT_TABLES, INSTITUTION_LABELS
 from .service import STEPS
@@ -379,6 +381,8 @@ def widgets_manifest() -> dict[str, Any]:
         out[wid] = entry
     # Owner configuration readouts (#1493): Portfolio Manager widgets.
     out.update(config_widget_entries())
+    # Bucket rollup views (#1500, AC-09): Portfolio Manager widgets.
+    out.update(pm_widget_entries())
     return out
 
 

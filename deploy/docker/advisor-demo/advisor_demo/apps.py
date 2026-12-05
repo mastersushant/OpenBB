@@ -75,6 +75,8 @@ UPLOAD = "upload_id"
 CONFIG_PARAMS = ("household_id", "as_of", "group_by")
 # Net worth widgets (#1496) follow household, account scope and as-of.
 NETWORTH_PARAMS = ("household_id", "account_scope", "as_of")
+# Bucket rollup views (#1500) also take the header's account scope.
+ROLLUP_PARAMS = ("household_id", "account_scope", "as_of", "group_by")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -141,6 +143,21 @@ REAL: dict[str, Real] = {
     "pm_pr_models": Real(IMPORT, 24, 8, CONFIG_PARAMS),
     "pm_pr_people": Real(IMPORT, 16, 8, CONFIG_PARAMS),
     "pm_bk_sleeves": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    # Bucket rollup views (#1500, AC-09), same backend under /pm/*. They also
+    # follow the header's account scope.
+    "pm_ov_kpis": Real(IMPORT, 40, 9, ROLLUP_PARAMS),
+    "pm_ov_sunburst": Real(IMPORT, 20, 15, ROLLUP_PARAMS),
+    "pm_ov_groups": Real(IMPORT, 20, 15, ROLLUP_PARAMS),
+    "pm_bk_list": Real(IMPORT, 14, 18, ROLLUP_PARAMS),
+    "pm_bk_detail": Real(IMPORT, 26, 18, ROLLUP_PARAMS),
+    "pm_bk_holdings": Real(IMPORT, 20, 12, ROLLUP_PARAMS),
+    "pm_bk_tags": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
+    # Allocation, drift and asset location (#1501, AC-10), same backend.
+    "pm_ov_drift": Real(IMPORT, 22, 8, ROLLUP_PARAMS),
+    "pm_al_matrix": Real(IMPORT, 40, 9, ROLLUP_PARAMS),
+    "pm_al_bands": Real(IMPORT, 16, 12, ROLLUP_PARAMS),
+    "pm_bk_location": Real(IMPORT, 40, 12, ROLLUP_PARAMS[:3]),
+    "adv_plan_drift": Real(IMPORT, 16, 10, ROLLUP_PARAMS[:3]),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -151,6 +168,26 @@ REAL: dict[str, Real] = {
     "adv_ov_kpis": Real(IMPORT, 28, 5, NETWORTH_PARAMS),
     "adv_ov_networth": Real(IMPORT, 20, 10, NETWORTH_PARAMS),
 }
+
+# The bucket rollup widgets (#1500), in their Overview / Buckets order.
+ROLLUP_WIDGETS = (
+    "pm_ov_kpis",
+    "pm_ov_sunburst",
+    "pm_ov_groups",
+    "pm_bk_list",
+    "pm_bk_detail",
+    "pm_bk_holdings",
+    "pm_bk_tags",
+)
+
+# The allocation and drift widgets (#1501), in their app order.
+DRIFT_WIDGETS = (
+    "pm_ov_drift",
+    "pm_al_matrix",
+    "pm_al_bands",
+    "pm_bk_location",
+    "adv_plan_drift",
+)
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (
