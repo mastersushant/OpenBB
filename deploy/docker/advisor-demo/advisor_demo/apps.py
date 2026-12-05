@@ -73,6 +73,8 @@ OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_s
 UPLOAD = "upload_id"
 # Owner-config readouts (#1493) take the header's shared params by name.
 CONFIG_PARAMS = ("household_id", "as_of", "group_by")
+# Net worth widgets (#1496) follow household, account scope and as-of.
+NETWORTH_PARAMS = ("household_id", "account_scope", "as_of")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -145,6 +147,9 @@ REAL: dict[str, Real] = {
     "adv_ov_coverage": Real(IMPORT, 12, 5, (ACCOUNT, SNAPSHOT)),
     "adv_acct_recon": Real(IMPORT, 22, 8, (ACCOUNT, SNAPSHOT)),
     "adv_acct_refresh_log": Real(IMPORT, 18, 8, (ACCOUNT,)),
+    # Net worth and balance register (#1496): header params by their shared names.
+    "adv_ov_kpis": Real(IMPORT, 28, 5, NETWORTH_PARAMS),
+    "adv_ov_networth": Real(IMPORT, 20, 10, NETWORTH_PARAMS),
 }
 
 # The owner-config widgets (#1493), in their Profiles & Models order.

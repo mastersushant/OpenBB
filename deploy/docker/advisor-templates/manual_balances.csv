@@ -1,0 +1,5 @@
+label,category,type,institution,balance,balance_date,liquid,invested,in_net_worth,cadence_days,loan_amount,annual_rate_pct,term_years,first_payment_date,extra_monthly
+Home (primary residence),asset,home,,500000,2026-06-30,false,false,true,366,,,,,
+Mortgage ****0005,liability,mortgage,lender,,,false,false,true,,300000,6,30,2025-01-01,
+Credit card ****0004,liability,credit_card,bofa,1000,2026-11-01,false,false,true,31,,,,,
+Old 401k ****0006,asset,retirement,other,85000,2026-09-30,false,true,true,92,,,,,

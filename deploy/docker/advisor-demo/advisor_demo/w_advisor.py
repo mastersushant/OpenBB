@@ -86,62 +86,6 @@ def context_bar(p: Params) -> str:
 
 # --- Overview ------------------------------------------------------------
 @widget(
-    "adv_ov_kpis",
-    "Household KPIs",
-    "metric",
-    28,
-    5,
-    sub="Overview",
-    desc="Reconciled net worth, liquid cash, invested assets, liabilities and "
-    "savings rate for the selected scope and as-of date.",
-)
-def ov_kpis(p: Params) -> list[dict[str, Any]]:
-    k = scale(p)
-    if sparse(p):
-        return [
-            metric("Net worth", "unknown", "coverage 3/9"),
-            metric("Liquid cash", money(60_420, p)),
-            metric("Invested", "unknown"),
-            metric("Liabilities", money(0, p)),
-            metric("Savings rate (12m)", "unknown"),
-        ]
-    return [
-        metric("Net worth (reconciled)", money(1_117_151 * k, p), "+0.8% MoM"),
-        metric("Liquid cash", money(58_105 * k, p), "-1.2%"),
-        metric("Invested", money(1_377_746 * k, p), "+1.1%"),
-        metric("Liabilities", money(-321_016 * k, p), "-0.4%"),
-        metric("Savings rate (12m)", "27.4%", "+1.9 pp"),
-    ]
-
-
-@widget(
-    "adv_ov_networth",
-    "Net Worth Trend",
-    "chart",
-    20,
-    10,
-    sub="Overview",
-    desc="Reconciled month-end net worth for the last 12 months.",
-)
-def ov_networth(p: Params) -> dict[str, Any]:
-    k = scale(p)
-    y = [None if hidden(p) else v * k for v in data.NET_WORTH]
-    return figure(
-        [
-            {
-                "type": "scatter",
-                "mode": "lines+markers",
-                "x": data.MONTHS,
-                "y": y,
-                "name": "Net worth",
-            }
-        ],
-        "Net worth (month-end, USD)",
-        yaxis={"tickprefix": "$"},
-    )
-
-
-@widget(
     "adv_ov_cashflow",
     "Cash Flow (12 months)",
     "chart",

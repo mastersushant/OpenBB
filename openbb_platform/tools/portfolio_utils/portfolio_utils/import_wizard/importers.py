@@ -52,6 +52,7 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "config_yaml": "Household configuration (YAML)",
         "holding_map_csv": "Holding map (CSV)",
         "account_register_csv": "Account register (CSV)",
+        "manual_balances_csv": "Manual balances and mortgage (CSV)",
     },
 }
 INSTITUTION_LABELS = {

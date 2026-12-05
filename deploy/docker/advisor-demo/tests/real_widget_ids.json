@@ -456,6 +456,8 @@
   "adv_acct_recon",
   "adv_acct_refresh_log",
   "adv_ov_coverage",
+  "adv_ov_kpis",
+  "adv_ov_networth",
   "import_duplicates",
   "import_history",
   "import_preview",

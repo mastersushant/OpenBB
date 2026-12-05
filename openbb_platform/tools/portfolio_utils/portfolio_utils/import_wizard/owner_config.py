@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -64,6 +65,7 @@ KINDS = (
     "tlh_replacement",
     "obligation",
     "tax_input",
+    "manual_balance",
 )
 ROLES = (
     "Owner",
@@ -208,7 +210,29 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         field=_SLUG,
         value={"type": "number"},
     ),
+    # Owner-entered balances (#1496, AC-05): assets and liabilities held
+    # outside the imported accounts (home, other institutions), mortgage terms,
+    # and statement-balance anchors for registered cards (same label).
+    "manual_balance": _obj(
+        ("label", "category"),
+        label=_LABEL,
+        category={"type": "string", "enum": ["asset", "liability"]},
+        type=_SLUG,
+        institution=_SLUG,
+        balance={"type": "number", "minimum": 0, "maximum": 1e12},
+        balance_date=_DATE,
+        liquid={"type": "boolean"},
+        invested={"type": "boolean"},
+        in_net_worth={"type": "boolean"},
+        cadence_days={"type": "integer", "minimum": 1, "maximum": 3660},
+        loan_amount={"type": "number", "minimum": 1, "maximum": 1e12},
+        annual_rate_pct={"type": "number", "minimum": 0, "maximum": 50},
+        term_years={"type": "integer", "minimum": 1, "maximum": 50},
+        first_payment_date=_DATE,
+        extra_monthly={"type": "number", "minimum": 0, "maximum": 1e9},
+    ),
 }
+MORTGAGE_TERMS = ("loan_amount", "annual_rate_pct", "term_years", "first_payment_date")
 
 # YAML section -> kind. ``models`` entries also carry ``weights``.
 SECTIONS: dict[str, str] = {
@@ -225,6 +249,7 @@ SECTIONS: dict[str, str] = {
     "tlh_replacements": "tlh_replacement",
     "obligations": "obligation",
     "tax_inputs": "tax_input",
+    "manual_balances": "manual_balance",
 }
 _MODEL_ENTRY = dict(
     KIND_SCHEMAS["model"],
@@ -256,7 +281,11 @@ TOP_SCHEMA: dict[str, Any] = _obj(
 )
 
 # CSV document types -> the kind each row becomes.
-CSV_KINDS = {"holding_map_csv": "holding_map", "account_register_csv": "account"}
+CSV_KINDS = {
+    "holding_map_csv": "holding_map",
+    "account_register_csv": "account",
+    "manual_balances_csv": "manual_balance",
+}
 DEFAULT_HOUSEHOLD = "household"
 _DIGIT_RUN = re.compile(r"\d{5,}")
 _TRUE = ("true", "yes", "y", "1")
@@ -265,7 +294,11 @@ _FALSE = ("false", "no", "n", "0")
 
 # -- JSON-Schema subset ------------------------------------------------------
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _check_object(schema: dict[str, Any], value: Any, path: str) -> str:
@@ -370,6 +403,7 @@ def item_key(kind: str, p: dict[str, Any]) -> str:
         "watchlist": lambda: p["symbol"],
         "tlh_replacement": lambda: p["symbol"],
         "tax_input": lambda: f"{p['year']}:{p['field']}",
+        "manual_balance": lambda: p["label"],
     }
     return str(keys.get(kind, lambda: p["name"])())
 
@@ -396,9 +430,12 @@ def _plain(value: Any) -> Any:
     return value
 
 
+_LABEL_FIELD = {"account": "label", "holding_map": "account", "manual_balance": "label"}
+
+
 def _mask(payload: dict[str, Any], kind: str) -> bool:
     """Mask account digit runs in place; True when something was masked."""
-    field_name = {"account": "label", "holding_map": "account"}.get(kind, "")
+    field_name = _LABEL_FIELD.get(kind, "")
     text = payload.get(field_name) if field_name else None
     if not isinstance(text, str) or is_masked_ok(text):
         return False
@@ -524,7 +561,7 @@ def _from_rows(rows: list[list[str]], kind: str, out: ConfigExtraction) -> None:
         if err:
             out.problem = err
             return
-        label_col = {"account": "label", "holding_map": "account"}.get(kind, "")
+        label_col = _LABEL_FIELD.get(kind, "")
         source = [
             (
                 mask_label(c)
@@ -599,7 +636,24 @@ def check_merged(items: list[dict[str, Any]]) -> str:
     for dim, pcts in sorted(bands.items()):
         if not _sums_to_100(pcts):
             return f"target bands for {dim}: weights do not sum to 100%"
-    return _check_references(by, models)
+    return _check_references(by, models) or _check_manual(by["manual_balance"])
+
+
+def _check_manual(entries: list[dict[str, Any]]) -> str:
+    """Each manual balance is a dated balance or a full set of mortgage terms."""
+    for n, entry in enumerate(entries, start=1):
+        terms = [k in entry for k in MORTGAGE_TERMS]
+        if any(terms) and not all(terms):
+            return (
+                f"manual balance #{n}: mortgage terms need "
+                f"{', '.join(MORTGAGE_TERMS)}"
+            )
+        if not all(terms) and not ("balance" in entry and "balance_date" in entry):
+            return (
+                f"manual balance #{n}: needs balance and balance_date, "
+                "or mortgage terms"
+            )
+    return ""
 
 
 def _check_references(by: dict[str, list[dict[str, Any]]], models: set[str]) -> str:

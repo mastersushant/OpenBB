@@ -35,7 +35,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import IMPORTER_VERSION, advisor_accounts
+from . import IMPORTER_VERSION, advisor_accounts, networth
 from .config_widgets import readout
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
@@ -262,6 +262,37 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
         return advisor_accounts.refresh_log_rows(
             get_wizard().store, (account or "").strip()[:100]
         )
+
+    @app.get("/advisor/networth/kpis")
+    def networth_kpis(
+        as_of: str = "", household_id: str = "", account_scope: str = "all"
+    ) -> list[dict[str, Any]]:
+        """Net worth, liquid cash, invested, liabilities, savings rate (#1496)."""
+        day = advisor_accounts.parse_as_of(as_of)
+        try:
+            result = networth.compute(
+                get_wizard().target, day, household_id[:64], account_scope
+            )
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+        return networth.kpi_cards(result)
+
+    @app.get("/advisor/networth/history")
+    def networth_history(
+        as_of: str = "",
+        household_id: str = "",
+        account_scope: str = "all",
+        months: int = 12,
+    ) -> dict[str, Any]:
+        """Month-end net worth for the last ``months`` months (#1496)."""
+        day = advisor_accounts.parse_as_of(as_of)
+        try:
+            results = networth.history(
+                get_wizard().target, day, months, household_id[:64], account_scope
+            )
+        except ValueError as exc:
+            raise HTTPException(422, {"message": str(exc)}) from exc
+        return networth.history_figure(results)
 
     @app.get("/w/quarantine")
     def quarantine_widget() -> list[dict[str, Any]]:

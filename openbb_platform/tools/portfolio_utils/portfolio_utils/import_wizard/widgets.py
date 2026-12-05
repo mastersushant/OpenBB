@@ -141,7 +141,64 @@ ACCOUNT_PARAMS = [
     },
 ]
 
+# Net worth widgets (#1496) follow the context header by its shared names.
+NETWORTH_PARAMS = [
+    {
+        "paramName": "household_id",
+        "label": "Household",
+        "type": "text",
+        "value": "",
+        "show": False,
+        "description": "Household (set in the context header). A store with one "
+        "configured household always shows it.",
+    },
+    {
+        "paramName": "account_scope",
+        "label": "Accounts",
+        "type": "text",
+        "value": "all",
+        "show": False,
+        "description": "Account scope (set in the context header).",
+        "options": [
+            {"label": "All approved accounts", "value": "all"},
+            {"label": "Taxable only", "value": "taxable"},
+            {"label": "Retirement only", "value": "retirement"},
+            {"label": "Cash and cards", "value": "cash"},
+        ],
+    },
+    {
+        "paramName": "as_of",
+        "label": "As of",
+        "type": "date",
+        "value": "",
+        "show": False,
+        "description": "Valuation date (empty: today); later data is ignored.",
+    },
+]
+
 WIDGETS: dict[str, dict[str, Any]] = {
+    "adv_ov_kpis": {
+        "name": "Household KPIs",
+        "description": "Net worth, liquid cash, invested assets, liabilities and "
+        "savings rate for the header's scope and as-of date, with coverage "
+        "(which accounts are included, stale or unknown). Unknown is not zero.",
+        "type": "metric",
+        "endpoint": "advisor/networth/kpis",
+        "gridData": {"w": 28, "h": 5},
+        "refetchInterval": 60000,
+        "params": NETWORTH_PARAMS,
+    },
+    "adv_ov_networth": {
+        "name": "Net Worth Trend",
+        "description": "Month-end net worth for the last 12 months. A month with "
+        "no fresh data for an account carries its last value forward, flagged "
+        "stale; months with no data are gaps, not zero.",
+        "type": "chart",
+        "endpoint": "advisor/networth/history",
+        "gridData": {"w": 20, "h": 10},
+        "refetchInterval": 60000,
+        "params": NETWORTH_PARAMS,
+    },
     "import_wizard": {
         "name": "Import Wizard",
         "description": "Guided document import: choose, upload, validate, hash, "
