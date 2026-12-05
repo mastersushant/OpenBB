@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -240,6 +242,8 @@ def test_feedback_returns_only_title_labels_state_created(monkeypatch):
     monkeypatch.setattr(ss, "HTTP_GET", stub)
     rows = ss.feedback_rows()
     _no_secrets(rows)
+    # The stub answers both state fetches with the mixed list; each fetch
+    # keeps only rows of the state it asked for.
     assert rows == [
         {
             "title": "Card ****-****-****-1234 shows on Accounts",
@@ -256,8 +260,123 @@ def test_feedback_returns_only_title_labels_state_created(monkeypatch):
     ]
     text = json.dumps(rows)
     assert "example.com" not in text and "free text" not in text
-    ((url, headers),) = stub.calls
-    assert headers["Authorization"] == f"token {GITEA_TOKEN}"
+    assert [u.split("state=")[1].split("&")[0] for u, _ in stub.calls] == [
+        "open",
+        "closed",
+    ]
+    for _, headers in stub.calls:
+        assert headers["Authorization"] == f"token {GITEA_TOKEN}"
+
+
+def _issue(n: int, state: str, day: int) -> dict:
+    return {
+        "title": f"issue {state} {n}",
+        "state": state,
+        "labels": [],
+        "created_at": f"2026-11-{day:02d}T09:00:00Z",
+    }
+
+
+def test_feedback_open_first_then_fills_with_closed(monkeypatch):
+    """Older open issues are never hidden behind newer closed ones (#1515)."""
+    opened = [_issue(n, "open", 1) for n in range(3)]  # all older than closed
+    closed = [_issue(n, "closed", 28) for n in range(30)]
+    stub = StubHttp(
+        {
+            "state=open": (200, json.dumps(opened).encode()),
+            "state=closed": (200, json.dumps(closed[:17]).encode()),
+        }
+    )
+    monkeypatch.setattr(ss, "HTTP_GET", stub)
+    rows = ss.feedback_rows()
+    assert len(rows) == ss.FEEDBACK_LIMIT
+    assert [r["state"] for r in rows[:3]] == ["open"] * 3
+    assert all(r["state"] == "closed" for r in rows[3:])
+    (open_url, _), (closed_url, _) = stub.calls
+    assert "state=open" in open_url and f"limit={ss.FEEDBACK_LIMIT}" in open_url
+    assert "state=closed" in closed_url and "limit=17" in closed_url
+
+
+def test_feedback_full_open_page_skips_closed_fetch(monkeypatch):
+    opened = [_issue(n, "open", 1) for n in range(25)]
+    stub = StubHttp({"state=open": (200, json.dumps(opened).encode())})
+    monkeypatch.setattr(ss, "HTTP_GET", stub)
+    rows = ss.feedback_rows()
+    assert len(rows) == ss.FEEDBACK_LIMIT
+    assert {r["state"] for r in rows} == {"open"}
+    assert len(stub.calls) == 1
+
+
+# --- redirects: never forward the Authorization header (#1515) --------------
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    seen: list = []
+    location = ""
+
+    def do_GET(self):  # noqa: N802
+        type(self).seen.append((self.path, self.headers.get("Authorization")))
+        if self.location:
+            self.send_response(302)
+            self.send_header("Location", self.location)
+            self.end_headers()
+        else:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+    def log_message(self, *args):  # silence
+        return
+
+
+def _serve(handler):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.fixture()
+def redirect_pair():
+    target_cls = type("Target", (_Recorder,), {"seen": [], "location": ""})
+    target = _serve(target_cls)
+    # "localhost" vs 127.0.0.1 plus another port: a different origin.
+    loc = f"http://localhost:{target.server_address[1]}/stolen"
+    origin_cls = type("Origin", (_Recorder,), {"seen": [], "location": loc})
+    origin = _serve(origin_cls)
+    yield f"http://127.0.0.1:{origin.server_address[1]}", origin_cls, target_cls
+    for srv in (origin, target):
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_default_http_get_refuses_redirects(redirect_pair):
+    base, origin, target = redirect_pair
+    status, body = ss._default_http_get(
+        f"{base}/x", {"Authorization": "token t0p"}, 3.0
+    )
+    assert 300 <= status < 400 and body == b""
+    assert origin.seen == [("/x", "token t0p")]
+    assert target.seen == []  # the token never reached the other host
+
+
+def test_feedback_redirect_is_unavailable_and_token_not_forwarded(
+    monkeypatch, redirect_pair
+):
+    base, origin, target = redirect_pair
+    monkeypatch.setattr(ss, "HTTP_GET", ss._default_http_get)
+    monkeypatch.setenv("GITEA_API_URL", f"{base}/api/v1")
+    (row,) = ss.feedback_rows()
+    assert row["state"] == "unavailable"
+    assert row["reason"] == "Gitea redirected; redirect refused"
+    assert target.seen == []
+    assert origin.seen and origin.seen[0][1] == f"token {GITEA_TOKEN}"
+    _no_secrets(row)
+
+
+def test_probe_redirect_is_unavailable(monkeypatch):
+    monkeypatch.setattr(ss, "HTTP_GET", StubHttp({"": (302, b"")}))
+    row = ss._probe_row("Svc", "http://svc/x", True)
+    assert row["state"] == "unavailable"
+    assert row["reason"] == "Svc redirected; redirect refused"
 
 
 @pytest.mark.parametrize(

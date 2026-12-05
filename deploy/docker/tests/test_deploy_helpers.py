@@ -455,3 +455,68 @@ def test_import_wizard_token_is_generated_once(tmp_path):
     assert len(first) >= 40 and "\n" not in first
     assert not init_secrets.ensure_token_file(tmp_path, "import_wizard_token")
     assert path.read_text(encoding="utf-8") == first
+
+
+# --- backup status folder (#1515) -------------------------------------------
+def _bash() -> str | None:
+    """Return a real bash, never Windows' WSL relay (System32 bash.exe)."""
+    found = shutil.which("bash")
+    if found and os.name == "nt":
+        low = found.lower()
+        if "system32" in low or "windowsapps" in low:
+            return None
+    return found
+
+
+BASH = _bash()
+
+
+def _record_status(tmp_path: Path, status_log_is_dir: bool):
+    """Run backup.sh's own record_status() (sourced from the script)."""
+    status = tmp_path / "status"
+    status.mkdir()
+    if status_log_is_dir:
+        # Unwritable status log (stands in for a root-owned status/ dir that
+        # Docker created first; a directory is unwritable even for root).
+        (status / "backup-status.log").mkdir()
+    script = _posix(DOCKER_DIR / "backup.sh")
+    probe = (
+        "set -euo pipefail\n"
+        f"eval \"$(sed -n '/^record_status() {{/,/^}}/p' '{script}')\"\n"
+        f"status_dir='{_posix(status)}'; kind=manual\n"
+        "record_status ok\n"
+        "echo survived\n"
+    )
+    result = subprocess.run(
+        [str(BASH), "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return result, status / "backup-status.log"
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_backup_warns_loudly_when_status_log_unwritable(tmp_path):
+    result, _ = _record_status(tmp_path, status_log_is_dir=True)
+    # The backup itself carries on (set -e must not trip on the status line).
+    assert result.returncode == 0 and "survived" in result.stdout, result.stderr
+    assert "WARNING" in result.stderr and "backup-status.log" in result.stderr
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not available")
+def test_backup_writes_status_line_without_warning(tmp_path):
+    result, log = _record_status(tmp_path, status_log_is_dir=False)
+    assert result.returncode == 0 and "survived" in result.stdout, result.stderr
+    assert "WARNING" not in result.stderr
+    assert log.read_text().strip().endswith(" ok manual")
+
+
+def test_remote_up_precreates_backup_status_dir_before_compose():
+    body = (DOCKER_DIR / "remote.sh").read_text()
+    ensure = body.split("ensure_dirs() {", 1)[1].split("\n}\n", 1)[0]
+    assert '"$BACKUPS/status"' in ensure
+    up = body.split("cmd_up() {", 1)[1].split("\n}\n", 1)[0]
+    assert "ensure_dirs" in up
+    assert up.index("ensure_dirs") < up.index("start_stack")

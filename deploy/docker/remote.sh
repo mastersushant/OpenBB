@@ -38,6 +38,14 @@ ensure_dirs() {
   mkdir -p "$ENV_DIR/src" "$INCOMING" "$ENV_DIR/logs" "$RELEASES" "$BACKUPS" \
     "$CI_DIR/trees" "$CI_DIR/work" "$CI_DIR/logs" "$CI_DIR/cache" "$CI_DIR/home"
   chmod 700 "$ENV_DIR" "$BACKUPS"
+  # backup.sh status log folder (#1515): create it as this user before
+  # compose bind-mounts it into advisor-demo, or Docker creates it as root
+  # and backup.sh can no longer write its status line.
+  mkdir -p -m 755 "$BACKUPS/status"
+  chmod 755 "$BACKUPS/status" 2>/dev/null ||
+    log "WARNING: $BACKUPS/status is not owned by $(id -un); backup.sh cannot record status" >&2
+  [ -w "$BACKUPS/status" ] ||
+    log "WARNING: $BACKUPS/status is not writable; fix with: sudo chown $(id -un) $BACKUPS/status" >&2
   # Import wizard evidence store (#1488): created as this user, no sudo,
   # every directory mode 700. Bind-mounted into import-wizard only.
   local sub
@@ -282,6 +290,7 @@ cmd_rollback() {
 
 cmd_up() {
   local sha
+  ensure_dirs
   sha=$(basename "$(readlink "$ENV_DIR/current")")
   prepare_secrets "$sha"
   start_stack "$sha"

@@ -35,11 +35,16 @@ esac
 mkdir -p "$backup_root"
 chmod 700 "$backup_root"
 status_dir="$backup_root/status"
+# remote.sh pre-creates status/ as this user; if Docker got there first it
+# is root-owned and the status line below cannot be written (warned loudly).
 mkdir -p "$status_dir" && chmod 755 "$status_dir" || true
 case "$prefix" in nightly | pre-deploy) kind=$prefix ;; *) kind=manual ;; esac
 record_status() {
-  # Never fails the backup itself (a status line is best effort).
-  (umask 022 && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 $kind" >>"$status_dir/backup-status.log") 2>/dev/null || true
+  # Never fails the backup itself, but never fails silently either: an
+  # unwritable status log leaves the Recovery & Backup widget stale (#1515).
+  if ! (umask 022 && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 $kind" >>"$status_dir/backup-status.log") 2>/dev/null; then
+    echo "backup: WARNING: cannot write $status_dir/backup-status.log (owner/permissions?); status line '$1 $kind' lost" >&2
+  fi
 }
 trap 'record_status failed' ERR
 stamp=$(date -u +%Y%m%dT%H%M%SZ)

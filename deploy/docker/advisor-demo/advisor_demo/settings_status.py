@@ -60,12 +60,31 @@ MAX_LABEL_DIGITS = 4
 _DIGIT = re.compile(r"\d")
 
 
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would forward ``Authorization`` to it.
+
+    Returning ``None`` makes urllib raise ``HTTPError`` with the 3xx code,
+    which ``_default_http_get`` reports as that status (body dropped).
+    """
+
+    def redirect_request(  # type: ignore[override]
+        self, req, fp, code, msg, headers, newurl
+    ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        return None
+
+
 def _default_http_get(
     url: str, headers: dict[str, str], timeout: float
 ) -> tuple[int, bytes]:
-    """GET ``url``; (status, body prefix). Raises OSError when unreachable."""
+    """GET ``url``; (status, body prefix). Raises OSError when unreachable.
+
+    Redirects are refused (a 3xx is returned as-is), so a token never
+    travels to another host.
+    """
     req = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RefuseRedirects()
+    )
     try:
         with opener.open(
             req, timeout=timeout
@@ -77,6 +96,13 @@ def _default_http_get(
 
 # Tests replace this seam; production probes go through urllib.
 HTTP_GET: HttpGet = _default_http_get
+
+
+def _is_redirect(status: int) -> bool:
+    return 300 <= status < 400
+
+
+REDIRECT_REFUSED = "redirected; redirect refused"
 
 
 def mask_digits(text: str) -> str:
@@ -158,6 +184,8 @@ def _probe_row(name: str, url: str, exact: bool) -> Row:
             "state": "open",
             "reason": "answers without a token",
         }
+    if _is_redirect(status):
+        return {**row, "state": UNAVAILABLE, "reason": f"{name} {REDIRECT_REFUSED}"}
     return {**row, "state": UNAVAILABLE, "reason": f"{name} answered HTTP {status}"}
 
 
@@ -443,6 +471,33 @@ def _issue_row(issue: dict[str, Any]) -> Row | None:
     }
 
 
+def _fetch_issues(
+    repo_url: str, state: str, limit: int, auth: dict[str, str]
+) -> list[Row] | str:
+    """Rows for one issue state, newest first; a ``str`` is a failure reason."""
+    url = f"{repo_url}/issues?state={state}&type=issues&limit={limit}"
+    try:
+        status, body = HTTP_GET(url, auth, TIMEOUT)
+    except (OSError, ValueError):
+        return "Gitea unreachable"
+    if _is_redirect(status):
+        return f"Gitea {REDIRECT_REFUSED}"
+    if status != 200:
+        return f"Gitea answered HTTP {status}"
+    try:
+        issues = json.loads(body)
+    except ValueError:
+        return "Gitea answered with invalid JSON"
+    if not isinstance(issues, list):
+        return "Gitea answered with an unexpected shape"
+    rows = [
+        r
+        for r in (_issue_row(i) for i in issues[:limit] if isinstance(i, dict))
+        if r and r["state"] == state
+    ]
+    return sorted(rows, key=lambda r: r["created"] or "", reverse=True)
+
+
 def feedback_rows() -> list[Row]:
     """Open and recent SitePing feedback issues (title, labels, state, created)."""
     api = os.environ.get("GITEA_API_URL", "").strip().rstrip("/")
@@ -452,35 +507,20 @@ def feedback_rows() -> list[Row]:
         return _feedback_unavailable("Gitea feedback repository not configured")
     if not token:
         return _feedback_unavailable("Gitea feedback token not configured")
-    url = f"{api}/repos/{repo}/issues?state=all&type=issues&limit={FEEDBACK_LIMIT}"
-    try:
-        status, body = HTTP_GET(url, {"Authorization": f"token {token}"}, TIMEOUT)
-    except (OSError, ValueError):
-        return _feedback_unavailable("Gitea unreachable")
-    if status != 200:
-        return _feedback_unavailable(f"Gitea answered HTTP {status}")
-    try:
-        issues = json.loads(body)
-    except ValueError:
-        return _feedback_unavailable("Gitea answered with invalid JSON")
-    if not isinstance(issues, list):
-        return _feedback_unavailable("Gitea answered with an unexpected shape")
-    rows = [
-        r
-        for r in (_issue_row(i) for i in issues[:FEEDBACK_LIMIT] if isinstance(i, dict))
-        if r
-    ]
-    # Open first, then newest first within each state.
-    opened = sorted(
-        (r for r in rows if r["state"] == "open"),
-        key=lambda r: r["created"] or "",
-        reverse=True,
-    )
-    closed = sorted(
-        (r for r in rows if r["state"] != "open"),
-        key=lambda r: r["created"] or "",
-        reverse=True,
-    )
+    auth = {"Authorization": f"token {token}"}
+    # Open issues first (up to the limit); closed ones only fill the rest, so
+    # an older open issue is never hidden behind newer closed ones.
+    opened = _fetch_issues(f"{api}/repos/{repo}", "open", FEEDBACK_LIMIT, auth)
+    if isinstance(opened, str):
+        return _feedback_unavailable(opened)
+    closed: list[Row] = []
+    if len(opened) < FEEDBACK_LIMIT:
+        got = _fetch_issues(
+            f"{api}/repos/{repo}", "closed", FEEDBACK_LIMIT - len(opened), auth
+        )
+        if isinstance(got, str):
+            return _feedback_unavailable(got)
+        closed = got
     LOG.info("feedback inbox: %d open, %d closed", len(opened), len(closed))
     return opened + closed
 
