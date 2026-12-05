@@ -19,6 +19,7 @@ Every row carries ``status``:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any, NamedTuple
@@ -120,9 +121,20 @@ def compute_breadth(  # pylint: disable=too-many-locals,too-many-branches
         return unavailable_rows("no cached daily bars for the universe")
 
     breadth_date = max(s[-1].date for s in series.values())
+    at_date = {sym: s for sym, s in series.items() if s[-1].date == breadth_date}
+    # The prior session is the previous cached date most names share (newest
+    # on a tie). A name whose previous bar is older (a gap in its cache) is
+    # not compared: a multi-day move is never read as a one-day one.
+    prior_dates = Counter(s[-2].date for s in at_date.values() if len(s) > 1)
+    prior_session = (
+        max(prior_dates, key=lambda d: (prior_dates[d], d)) if prior_dates else None
+    )
     current = {
-        sym: s for sym, s in series.items() if s[-1].date == breadth_date and len(s) > 1
+        sym: s
+        for sym, s in at_date.items()
+        if len(s) > 1 and s[-2].date == prior_session
     }
+    gapped = len(at_date) - len(current)
     lagging = sum(1 for s in series.values() if s[-1].date < breadth_date)
     missing = len(universe) - len(series)
 
@@ -224,7 +236,10 @@ def compute_breadth(  # pylint: disable=too-many-locals,too-many-branches
             len(universe),
             as_of=breadth_date,
             status=status,
-            note=f"{lagging} lagging, {missing} missing",
+            note=(
+                f"{lagging} lagging, {missing} missing, "
+                f"{gapped} without the prior session"
+            ),
         ),
     ]
 

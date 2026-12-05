@@ -29,7 +29,7 @@ SNAPSHOT_MODELS = (
 
 @pytest.fixture
 def no_db_holidays(monkeypatch):
-    """Computed holiday fallback only (no market_holidays table read)."""
+    """Use the computed holiday fallback only (no market_holidays table read)."""
     monkeypatch.setattr(
         trading_days,
         "_holidays",
@@ -323,6 +323,28 @@ def test_bars_after_as_of_are_ignored(ten_name_cache):
     # On 07-16 every flat name (and HHH) was unchanged; DDD still rose.
     assert rows["Advancers"]["value"] == 1
     assert {row["as_of"] for row in rows.values()} == {"2026-07-16"}
+
+
+def test_name_missing_the_prior_session_is_not_compared(ten_name_cache):
+    """A gap in the cache is never read as a one-day move (#1508 review).
+
+    KKK has a bar on the breadth date but none on the prior session; its
+    previous cached bar is a week old. Comparing against it would invent a
+    +100% "advance", so KKK is left out of the daily counts.
+    """
+    from openbb_fmp_cached.market_breadth import Bar, compute_breadth
+
+    universe, bars = ten_name_cache
+    full = _bars([*_flat(259, 50.0), 50.0, 100.0])
+    # Drop the four sessions before the breadth date: the prior bar is stale.
+    bars = {**bars, "KKK": [*full[:-5], Bar(full[-1].date, 100.0, 1_000.0)]}
+    rows = _by_metric(
+        compute_breadth([*universe, "KKK"], bars, as_of=AS_OF, expected_session=AS_OF)
+    )
+    assert rows["Advancers"]["value"] == 4  # unchanged: KKK is not an advancer
+    assert rows["Advancers"]["of"] == 8
+    assert rows["Coverage"]["value"] == 8
+    assert "1 without the prior session" in rows["Coverage"]["note"]
 
 
 class _Request:  # minimal stand-in, the route has no request-dependent logic
