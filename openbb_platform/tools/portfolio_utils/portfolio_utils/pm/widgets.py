@@ -334,6 +334,7 @@ _PERF_DEFS = [
     _pct("benchmark_return", "Benchmark"),
     _pct("excess", "TWR − benchmark"),
     _col("benchmark", "Benchmark blend"),
+    _col("benchmark_basis", "Benchmark basis", width=110),
     _money("net_flows", "Net flows"),
     _money("start_value", "Start value"),
     _money("end_value", "End value"),

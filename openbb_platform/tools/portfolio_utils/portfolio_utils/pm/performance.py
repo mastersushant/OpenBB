@@ -20,6 +20,21 @@ Method
   The period starts at the latest snapshot on or before its start date (at
   most :data:`GRACE_DAYS` before it); otherwise at the first snapshot after
   it, and the row is ``partial`` with ``measured_from`` showing the date.
+* **Per-account cadence.** Accounts are exported on their own schedules, so
+  at a valuation date an account may still show an older snapshot, and its
+  value only moves on its own snapshot dates. A flow stays in the
+  sub-period that contains its trade date (weighted by that date) when the
+  valuation ending that sub-period already reflects it, i.e. the account
+  has a snapshot between the trade date and that valuation. Otherwise the
+  account is stale there, and the flow is booked on the account's NEXT
+  snapshot on or after the trade date (the first value that reflects it),
+  so it falls in the sub-period that ends at that fresh snapshot. A flow
+  already in the opening value is outside the period; a flow after the
+  account's last snapshot is not valued yet: it is left out and the
+  account's ``flow_coverage`` is ``partial``. So a monthly account next to a
+  daily one (or a newly exported account) never turns a contribution into a
+  loss; its market moves between exports land on its export dates. The MWR
+  uses the same booking dates.
 * **TWR** chain-links Modified Dietz sub-period returns between consecutive
   valuations: ``r = (V1 - V0 - F) / (V0 + sum(w_i F_i))`` with
   ``w_i = (d1 - t_i) / (d1 - d0)``. Snapshots are end-of-day, so a flow on a
@@ -61,6 +76,7 @@ import logging
 import math
 import os
 import re
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
@@ -318,6 +334,11 @@ class BenchSeries:
     basis: str = ""
     note: str = ""
 
+    def label(self, blend: Iterable[tuple[str, float]]) -> str:
+        """``SPY 60 / AGG 40 (total return, daily rebalanced)``."""
+        basis = f"{self.basis}, " if self.basis else ""
+        return f"{blend_label(blend)} ({basis}daily rebalanced)"
+
     @property
     def total_return(self) -> float | None:
         """Return over the series (None when there is none)."""
@@ -403,16 +424,23 @@ def _is_core(symbol: str) -> bool:
 
 def _valuation_dates(
     target: Any, start: date | None, as_of: date
-) -> tuple[list[date], bool]:
-    """Snapshot dates of the period and whether its start is late (partial)."""
+) -> tuple[list[date], bool, dict[str, list[date]]]:
+    """Snapshot dates of the period, whether its start is late (partial), and
+    every account's own snapshot dates up to ``as_of``.
+    """
     rows = target.query(
-        f"SELECT DISTINCT snapshot_date FROM {POSITIONS_TABLE} "  # noqa: S608
+        f"SELECT DISTINCT account_name, snapshot_date FROM {POSITIONS_TABLE} "  # noqa: S608
         "WHERE snapshot_date <= %s",
         (f"{as_of.isoformat()} 23:59:59",),
     )
-    days = sorted({d for (raw,) in rows if (d := _day(raw)) is not None})
+    own: dict[str, set[date]] = {}
+    for account, raw in rows:
+        if (d := _day(raw)) is not None:
+            own.setdefault(str(account or ""), set()).add(d)
+    snaps = {a: sorted(ds) for a, ds in own.items()}
+    days = sorted({d for ds in snaps.values() for d in ds})
     if not days:
-        return [], False
+        return [], False, snaps
     late = False
     if start is None:
         first = days[0]
@@ -423,13 +451,28 @@ def _valuation_dates(
         else:
             after = [d for d in days if d > start]
             if not after:
-                return [], True
+                return [], True, snaps
             first, late = after[0], True
     picked = [d for d in days if d >= first]
     if len(picked) > MAX_VALUATIONS:  # keep the last snapshot of each month
         monthly = {(d.year, d.month): d for d in picked[1:]}
         picked = [picked[0]] + sorted(monthly.values())
-    return picked, late
+    return picked, late, snaps
+
+
+def _booking_day(snaps: list[date], grid: list[date], day: date) -> date | None:
+    """Date a flow of one account counts on (None: no snapshot reflects it yet).
+
+    The trade date when the valuation ending its sub-period (the first grid
+    date on or after it) already reflects the flow, else the account's next
+    snapshot on or after the trade date.
+    """
+    at = bisect_left(snaps, day)
+    if at == len(snaps):
+        return None
+    fresh = snaps[at]
+    ends = bisect_left(grid, day)
+    return day if ends < len(grid) and fresh <= grid[ends] else fresh
 
 
 @dataclass
@@ -481,18 +524,28 @@ class _Flows:
         self.problems[account] = self.problems.get(account, 0) + 1
 
 
-def _attribute(rows: list[tuple], mapper: _Mapper) -> _Flows:
+def _attribute(
+    rows: list[tuple], mapper: _Mapper, snaps: dict[str, list[date]], grid: list[date]
+) -> _Flows:
+    """Flows per group, each booked when its account's value reflects it."""
     out = _Flows()
     for account, raw_day, action, symbol, amount in rows:
-        day = _day(raw_day)
-        if day is None:
+        traded = _day(raw_day)
+        if traded is None:
             continue
         acct = mapper.label(str(account or ""))
         cash = mapper.cash_bucket(acct)
         if cash is None:
             continue  # account outside the scope
-        out.rows += 1
         amt = _number(amount)
+        day = _booking_day(snaps.get(acct, []), grid, traded)
+        if day is None:
+            if amt:
+                out.flag(acct)  # after the account's last snapshot: not valued
+            continue
+        if day <= grid[0]:
+            continue  # already in the opening value
+        out.rows += 1
         sym = str(symbol or "").strip().upper()
         security = bool(sym) and sym != CASH_SYMBOL and not _is_core(sym)
         act = str(action or "")
@@ -580,7 +633,7 @@ def _run(  # pylint: disable=too-many-locals
     if base.store_status != "ok":
         return run
     try:
-        run.dates, run.late = _valuation_dates(target, start, as_of)
+        run.dates, run.late, snaps = _valuation_dates(target, start, as_of)
         snapshots = [read_positions(target, day.isoformat()) for day in run.dates]
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("pm returns store unavailable: %s", type(exc).__name__)
@@ -614,12 +667,20 @@ def _run(  # pylint: disable=too-many-locals
     mapper = _Mapper(replace(base, positions=[]), dim, scope, accounts, core)
     if not run.dates:
         return run
+    # Flows after an account's opening snapshot (it may predate the period's
+    # first valuation) are not in its opening value.
+    opening = [
+        max(d for d in ds if d <= run.dates[0])
+        for ds in snaps.values()
+        if ds and ds[0] <= run.dates[0]
+    ]
+    since = min(opening, default=run.dates[0])
     spans: dict[str, date] | None
     try:
         rows = target.query(
             "SELECT account_name, trade_date, action, symbol, amount "  # noqa: S608
             f"FROM {ACTIVITY_TABLE} WHERE trade_date > %s AND trade_date <= %s",
-            (run.dates[0].isoformat(), run.dates[-1].isoformat()),
+            (since.isoformat(), run.dates[-1].isoformat()),
         )
         span_rows = target.query(
             f"SELECT account_name, MIN(trade_date) FROM {ACTIVITY_TABLE} "  # noqa: S608
@@ -630,7 +691,7 @@ def _run(  # pylint: disable=too-many-locals
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("pm returns activity unavailable: %s", type(exc).__name__)
         rows, spans = [], None
-    run.flows = _attribute(list(rows), mapper)
+    run.flows = _attribute(list(rows), mapper, snaps, run.dates)
     in_scope = {a for a in accounts if mapper.cash_bucket(a) is not None}
     members: dict[str, set[str]] = {name: set() for name in names}
     for result in rollups:
@@ -800,13 +861,13 @@ def benchmark_figure(
         {
             "type": "scatter",
             "mode": "lines",
-            "name": blend_label(blend[0]),
+            "name": bench.label(blend[0]),
             "x": bench.dates,
             "y": [round(v, 6) for v in bench.values],
         },
     ]
     title = (
-        f"Growth of 100 · {label} vs {blend_label(blend[0])} ({blend[1]}) · "
+        f"Growth of 100 · {label} vs {bench.label(blend[0])} [{blend[1]}] · "
         f"{row['measured_from'] or 'no valuations'} → {row['measured_to'] or '-'} · "
         f"managed {row['status']} · benchmark {bench.status}"
     )

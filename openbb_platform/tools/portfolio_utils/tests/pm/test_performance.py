@@ -547,7 +547,7 @@ def test_benchmark_chart_rebased_to_100(loaded) -> None:
     assert managed["y"][0] == 100.0 and bench["y"][0] == 100.0
     assert managed["y"][-1] == pytest.approx(100 * (1 + HAND_TWR), abs=1e-6)
     assert bench["y"][-1] == pytest.approx(100 * (1 + HAND_BLEND), abs=1e-6)
-    assert bench["name"] == "SPY 60 / AGG 40"
+    assert bench["name"] == "SPY 60 / AGG 40 (total return, daily rebalanced)"
     assert "ok" in fig["layout"]["title"]["text"]
 
 
@@ -683,3 +683,120 @@ def test_store_outage_is_unavailable_not_zero() -> None:
     assert rows[0]["twr"] is None and rows[0]["mwr"] is None
     fig = view(DownTarget(), "benchmark", period="ytd")
     assert fig["data"][0]["y"] == [] and "unavailable" in fig["layout"]["title"]["text"]
+
+
+# -- review fixes (F1: per-account snapshot cadence, F2: benchmark basis) ---------
+def _daily(account: str, symbol: str, value: float, first: str, last: str) -> list:
+    day, end, rows = D(first), D(last), []
+    while day <= end:
+        rows.append((day.isoformat(), account, symbol, 1, value))
+        day = date.fromordinal(day.toordinal() + 1)
+    return rows
+
+
+def _no_drop(fig: dict) -> None:
+    managed = fig["data"][0]["y"]
+    assert all(v is not None and v > 99.0 for v in managed), managed
+
+
+def test_stale_account_flow_waits_for_its_next_snapshot(target) -> None:
+    # A (brokerage) is exported on Nov 1 and Dec 1 only; B (Roth) daily.
+    # $100k lands in A on Nov 10 and is invested; nothing moves: TWR is 0%.
+    publish(target)
+    add_positions(
+        target,
+        [
+            ("2026-11-01", BROKERAGE, "VTI", 1, 100000.0),
+            ("2026-12-01", BROKERAGE, "VTI", 2, 200000.0),
+        ]
+        + _daily(ROTH, "BND", 100000.0, "2026-11-01", "2026-12-01"),
+    )
+    add_activity(
+        target,
+        [
+            (BROKERAGE, "2026-11-10", "contribution", "", "100000.00"),
+            (BROKERAGE, "2026-11-10", "buy", "VTI", "-100000.00"),
+        ],
+    )
+    total = row_of(view(target, "returns", period="all", as_of="2026-12-01"), "Total")
+    assert total["twr"] == pytest.approx(0.0, abs=1e-6)
+    assert total["net_flows"] == 100000.0
+    _no_drop(view(target, "benchmark", period="all", as_of="2026-12-01"))
+
+
+def test_newly_exported_account_has_no_minus_100_sub_period(target) -> None:
+    # A's first export is Dec 1, after its Nov 10 contribution; B is daily.
+    publish(target)
+    add_positions(
+        target,
+        [("2026-12-01", BROKERAGE, "VTI", 1, 100000.0)]
+        + _daily(ROTH, "BND", 100000.0, "2026-11-01", "2026-12-01"),
+    )
+    add_activity(
+        target,
+        [
+            (BROKERAGE, "2026-11-10", "contribution", "", "100000.00"),
+            (BROKERAGE, "2026-11-10", "buy", "VTI", "-100000.00"),
+        ],
+    )
+    params = {"period": "all", "as_of": "2026-12-01"}
+    total = row_of(view(target, "returns", **params), "Total")
+    assert total["twr"] == pytest.approx(0.0, abs=1e-6)
+    _no_drop(view(target, "benchmark", **params))
+
+
+def test_flow_after_the_accounts_last_snapshot_is_partial_not_valued(target) -> None:
+    publish(target)
+    add_positions(
+        target,
+        [("2026-11-01", BROKERAGE, "VTI", 1, 100000.0)]
+        + _daily(ROTH, "BND", 100000.0, "2026-11-01", "2026-12-01"),
+    )
+    add_activity(  # both histories start in time: only the late flow is partial
+        target,
+        [
+            (ROTH, "2026-11-02", "fee", "", "0.00"),
+            (BROKERAGE, "2026-11-02", "fee", "", "0.00"),
+            (BROKERAGE, "2026-11-20", "contribution", "", "100000.00"),
+        ],
+    )
+    total = row_of(view(target, "returns", period="all", as_of="2026-12-01"), "Total")
+    assert total["twr"] == pytest.approx(0.0, abs=1e-6)
+    assert total["flow_coverage"] == "partial" and total["status"] == "partial"
+
+
+def _splits_only_prices(tmp_path: Path) -> perf.SqlPrices:
+    import sqlite3  # pylint: disable=import-outside-toplevel
+
+    from portfolio_utils.import_wizard.publish import (  # pylint: disable=import-outside-toplevel
+        SqlTarget,
+    )
+
+    path = str(tmp_path / "fmp-splits.sqlite")
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE equity_historical (symbol TEXT, date TEXT, close REAL, "
+        "interval_type TEXT, adjustment_type TEXT, is_valid INTEGER)"
+    )
+    conn.executemany(
+        "INSERT INTO equity_historical VALUES ('SPY', ?, ?, '1d', 'splits_only', 1)",
+        BENCH_CLOSES["SPY"],
+    )
+    conn.commit()
+    conn.close()
+    return perf.SqlPrices(SqlTarget("fmp", lambda: sqlite3.connect(path), "sqlite"))
+
+
+def test_benchmark_basis_is_shown_for_price_return(loaded, tmp_path: Path) -> None:
+    prices = _splits_only_prices(tmp_path)
+    rows = view(loaded, "returns", prices, period="ytd", blend="SPY:100")
+    assert row_of(rows, "Total")["benchmark_basis"] == "price return"
+    fields = [
+        c["field"]
+        for c in PERFORMANCE_WIDGETS["pm_pf_twr"]["data"]["table"]["columnsDefs"]
+    ]
+    assert "benchmark_basis" in fields
+    fig = view(loaded, "benchmark", prices, period="ytd", blend="SPY:100")
+    bench = fig["data"][1]
+    assert bench["name"] == "SPY 100 (price return, daily rebalanced)"
+    assert "price return, daily rebalanced" in fig["layout"]["title"]["text"]
