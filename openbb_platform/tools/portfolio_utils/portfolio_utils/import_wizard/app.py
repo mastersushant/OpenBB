@@ -47,6 +47,7 @@ from portfolio_utils.pm.widgets import render as pm_render
 
 from . import IMPORTER_VERSION, advisor_accounts, advisor_reads, networth, tax_lots
 from .config_widgets import readout
+from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
 from .intake_routes import register as register_intake
 from .publish import SqlTarget, mysql_target, sandbox_target
@@ -211,6 +212,8 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     @app.get("/w/preview")
     def preview_widget(upload_id: str = "") -> list[dict[str, Any]]:
         return preview_rows(selected_state(upload_id))
+
+    app.include_router(build_evidence_router(lambda: get_wizard().store))
 
     @app.get("/w/history")
     def history_widget() -> list[dict[str, Any]]:

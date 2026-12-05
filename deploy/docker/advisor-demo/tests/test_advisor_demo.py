@@ -85,7 +85,7 @@ def test_manifest_is_rich_and_well_formed(manifest):
     assert len(manifest) >= 40
     assert set(manifest) == apps.placed_mock_ids()
     types = {w["type"] for w in manifest.values()}
-    assert {"metric", "table", "chart", "markdown", "pdf"} <= types
+    assert {"metric", "table", "chart", "markdown"} <= types
     for wid, spec in manifest.items():
         assert spec["endpoint"] == f"w/{wid}"
         assert 1 <= spec["gridData"]["w"] <= 40, wid
@@ -119,12 +119,6 @@ def test_hide_amounts_masks_money_but_not_counts(client):
     assert hidden[0]["value"] == registry.HIDDEN
     rows = client.get("/w/adv_acct_table", params={"hide_amounts": "hide"}).json()
     assert all(r["balance"] == registry.HIDDEN for r in rows)
-
-
-def test_percent_columns_are_percentage_points(client):
-    # Workspace's "percent" formatter appends % without multiplying by 100.
-    rows = client.get("/w/adv_doc_review").json()
-    assert rows[0]["confidence"] == 99.0
 
 
 def test_shared_context_is_set_only_in_the_context_header(full_manifest):
@@ -407,38 +401,20 @@ def test_header_drives_real_widgets_by_their_own_param_names(client):
     assert "pi_paper_blotter" in apps.UNMAPPED_REAL
 
 
-def test_field_click_sets_pdf_anchor_and_pdf_matches_boxes(client, manifest):
-    review = manifest["adv_doc_review"]
-    field_col = [
-        c for c in review["data"]["table"]["columnsDefs"] if c["field"] == "field"
-    ][0]
-    assert field_col["renderFn"] == "cellOnClick"
-    assert field_col["renderFnParams"]["groupBy"] == {
-        "paramName": "pdf_anchor",
-        "valueField": "pdf_anchor",
-    }
+def test_field_review_and_evidence_are_real_and_linked(client):
+    """#1499: both widgets live on the import-wizard backend, not mocked here."""
+    assert "adv_doc_review" not in REGISTRY and "adv_doc_evidence" not in REGISTRY
+    assert apps.REAL["adv_doc_review"].backend == apps.IMPORT
+    assert apps.REAL["adv_doc_evidence"].backend == apps.IMPORT
     group = [
         g
         for g in client.get("/apps.json").json()[0]["groups"]
         if g.get("paramName") == "pdf_anchor"
     ][0]
     assert {"adv_doc_review", "adv_doc_evidence"} <= set(group["widgetIds"])
-    rows = client.get("/w/adv_doc_review").json()
-    row = [r for r in rows if r["field"] == "Plan discount"][0]
-    assert row["pdf_anchor"].startswith("DOC-0104#page=2&box=")
-    parsed = pdfs.parse_anchor(row["pdf_anchor"])
-    assert parsed["page"] == 2
-    x0, top, x1, bottom = (float(v) for v in parsed["box"].split(","))
-    assert 0 <= x0 < x1 <= pdfs.PAGE_W and 0 <= top < bottom <= pdfs.PAGE_H
-    # The highlighted line really is drawn on that page inside the box.
-    pdf = client.get("/w/adv_doc_evidence", params={"pdf_anchor": row["pdf_anchor"]})
-    assert pdf.headers["content-type"] == "application/pdf"
-    baseline_y = pdfs.PAGE_H - (top + pdfs.FONT_SIZE + 3)
-    needle = f"1 0 0 1 72 {baseline_y:g} Tm (Plan discount: 15%) Tj"
-    assert needle.encode() in pdf.content
-    other = [r for r in rows if r["doc"] == "DOC-0106"][0]
-    pdf2 = client.get("/w/adv_doc_evidence", params={"pdf_anchor": other["pdf_anchor"]})
-    assert b"1b Qualified dividends" in pdf2.content
+    # The raw-document viewer is never requested by the AI agent.
+    assert "adv_doc_evidence" in agent.NO_RETRIEVAL
+    assert "adv_doc_review" not in agent.NO_RETRIEVAL
 
 
 def test_pdf_is_well_formed_and_unknown_doc_404(client):
@@ -741,7 +717,11 @@ def test_documents_tab_places_the_import_wizard_first(client):
     )
     (upload,) = [g for g in advisor["groups"] if g.get("paramName") == "upload_id"]
     assert upload["type"] == "param" and upload["defaultValue"] == ""
-    assert set(upload["widgetIds"]) == {"import_wizard", "import_preview"}
+    assert set(upload["widgetIds"]) == {
+        "import_wizard",
+        "import_preview",
+        "adv_doc_review",
+    }
     assert upload["name"] in layout["import_wizard"]["groups"]
     assert upload["name"] in layout["import_preview"]["groups"]
     # Only the advisor app's Documents & Review tab places the wizard.

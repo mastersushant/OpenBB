@@ -194,6 +194,11 @@ REAL: dict[str, Real] = {
     "adv_doc_queue": Real(IMPORT, 40, 9, (OWNER,)),
     "adv_doc_lineage": Real(IMPORT, 20, 6, (OWNER,)),
     "adv_doc_missing": Real(IMPORT, 20, 8, (OWNER, SNAPSHOT)),
+    # Field review and evidence viewer (#1499): real accepted facts and their
+    # stored sources. Clicking a field sets the shared pdf_anchor group. The
+    # viewer carries disableRetrievalForCopilot (raw documents, source rows).
+    "adv_doc_review": Real(IMPORT, 22, 16, (UPLOAD, "pdf_anchor")),
+    "adv_doc_evidence": Real(IMPORT, 18, 16, ("pdf_anchor",)),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.
