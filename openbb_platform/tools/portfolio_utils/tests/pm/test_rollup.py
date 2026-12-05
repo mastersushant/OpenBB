@@ -529,7 +529,7 @@ def test_sunburst_ids_are_unique_and_opaque() -> None:
     assert sum(trace["values"]) == 150.0
 
 
-# -- re-use by AC-10 / AC-16 -------------------------------------------------------
+# -- reuse by AC-10 / AC-16 -------------------------------------------------------
 def test_build_is_pure_and_takes_caller_inputs() -> None:
     inputs = Inputs(
         as_of=AS_OF,
