@@ -6,9 +6,12 @@
 #   remote.sh rollback <sha>                 # flip `current` back and restart
 #   remote.sh up                             # (re)start after editing secrets.env
 #   remote.sh health [seconds]               # wait for settled health, print table
+#   remote.sh seed                           # register the backends in the Workspace
 #   remote.sh ci-up                          # start the ci-runner profile
 #
-# Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci} and
+# Touches only ~/openbb-env, /mnt/data1/openbb-{backups,releases,ci},
+# /mnt/data2/openbb-evidence (import wizard, #1488),
+# /mnt/data1/openbb-feedback (feedback service, #1490) and
 # Docker objects named openbb-* (compose project `openbb`). It never prunes,
 # stops or removes anything else on this shared host.
 set -Eeuo pipefail
@@ -17,6 +20,8 @@ ENV_DIR=${OPENBB_ENV_DIR:-$HOME/openbb-env}
 RELEASES=${OPENBB_RELEASES_DIR:-/mnt/data1/openbb-releases}
 BACKUPS=${OPENBB_BACKUP_DIR:-/mnt/data1/openbb-backups}
 CI_DIR=${OPENBB_CI_DIR:-/mnt/data1/openbb-ci}
+EVIDENCE=${OPENBB_EVIDENCE_DIR:-/mnt/data2/openbb-evidence}
+FEEDBACK=${OPENBB_FEEDBACK_DIR:-/mnt/data1/openbb-feedback}
 INCOMING="$ENV_DIR/incoming"
 KEEP_SRC=3
 KEEP_RELEASES=10
@@ -33,6 +38,18 @@ ensure_dirs() {
   mkdir -p "$ENV_DIR/src" "$INCOMING" "$ENV_DIR/logs" "$RELEASES" "$BACKUPS" \
     "$CI_DIR/trees" "$CI_DIR/work" "$CI_DIR/logs" "$CI_DIR/cache" "$CI_DIR/home"
   chmod 700 "$ENV_DIR" "$BACKUPS"
+  # Import wizard evidence store (#1488): created as this user, no sudo,
+  # every directory mode 700. Bind-mounted into import-wizard only.
+  local sub
+  mkdir -p -m 700 "$EVIDENCE"
+  chmod 700 "$EVIDENCE"
+  for sub in inbox quarantine originals receipts staging; do
+    mkdir -p -m 700 "$EVIDENCE/$sub"
+    chmod 700 "$EVIDENCE/$sub"
+  done
+  # Feedback store (#1490): bind-mounted into siteping only (runs as 1000).
+  mkdir -p -m 700 "$FEEDBACK"
+  chmod 700 "$FEEDBACK"
 }
 
 # Extract a release (from incoming/ or the data1 archive) into src/<sha>.
@@ -118,6 +135,16 @@ workspace_init_users() {
   log "WARNING: workspace-backend not healthy after 5 min; init_users skipped"
 }
 
+# Register the stack's widget backends in the Workspace for the admin user
+# (idempotent). A failure is a warning: the stack itself is up.
+seed_workspace() {
+  if python3 "$ENV_DIR/current/deploy/docker/seed_workspace.py" --wait 120; then
+    log "Workspace backends registered"
+  else
+    log "WARNING: Workspace seed failed; retry with: remote.sh seed"
+  fi
+}
+
 prune_old() {
   local current prev keep=() dir name
   current=$(basename "$(readlink "$ENV_DIR/current")")
@@ -154,6 +181,26 @@ build_release() {
   OPENBB_RELEASE=$sha "$compose" build
 }
 
+# Copy the gateway's PUBLIC root certificate (never its key) to
+# ~/openbb-env/gateway/openbb-local-ca.crt so the owner can install it on
+# devices (#1486 F1). Caddy creates its local CA shortly after start.
+export_gateway_ca() {
+  local out="$ENV_DIR/gateway/openbb-local-ca.crt"
+  local src=/data/caddy/pki/authorities/local/root.crt
+  mkdir -p "$ENV_DIR/gateway"
+  for _ in $(seq 1 30); do
+    if docker exec openbb-gateway test -s "$src" 2>/dev/null; then
+      docker cp "openbb-gateway:$src" "$out.tmp" >/dev/null
+      chmod 644 "$out.tmp"
+      mv -f "$out.tmp" "$out"
+      log "gateway CA root certificate: $out"
+      return
+    fi
+    sleep 2
+  done
+  log "WARNING: gateway CA not found yet; rerun: remote.sh up"
+}
+
 start_stack() {
   local sha=$1 compose
   compose=$(release_tool "$sha" compose.sh)
@@ -167,6 +214,7 @@ start_stack() {
   OPENBB_RELEASE=$sha "$compose" up -d $others
   OPENBB_RELEASE=$sha "$compose" up -d --no-deps jobs-worker
   workspace_init_users "$compose"
+  export_gateway_ca
 }
 
 # ERR trap: say what state we are in and how to get back.
@@ -203,6 +251,7 @@ cmd_install() {
   install_cron
   local health=0
   cmd_health 600 || health=$?
+  seed_workspace
   prune_old
   local prev
   prev=$(cat "$ENV_DIR/PREVIOUS" 2>/dev/null || true)
@@ -225,7 +274,10 @@ cmd_rollback() {
   build_release "$sha"
   flip_current "$sha"
   start_stack "$sha"
-  cmd_health 600
+  local health=0
+  cmd_health 600 || health=$?
+  seed_workspace
+  return "$health"
 }
 
 cmd_up() {
@@ -233,7 +285,10 @@ cmd_up() {
   sha=$(basename "$(readlink "$ENV_DIR/current")")
   prepare_secrets "$sha"
   start_stack "$sha"
-  cmd_health 600
+  local health=0
+  cmd_health 600 || health=$?
+  seed_workspace
+  return "$health"
 }
 
 cmd_health() {
@@ -250,6 +305,7 @@ case "${1:-}" in
   rollback) cmd_rollback "${2:?sha}" ;;
   up) cmd_up ;;
   health) cmd_health "${2:-300}" ;;
+  seed) seed_workspace ;;
   ci-up) cmd_ci_up ;;
-  *) sed -n '2,12p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null; exit 2 ;;
+  *) sed -n '2,13p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null; exit 2 ;;
 esac

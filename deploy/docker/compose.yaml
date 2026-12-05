@@ -65,9 +65,12 @@ services:
       dockerfile: deploy/docker/Dockerfile
       args:
         OPENBB_REVISION: ${OPENBB_RELEASE}
-    command: ["openbb-api", "--host", "0.0.0.0", "--port", "6900"]
+    # No uvicorn access log: request query strings may carry owner/account
+    # values (#1486 F2). Errors are still logged.
+    command:
+      ["openbb-api", "--host", "0.0.0.0", "--port", "6900", "--access_log", "false"]
     ports:
-      - "0.0.0.0:6900:6900"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6900:6900"
     healthcheck:
       test: ["CMD", "openbb-healthcheck", "--url", "http://127.0.0.1:6900/widgets.json"]
       interval: 30s
@@ -81,8 +84,31 @@ services:
     restart: unless-stopped
     init: true
     env_file: *openbb-env-file
-    secrets: *openbb-secrets
-    environment: *openbb-env
+    # The shared secrets plus the Portfolio API bearer token (#1486), which
+    # only this service (and seed_workspace.py on the host) can read.
+    secrets:
+      - db_password
+      - fmp_api_key
+      - fmp_cached_api_key
+      - litellm_api_key
+      - copilot_proxy_api_key
+      - portfolio_api_token
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      FMP_API_KEY_FILE: /run/secrets/fmp_api_key
+      FMP_CACHED_API_KEY_FILE: /run/secrets/fmp_cached_api_key
+      LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+      COPILOT_PROXY_API_KEY_FILE: /run/secrets/copilot_proxy_api_key
+      LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+      COPILOT_PROXY_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000/v1
+      HOME: /data
+      OPENBB_AUTO_BUILD: "false"
+      OPENBB_INSTALLED_SERVICE: "true"
+      # openbb_portfolio/db.py reads MYSQL_*; the entrypoint maps DB_* onto
+      # them (password from the db_password secret) for this service only.
+      OPENBB_MAP_DB_TO_MYSQL: "1"
+      # Read per request by openbb_portfolio.access (never in the env).
+      PORTFOLIO_API_TOKEN_FILE: /run/secrets/portfolio_api_token
     volumes: *openbb-volumes
     networks: *openbb-networks
     logging: *logging
@@ -97,8 +123,12 @@ services:
       - 0.0.0.0
       - --port
       - "6902"
+      # No uvicorn access log: the gated routes take owner/account as query
+      # params, which would land in the json-file log (#1486 F2).
+      - --access_log
+      - "false"
     ports:
-      - "0.0.0.0:6902:6902"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6902:6902"
     healthcheck:
       test:
         - CMD
@@ -130,7 +160,7 @@ services:
       HOME: /data
       OPENBB_AUTO_BUILD: "false"
       OPENBB_INSTALLED_SERVICE: "true"
-      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+      PI_WIDGET_BACKEND_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
     volumes: *openbb-volumes
     networks: *openbb-networks
     logging: *logging
@@ -144,8 +174,9 @@ services:
       - 0.0.0.0
       - --port
       - "6120"
+      - --no-access-log
     ports:
-      - "0.0.0.0:6120:6120"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6120:6120"
     healthcheck:
       test:
         - CMD
@@ -219,7 +250,7 @@ services:
     command:
       ["openbb-mcp", "--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8001"]
     ports:
-      - "0.0.0.0:8001:8001"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:8001:8001"
     healthcheck:
       test:
         - CMD
@@ -233,6 +264,150 @@ services:
       timeout: 20s
       retries: 3
       start_period: 180s
+
+  # --- Advisor UX demo (synthetic data + sidebar agent; no DB) ---
+  # Registered in Workspace as a data connector and a custom agent by
+  # advisor-demo/register_workspace.py. Browser calls it directly, so CORS
+  # allows only the Workspace origin.
+  # The sidebar agent (#1489) answers with the owner's LiteLLM proxy through
+  # the relay (owner-approved route, no other hosted fallback). Its only
+  # secret is the LiteLLM key. Exporting ADVISOR_AGENT_MODE=mock before
+  # ./compose.sh switches to the canned "DEMO (mock) assistant"; live is default.
+  advisor-demo:
+    image: openbb-advisor-demo:${OPENBB_RELEASE:?set by compose.sh}
+    container_name: openbb-advisor-demo
+    build:
+      context: advisor-demo
+      dockerfile: Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    secrets:
+      - litellm_api_key
+      - advisor_demo_token
+    environment:
+      # PR #1491 F1: every route but /health needs this bearer token
+      # (seed_workspace.py saves it on the connection and the agent).
+      ADVISOR_DEMO_TOKEN_FILE: /run/secrets/advisor_demo_token
+      ADVISOR_DEMO_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+      ADVISOR_AGENT_MODE: ${ADVISOR_AGENT_MODE:-live}
+      ADVISOR_AGENT_MODEL: ${ADVISOR_AGENT_MODEL:-claude-sonnet-5.5}
+      LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+      LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
+    ports:
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6130:6130"
+    networks:
+      - openbb-net
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6130/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # --- Document import wizard (#1488) -----------------------------------
+  # Own FastAPI service on the platform image (portfolio_utils.import_wizard).
+  # Only this service mounts the evidence store; publishing goes to a SQLite
+  # sandbox in the store unless the owner adds IMPORT_WIZARD_PUBLISH_TARGET=mysql
+  # and IMPORT_WIZARD_MYSQL_DATABASE=<db> to secrets.env (they reach the
+  # container through runtime.env) and runs `remote.sh up`. Every route except
+  # /health, /widgets.json and /apps.json needs the bearer token from the
+  # import_wizard_token secret (seed_workspace.py adds it to the connection).
+  import-wizard:
+    image: openbb-platform:${OPENBB_RELEASE:?set by compose.sh}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    env_file: *openbb-env-file
+    secrets:
+      - db_password
+      - import_wizard_token
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      HOME: /data
+      OPENBB_AUTO_BUILD: "false"
+      OPENBB_INSTALLED_SERVICE: "true"
+      IMPORT_WIZARD_EVIDENCE_DIR: /evidence
+      IMPORT_WIZARD_TOKEN_FILE: /run/secrets/import_wizard_token
+      IMPORT_WIZARD_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example}
+    volumes:
+      - ${OPENBB_EVIDENCE_DIR:-/mnt/data2/openbb-evidence}:/evidence
+    networks: *openbb-networks
+    logging: *logging
+    container_name: openbb-import-wizard
+    command:
+      - python
+      - -m
+      - uvicorn
+      - portfolio_utils.import_wizard.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "6140"
+      - --no-access-log
+    ports:
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6140:6140"
+    healthcheck:
+      test: ["CMD", "openbb-healthcheck", "--url", "http://127.0.0.1:6140/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # --- In-app feedback (SitePing, #1490) ---------------------------------
+  # Feedback button + annotation in the Workspace overlay, triage inbox at
+  # https://$OPENBB_PUBLIC_HOST/feedback/ (gateway, same origin). Reports are
+  # stored in the host directory below (backup.sh copies it) and each one
+  # opens an issue in the LAN Gitea; the token is a file secret that only
+  # this container reads. The inbox key (secrets/siteping_inbox_key) is
+  # generated by init_secrets.py. No screenshots or diagnostics.
+  siteping:
+    image: openbb-siteping:${OPENBB_RELEASE:?set by compose.sh}
+    container_name: openbb-siteping
+    build:
+      context: ./siteping
+      dockerfile: Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    secrets:
+      - gitea_feedback_token
+      - siteping_inbox_key
+      - siteping_reporter_token
+    environment:
+      SITEPING_PUBLIC_ORIGIN: https://${OPENBB_PUBLIC_HOST:-docker-host.example}
+      SITEPING_BASE_PATH: /feedback
+      SITEPING_DATA_DIR: /data
+      SITEPING_INBOX_KEY_FILE: /run/secrets/siteping_inbox_key
+      SITEPING_REPORTER_TOKEN_FILE: /run/secrets/siteping_reporter_token
+      # The real Gitea URL and repository come from the host's generated.env
+      # (exported by compose.sh); these are placeholders.
+      GITEA_API_URL: ${OPENBB_GITEA_URL:-http://gitea.example:3000}/api/v1
+      GITEA_REPOSITORY: ${OPENBB_GITEA_FEEDBACK_REPO:-owner.example/openbb-feedback}
+      GITEA_TOKEN_FILE: /run/secrets/gitea_feedback_token
+      OPENBB_RELEASE: ${OPENBB_RELEASE:?set by compose.sh}
+    volumes:
+      - ${OPENBB_FEEDBACK_DIR:-/mnt/data1/openbb-feedback}:/data
+    ports:
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:6150:6150"
+    networks: *openbb-networks
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:6150/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   # --- OpenBB Workspace (pinned third_party/workspace, built as-is) -------
   workspace-redis:
@@ -264,6 +439,10 @@ services:
     environment:
       REDIS_HOST: workspace-redis
       HOME: /home/appuser
+      # Its loguru setup re-routes uvicorn.access at LOG_LEVEL even with
+      # --no-access-log, so request lines (query strings) only stay out of
+      # the docker log at WARNING (#1486 F2).
+      LOG_LEVEL: WARNING
     # A fresh named volume is root-owned; hand it to appuser (uid 1000), then
     # drop privileges for migrations and the API server.
     user: "0:0"
@@ -274,9 +453,9 @@ services:
         chown 1000:1000 /opt/code/local_storage &&
         exec setpriv --reuid=1000 --regid=1000 --init-groups
         sh -c 'python -m alembic upgrade head &&
-        exec python -m uvicorn main:app --host 0.0.0.0 --port 8000'
+        exec python -m uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log'
     ports:
-      - "0.0.0.0:1421:8000"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:1421:8000"
     volumes:
       - openbb-workspace-data:/opt/code/local_storage
       - ${OPENBB_ENV_DIR}/workspace/admin-config.toml:/opt/code/scripts/cfgs/config.toml:ro
@@ -342,9 +521,10 @@ services:
     pull_policy: build
     restart: unless-stopped
     environment:
-      WORKSPACE_BACKEND_URL: http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1421
+      # The browser reaches the backend through the HTTPS gateway (same origin).
+      WORKSPACE_BACKEND_URL: https://${OPENBB_PUBLIC_HOST:-docker-host.example}/api/workspace
     ports:
-      - "0.0.0.0:1420:80"
+      - "${OPENBB_HTTP_BIND:-127.0.0.1}:1420:80"
     networks:
       - openbb-net
     logging: *logging
@@ -352,6 +532,39 @@ services:
       - workspace-backend
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # --- HTTPS gateway (#1486 F1) ------------------------------------------
+  # The only LAN entry point: https://$OPENBB_PUBLIC_HOST (443; port 80 only
+  # redirects to it). Every other service publishes its port on 127.0.0.1
+  # unless OPENBB_EXPOSE_HTTP=1 (see compose.sh). TLS uses Caddy's private
+  # local CA ("tls internal"); the CA key stays in the openbb-gateway-data
+  # volume and remote.sh exports only the public root certificate to
+  # ~/openbb-env/gateway/openbb-local-ca.crt. Routes: see gateway/Caddyfile.
+  gateway:
+    image: caddy:2.10.2-alpine
+    container_name: openbb-gateway
+    restart: unless-stopped
+    environment:
+      OPENBB_PUBLIC_HOST: ${OPENBB_PUBLIC_HOST:-docker-host.example}
+    ports:
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:80:80"
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - openbb-gateway-data:/data
+      - openbb-gateway-config:/config
+    networks:
+      - openbb-net
+    logging: *logging
+    depends_on:
+      - workspace
+      - workspace-backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -427,6 +640,20 @@ secrets:
     file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/litellm_api_key
   copilot_proxy_api_key:
     file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/copilot_proxy_api_key
+  portfolio_api_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/portfolio_api_token
+  import_wizard_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/import_wizard_token
+  # Owner-created (never generated or printed): Gitea token for feedback issues.
+  gitea_feedback_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/gitea_feedback_token
+  siteping_inbox_key:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/siteping_inbox_key
+  # PR #1491: generated by init_secrets.py, added by seed_workspace.py.
+  advisor_demo_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/advisor_demo_token
+  siteping_reporter_token:
+    file: ${OPENBB_ENV_DIR:?set by compose.sh}/secrets/siteping_reporter_token
 
 volumes:
   openbb-data:
@@ -435,6 +662,10 @@ volumes:
     name: openbb-workspace-data
   openbb-workspace-redis:
     name: openbb-workspace-redis
+  openbb-gateway-data:
+    name: openbb-gateway-data
+  openbb-gateway-config:
+    name: openbb-gateway-config
 
 networks:
   openbb-net:

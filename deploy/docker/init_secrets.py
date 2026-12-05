@@ -11,9 +11,28 @@ Creates, all mode 600 under OPENBB_ENV_DIR:
   MySQL ``fmp_user`` password, LiteLLM URL and key). The owner fills it in.
 * ``generated.env``: ``PI_WIDGET_BACKEND_TOKEN`` (as the Windows installer
   does when absent).
+* ``secrets/portfolio_api_token``: the Portfolio API bearer token (#1486),
+  generated the same way when missing or empty. compose mounts it only into
+  portfolio-api; seed_workspace.py puts it in the Portfolio connection's
+  headers. It is not derived from ``secrets.env``.
+* ``secrets/import_wizard_token``: the import wizard's bearer token (#1488),
+  generated the same way; mounted only into import-wizard and added by
+  seed_workspace.py to the Document Import connection's headers.
+* ``secrets/advisor_demo_token``: the advisor demo's bearer token (PR #1491
+  F1), generated the same way; mounted only into advisor-demo and added by
+  seed_workspace.py to the Advisor Demo connection and custom agent headers.
+* ``secrets/siteping_reporter_token``: the feedback reporter token (PR #1491
+  F2), generated the same way; mounted only into siteping and saved by
+  seed_workspace.py on the Advisor Demo connection, where the Workspace
+  overlay (logged-in sessions only) reads it.
+* ``secrets/siteping_inbox_key``: the feedback triage inbox key (#1490),
+  generated the same way; mounted only into siteping. ``secrets/
+  gitea_feedback_token`` is the owner's Gitea token: created EMPTY when
+  missing (so compose can start) and never written otherwise.
 * ``workspace/backend.env``: Workspace backend settings with the same
   overrides as scripts/setup_self_hosted_workspace.ps1 (#1261), adapted to
-  LAN origins, with freshly generated JWT/AES/storage secrets.
+  the HTTPS gateway origin, with freshly generated JWT/AES/storage secrets.
+  Its browser-facing URL keys are re-synced on every run (#1486 F1).
 * ``workspace/admin-config.toml`` and ``workspace/admin-credentials.json``:
   the local Workspace admin login (read it on the Docker host; never copy it).
 
@@ -76,6 +95,16 @@ SECRET_FILES = {
     "COPILOT_PROXY_API_KEY": "copilot_proxy_api_key",
 }
 
+
+# Generated (not derived from secrets.env), so render_runtime never rewrites it.
+PORTFOLIO_API_TOKEN_FILE = "portfolio_api_token"  # noqa: S105  # nosec B105
+IMPORT_WIZARD_TOKEN_FILE = "import_wizard_token"  # noqa: S105  # nosec B105
+# Feedback service (#1490): generated inbox key; the Gitea token is the owner's.
+SITEPING_INBOX_KEY_FILE = "siteping_inbox_key"
+# PR #1491: advisor-demo bearer token and the feedback reporter token.
+ADVISOR_DEMO_TOKEN_FILE = "advisor_demo_token"  # noqa: S105  # nosec B105
+SITEPING_REPORTER_TOKEN_FILE = "siteping_reporter_token"  # noqa: S105  # nosec B105
+GITEA_FEEDBACK_TOKEN_FILE = "gitea_feedback_token"  # noqa: S105  # nosec B105
 
 # Owned by compose.yaml (tunnel relay on the network gateway); a stale value in
 # secrets.env must not reach runtime.env.
@@ -153,8 +182,108 @@ def _write_private(path: Path, text: str) -> bool:
     return True
 
 
+def ensure_portfolio_api_token(env_dir: Path) -> bool:
+    """Create ``secrets/portfolio_api_token`` when missing or empty (#1486)."""
+    return ensure_token_file(env_dir, PORTFOLIO_API_TOKEN_FILE)
+
+
+def ensure_token_file(env_dir: Path, name: str) -> bool:
+    """Create ``secrets/<name>`` with a fresh token when missing or empty."""
+    path = env_dir / "secrets" / name
+    if path.is_file() and path.read_text(encoding="utf-8").strip():
+        path.chmod(0o600)
+        return False
+    # No trailing newline: the value is read verbatim.
+    _replace_private(path, _token(32))
+    return True
+
+
+PLACEHOLDER_HOST = "docker-host.example"
+
+
+def ensure_owner_file(env_dir: Path, name: str) -> bool:
+    """Create an EMPTY ``secrets/<name>`` (mode 600) when missing; never touch content.
+
+    Compose needs the file to exist to start the service; the owner writes
+    the value (the feedback service runs without Gitea while it is empty).
+    """
+    path = env_dir / "secrets" / name
+    if path.is_file():
+        path.chmod(0o600)
+        return False
+    _replace_private(path, "")
+    return True
+
+
+def public_address(env_dir: Path, key: str, default: str = "") -> str:
+    """``key`` from the process env, else from ``generated.env`` (as compose.sh)."""
+    value = os.environ.get(key, "")
+    if not value:
+        path = env_dir / "generated.env"
+        if path.is_file():
+            value = parse_env(path.read_text(encoding="utf-8")).get(key, "")
+    return value or default
+
+
+def backend_urls(
+    public_host: str, frontend_port: str, public_ip: str = ""
+) -> dict[str, str]:
+    """Browser-facing Workspace URLs: the HTTPS gateway origin (#1486 F1).
+
+    The plain-HTTP frontend origins stay in the CORS list for the
+    ``OPENBB_EXPOSE_HTTP=1`` escape hatch.
+    """
+    frontend = f"https://{public_host}"
+    origins = ",".join(
+        dict.fromkeys(
+            [
+                frontend,
+                f"http://{public_host}:{frontend_port}",
+                *(
+                    f"http://{host}:{frontend_port}"
+                    for host in (public_ip or os.environ.get("OPENBB_PUBLIC_IP"),)
+                    if host
+                ),
+            ]
+        )
+    )
+    return {
+        "FRONTENDURL": frontend,
+        "SELFURL": f"{frontend}/api/workspace",
+        "PROURL": frontend,
+        "BACKEND_CORS_ORIGINS": origins,
+    }
+
+
+def sync_backend_urls(path: Path, urls: dict[str, str]) -> bool:
+    """Rewrite only the URL keys of an existing ``backend.env``.
+
+    ``backend.env`` is created once (it holds the JWT/AES secrets), so a
+    change of the browser-facing origin must be applied in place. Every other
+    line is kept verbatim. Returns True when the file changed.
+    """
+    if not path.is_file():
+        return False
+    text = path.read_text(encoding="utf-8")
+    seen: set[str] = set()
+    lines = []
+    for line in text.splitlines():
+        key = line.split("=", 1)[0].strip() if "=" in line else ""
+        if key in urls and not line.lstrip().startswith("#"):
+            lines.append(f"{key}={urls[key]}")
+            seen.add(key)
+        else:
+            lines.append(line)
+    lines.extend(f"{key}={value}" for key, value in urls.items() if key not in seen)
+    new = "\n".join(lines) + "\n"
+    if new == text:
+        return False
+    _replace_private(path, new)
+    return True
+
+
 def _backend_env(
-    template: Path, public_host: str, frontend_port: str, backend_port: str
+    template: Path, public_host: str, frontend_port: str, public_ip: str = ""
 ) -> str:
     values: dict[str, str] = {}
     for line in template.read_text(encoding="utf-8-sig").splitlines():
@@ -163,19 +292,7 @@ def _backend_env(
             key, value = stripped.split("=", 1)
             values[key.strip()] = value
     jwt_secret = _token(64)
-    frontend = f"http://{public_host}:{frontend_port}"
-    origins = ",".join(
-        dict.fromkeys(
-            [
-                frontend,
-                *(
-                    f"http://{host}:{frontend_port}"
-                    for host in (os.environ.get("OPENBB_PUBLIC_IP"),)
-                    if host
-                ),
-            ]
-        )
-    )
+    urls = backend_urls(public_host, frontend_port, public_ip)
     values.update(
         {
             "DATABASE_TYPE": "sqlite",
@@ -186,9 +303,9 @@ def _backend_env(
             "JWT_SECRET": jwt_secret,
             "OPENBB_AUTH_TOKEN": _service_token(jwt_secret),
             "OPENBB_AES_KEY": _token(32),
-            "FRONTENDURL": frontend,
-            "SELFURL": f"http://{public_host}:{backend_port}",
-            "PROURL": frontend,
+            "FRONTENDURL": urls["FRONTENDURL"],
+            "SELFURL": urls["SELFURL"],
+            "PROURL": urls["PROURL"],
             "OPENBB_FRONTEND_USER_AGENT": "workspace-docker-host",
             "OPENBB_AI_USER_AGENT": "workspace-docker-host",
             "STORAGE_PROVIDER": "folder",
@@ -196,7 +313,7 @@ def _backend_env(
             "LOCAL_STORAGE_SECRET_KEY": _token(48),
             "DISABLE_REGISTRATION": "1",
             "DISABLE_CORS": "0",
-            "BACKEND_CORS_ORIGINS": origins,
+            "BACKEND_CORS_ORIGINS": urls["BACKEND_CORS_ORIGINS"],
             "HUBSPOT": "0",
             "PROMETHEUS": "0",
             "WORKERS": "1",
@@ -209,9 +326,11 @@ def main() -> int:
     """Run the command-line entry point."""
     env_dir = Path(os.environ["OPENBB_ENV_DIR"])
     release = Path(os.environ["OPENBB_RELEASE_DIR"])
-    public_host = os.environ.get("OPENBB_PUBLIC_HOST", "docker-host.example")
+    # remote.sh runs this without compose.sh's environment, so fall back to
+    # generated.env like compose.sh does (#1486 F1).
+    public_host = public_address(env_dir, "OPENBB_PUBLIC_HOST", PLACEHOLDER_HOST)
+    public_ip = public_address(env_dir, "OPENBB_PUBLIC_IP")
     frontend_port = os.environ.get("WORKSPACE_PORT", "1420")
-    backend_port = os.environ.get("WORKSPACE_BACKEND_PORT", "1421")
     created: list[str] = []
 
     if _write_private(env_dir / "secrets.env", SECRETS_TEMPLATE):
@@ -220,6 +339,18 @@ def main() -> int:
         env_dir / "generated.env", f"PI_WIDGET_BACKEND_TOKEN={_token(32)}\n"
     ):
         created.append("generated.env")
+
+    if ensure_portfolio_api_token(env_dir):
+        created.append("secrets/portfolio_api_token")
+    if ensure_token_file(env_dir, IMPORT_WIZARD_TOKEN_FILE):
+        created.append("secrets/import_wizard_token")
+    if ensure_token_file(env_dir, SITEPING_INBOX_KEY_FILE):
+        created.append("secrets/siteping_inbox_key")
+    for name in (ADVISOR_DEMO_TOKEN_FILE, SITEPING_REPORTER_TOKEN_FILE):
+        if ensure_token_file(env_dir, name):
+            created.append(f"secrets/{name}")
+    if ensure_owner_file(env_dir, GITEA_FEEDBACK_TOKEN_FILE):
+        created.append("secrets/gitea_feedback_token (EMPTY: owner must fill it)")
 
     template = (
         release / "third_party/workspace/backend-api/backend/envs/.env.sqlite.example"
@@ -230,9 +361,13 @@ def main() -> int:
     ws_dir = env_dir / "workspace"
     if _write_private(
         ws_dir / "backend.env",
-        _backend_env(template, public_host, frontend_port, backend_port),
+        _backend_env(template, public_host, frontend_port, public_ip),
     ):
         created.append("workspace/backend.env")
+    elif public_host != PLACEHOLDER_HOST and sync_backend_urls(
+        ws_dir / "backend.env", backend_urls(public_host, frontend_port, public_ip)
+    ):
+        created.append("workspace/backend.env URLs (updated)")
 
     config = ws_dir / "admin-config.toml"
     if not config.exists():

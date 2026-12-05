@@ -1,0 +1,27 @@
+diff --git a/src/lib/utils/createTemplates.ts b/src/lib/utils/createTemplates.ts
+--- a/src/lib/utils/createTemplates.ts
++++ b/src/lib/utils/createTemplates.ts
+@@ -39,6 +39,7 @@
+ import { getJsonWidget } from "./widget";
+ // advisor-demo overlay (deploy/docker/workspace-patches)
+ import { resolveCrossBackendSource } from "~/advisor/crossBackend";
++import { reusableTemplateDashboard } from "~/advisor/appReuse";
+ import { currentDateModifier } from "./widgetParams";
+ 
+ export const ONBOARDING_STORED_FILES = {
+@@ -209,6 +210,15 @@
+ }): Promise<string | undefined> {
+   const sourceId = source.id ?? source.uuid;
+   const templateId = `custom-${sourceId}-${slugify(template.name)}` as const;
++  // advisor-demo overlay (Gitea openbb-feedback#2): opening an app reuses its
++  // newest current-layout dashboard instead of adding "<App> (N)" copies.
++  if (dashboardBehavior === "auto") {
++    const reuse = reusableTemplateDashboard(items as any, templateId, template);
++    if (reuse) {
++      if (navigate) navigate(reuse.navigateTo);
++      return reuse.index;
++    }
++  }
+   const { index, tabName, navigateTo } = getUntouchedAppTabInfo(
+     templateId,
+     template.name,
