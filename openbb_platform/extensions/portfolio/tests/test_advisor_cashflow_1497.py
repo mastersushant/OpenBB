@@ -25,7 +25,7 @@ AS_OF = "2026-12-05"
 ROOT = Path(__file__).resolve().parents[4]
 TEMPLATES = ROOT / "deploy" / "docker" / "advisor-templates"
 
-CHK, SAV, CARD = (
+CHK, SAVG, CARD = (
     "BofA Checking (****1111)",
     "BofA Savings (****2222)",
     "BofA Card (****3333)",
@@ -66,10 +66,10 @@ def synthetic_rows():
                 f"{month}-25",
                 "",
                 -500.00,
-                "ONLINE BANKING TRANSFER TO SAV 2222",
+                "ONLINE BANKING TRANSFER TO SAVG 2222",
             ),
             row(
-                SAV,
+                SAVG,
                 "savings",
                 f"{month}-26",
                 "",
@@ -129,9 +129,9 @@ def test_same_account_equal_amounts_do_not_pair():
 def test_owner_rule_can_force_income():
     rows = [
         row(CHK, "checking", "2026-11-03", "", -75.00, "OUT"),
-        row(SAV, "savings", "2026-11-03", "", 75.00, "ZELLE FROM ROOMMATE"),
+        row(SAVG, "savings", "2026-11-03", "", 75.00, "ZELLE FROM ROOMMATE"),
     ]
-    linked = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, SAV]]}
+    linked = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, SAVG]]}
     assert {t.category for t in classified(rows, linked)} == {ac.TRANSFER}
     rules = {
         **linked,
@@ -469,7 +469,7 @@ def test_invalid_obligations_csv_is_503_not_500(client, monkeypatch, tmp_path, n
 def test_unrelated_equal_amounts_are_not_paired():
     rows = [
         row(CHK, "checking", "2026-11-03", "", -50.00, "CORNER STORE"),
-        row(SAV, "savings", "2026-11-04", "", 50.00, "FRIEND PAYBACK"),
+        row(SAVG, "savings", "2026-11-04", "", 50.00, "FRIEND PAYBACK"),
     ]
     assert {t.category for t in classified(rows)} == {ac.SPENDING, ac.INCOME}
 
@@ -482,14 +482,14 @@ def test_linked_accounts_pair_only_the_declared_accounts():
     linked = {**ac.DEFAULT_RULES, "linked_accounts": [[CARD, CHK]]}
     txns = classified(rows, linked)
     assert {t.category for t in txns} == {ac.CARD_PAYMENT}
-    other = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, SAV]]}
+    other = {**ac.DEFAULT_RULES, "linked_accounts": [[CHK, SAVG]]}
     assert {t.category for t in classified(rows, other)} == {ac.SPENDING, ac.REFUND}
 
 
 def test_pattern_on_one_leg_still_pairs():
     rows = [
         row(CHK, "checking", "2026-11-25", "", -500.00, "ONLINE BANKING TRANSFER TO X"),
-        row(SAV, "savings", "2026-11-26", "", 500.00, "DEPOSIT"),
+        row(SAVG, "savings", "2026-11-26", "", 500.00, "DEPOSIT"),
     ]
     assert {t.category for t in classified(rows)} == {ac.TRANSFER}
 
