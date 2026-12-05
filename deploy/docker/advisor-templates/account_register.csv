@@ -1,0 +1,5 @@
+label,institution,type,tax_type,owner_role,is_liability,in_net_worth,cadence_days,goal
+Brokerage ****0001,fidelity,brokerage,taxable,Owner,false,true,30,Retirement
+Checking ****0002,bofa,checking,taxable,Joint,false,true,7,Near-term goals
+Roth IRA ****0003,fidelity,retirement,tax_free,Spouse,false,true,30,Retirement
+Credit card ****0004,bofa,credit_card,none,Joint,true,true,30,

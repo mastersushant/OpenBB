@@ -24,7 +24,6 @@ import re
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Optional
 
 # ---------------------------------------------------------------------------
 # Ensure the fmp_cached provider package is importable from source checkout
@@ -124,15 +123,15 @@ class ESPPPurchase:
         disqualifying disposition or reported on Form 3922.
     """
 
-    offering_period_start: Optional[date] = None  # Start of ESPP enrollment window
-    offering_period_end: Optional[date] = None  # End of ESPP enrollment window
-    purchase_date: Optional[date] = None  # Date shares were bought
+    offering_period_start: date | None = None  # Start of ESPP enrollment window
+    offering_period_end: date | None = None  # End of ESPP enrollment window
+    purchase_date: date | None = None  # Date shares were bought
     fmv_offering_start: float = 0.0  # Stock closing price on offering start
     fmv_purchase_date: float = 0.0  # Stock closing price on purchase date
     purchase_price: float = 0.0  # Discounted per-share price paid
     purchase_quantity: float = 0.0  # Number of shares acquired
     purchase_value: float = 0.0  # Total cost = price × quantity
-    qualified_disposition_date: Optional[date] = (
+    qualified_disposition_date: date | None = (
         None  # Earliest date for LTCG treatment
     )
     purchase_deposit_to: str = ""  # Destination brokerage account
@@ -196,7 +195,7 @@ def parse_quantity(val: str) -> float:
         return 0.0
 
 
-def parse_date_str(val: str) -> Optional[date]:
+def parse_date_str(val: str) -> date | None:
     """Parse date strings like '09/30/2025' or '2025-09-30'."""
     if not val or val.strip() in ("--", "N/A", ""):
         return None
@@ -338,7 +337,7 @@ ON DUPLICATE KEY UPDATE
 """
 
 
-def get_connection(database: Optional[str] = None):
+def get_connection(database: str | None = None):
     """Get a pymysql connection, optionally overriding the database name."""
     import pymysql
     from openbb_fmp_cached.utils.database import DatabaseConfig, safe_identifier
@@ -369,7 +368,7 @@ def get_connection(database: Optional[str] = None):
     )
 
 
-def populate_table(records: list, database: Optional[str] = None) -> dict:
+def populate_table(records: list, database: str | None = None) -> dict:
     """Create table (if needed) and upsert ESPP purchase records.
 
     Returns summary dict with counts.
@@ -510,7 +509,7 @@ def main():
 
     # ---- Read input ----
     if args.file:
-        with open(args.file, "r", encoding="utf-8") as f:
+        with open(args.file, encoding="utf-8") as f:
             text = f.read()
     elif args.clipboard:
         try:

@@ -71,6 +71,8 @@ OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_s
 # The import wizard's own `upload_id` (endpoint options from /options/uploads):
 # links the step tracker and the preview to the same upload. Not a header field.
 UPLOAD = "upload_id"
+# Owner-config readouts (#1493) take the header's shared params by name.
+CONFIG_PARAMS = ("household_id", "as_of", "group_by")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -134,7 +136,26 @@ REAL: dict[str, Real] = {
     # PM, the Group-by pivot: "account" splits income per account).
     "pm_pf_income": Real(IMPORT, 20, 10, (OWNER, ACCOUNT, SNAPSHOT, "group_by")),
     "adv_plan_vesting": Real(IMPORT, 16, 8, (OWNER, ACCOUNT, SNAPSHOT)),
+    # Owner configuration readouts (#1493, AC-02), served by the same backend
+    # under /pm/config/*. Their params carry the header's shared names
+    # (household_id, as_of, group_by), so they join the shared groups directly.
+    "pm_pr_profiles": Real(IMPORT, 40, 8, CONFIG_PARAMS),
+    "pm_pr_assign": Real(IMPORT, 24, 9, CONFIG_PARAMS),
+    "pm_pr_compare": Real(IMPORT, 16, 9, CONFIG_PARAMS),
+    "pm_pr_models": Real(IMPORT, 24, 8, CONFIG_PARAMS),
+    "pm_pr_people": Real(IMPORT, 16, 8, CONFIG_PARAMS),
+    "pm_bk_sleeves": Real(IMPORT, 40, 8, CONFIG_PARAMS),
 }
+
+# The owner-config widgets (#1493), in their Profiles & Models order.
+CONFIG_WIDGETS = (
+    "pm_pr_profiles",
+    "pm_pr_assign",
+    "pm_pr_compare",
+    "pm_pr_models",
+    "pm_pr_people",
+    "pm_bk_sleeves",
+)
 
 # The import wizard's widgets, in their Documents & Review order.
 IMPORT_WIDGETS = (

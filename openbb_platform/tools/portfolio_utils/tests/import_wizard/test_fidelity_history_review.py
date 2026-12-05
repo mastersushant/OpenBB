@@ -108,7 +108,7 @@ def test_masking_helper_semantics() -> None:
     assert digit_count("1.234.567") == 7 and not is_masked_ok("1.234.567")
     assert is_masked_ok("Plan 1234")
     assert mask_label("Plan 1234") == "Plan 1234"
-    assert mask_label("Stock Plan 12.345.678") == "Stock Plan ****5678"
+    assert mask_label("Stock Plan 12.345.678") == "Account (****5678)"
     assert digits(mask_label("4111-1111-1111-1111")) == 4
 
 

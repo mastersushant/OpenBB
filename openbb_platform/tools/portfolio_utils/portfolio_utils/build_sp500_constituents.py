@@ -10,9 +10,9 @@ Usage:
     python Tools/build_sp500_constituents.py --database openbb_fmp_cache_test --source copy
 """
 
+import argparse
 import os
 import sys
-import argparse
 
 # ---------------------------------------------------------------------------
 # Ensure the fmp_cached provider package is importable from source checkout
@@ -88,7 +88,7 @@ def main():
     print(f"✅ Done — {stats['database']}")
     print(f"   Total rows: {stats['total_rows']}")
     print(f"   Sectors:    {stats['sectors']}")
-    print(f"   Top sectors:")
+    print("   Top sectors:")
     for s in stats["top_sectors"]:
         print(f"     {s['gics_sector']:30s} {s['cnt']:>4} companies")
     print(f"{'='*50}")

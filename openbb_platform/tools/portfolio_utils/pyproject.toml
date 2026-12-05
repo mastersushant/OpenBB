@@ -22,6 +22,8 @@ exchange-calendars = "^4.13.2"
 # Import wizard (#1488): XLSX read as values only; parse_fidelity_positions needs bs4.
 openpyxl = "*"
 beautifulsoup4 = "*"
+# Owner configuration (#1493): YAML templates, parsed with the safe loader only.
+pyyaml = "*"
 
 [tool.poetry.plugins."openbb_job_extension"]
 portfolio_utils = "portfolio_utils.jobs:get_job_definitions"

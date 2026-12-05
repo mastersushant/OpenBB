@@ -114,9 +114,8 @@ def test_two_processes_one_skipped_busy(holder, python_exe, child_env, state_roo
     assert (code, out) == (75, "busy")
 
     start = time.monotonic()
-    with pytest.raises(LockBusy) as excinfo:
-        with target_lock(DISPOSABLE_DB, root=state_root, entrypoint="test"):
-            pass
+    with pytest.raises(LockBusy) as excinfo, target_lock(DISPOSABLE_DB, root=state_root, entrypoint="test"):
+        pass
     assert time.monotonic() - start < 2.0, "busy lock must be refused without waiting"
     assert excinfo.value.database == DISPOSABLE_DB
     assert lock_status(DISPOSABLE_DB, root=state_root) == "busy"
@@ -157,11 +156,10 @@ def test_owner_metadata_written_and_overdue_holder_flagged(holder, state_root):
     assert owner["ended_utc"] is None
     assert set(owner) >= {"run_id", "pid", "entrypoint", "started_utc"}
 
-    with pytest.raises(LockBusy) as excinfo:
-        with target_lock(
-            DISPOSABLE_DB, root=state_root, entrypoint="t", deadline_s=0.0
-        ):
-            pass
+    with pytest.raises(LockBusy) as excinfo, target_lock(
+        DISPOSABLE_DB, root=state_root, entrypoint="t", deadline_s=0.0
+    ):
+        pass
     assert "LOCK_HELD_OVERDUE" in excinfo.value.findings
 
 
@@ -200,19 +198,17 @@ def test_reentrant_same_process(state_root):
         t.join(10)
         assert seen == ["busy"]
 
-        with pytest.raises(LockConflict):
-            with target_lock(
-                "obb_disposable_99999999", root=state_root, entrypoint="x"
-            ):
-                pass
+        with pytest.raises(LockConflict), target_lock(
+            "obb_disposable_99999999", root=state_root, entrypoint="x"
+        ):
+            pass
     # Fully released after the outer context exits.
     assert lock_status(DISPOSABLE_DB, root=state_root) == "free"
 
 
 def test_rejects_invalid_database_identifier(state_root):
-    with pytest.raises(ValueError):
-        with target_lock("../evil", root=state_root, entrypoint="x"):
-            pass
+    with pytest.raises(ValueError), target_lock("../evil", root=state_root, entrypoint="x"):
+        pass
 
 
 def test_rejects_unc_and_repo_root(monkeypatch, tmp_path):

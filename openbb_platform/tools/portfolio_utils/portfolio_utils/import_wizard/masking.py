@@ -1,40 +1,32 @@
-"""Shared account and number masking for labels that leave a module.
+"""Shared account-label masking (#1493 AC-02, mirrors #1492 AC-01).
 
-Rule: count ALL digits in a label, ignoring separators (spaces, dots, dashes,
-slashes). With more than 4 digits the label is masked down to ``****NNNN``
-(the last 4) and no other digit survives in the free text.
+A label may carry at most the last four numerals of an account number. Numerals
+are counted over the WHOLE label, so separators (``1234-5678-9012``,
+``123 456 789``) cannot hide a number. An unsafe label is replaced by
+``Account (****NNNN)``.
 """
 
 from __future__ import annotations
 
 import re
 
-MAX_DIGITS = 4
-# A digit run, possibly split by separators ("4111-1111", "1.234.567", "12 34").
-_DIGIT_RUN = re.compile(r"\d+(?:[\s.\-/,_]*\d+)*")
+MAX_LABEL_DIGITS = 4
+_DIGIT = re.compile(r"\d")
 
 
-def digit_count(text: str | None) -> int:
-    """Return the number of digits in ``text``, separators ignored."""
-    return sum(ch.isdigit() for ch in (text or ""))
+def digit_count(label: str) -> int:
+    """Total number of numerals in ``label`` (separators ignored)."""
+    return len(_DIGIT.findall(label or ""))
 
 
-def is_masked_ok(text: str | None) -> bool:
-    """Return True when ``text`` carries at most 4 digits."""
-    return digit_count(text) <= MAX_DIGITS
+def is_masked_ok(label: str) -> bool:
+    """Return True when ``label`` carries at most 4 numerals in total."""
+    return digit_count(label) <= MAX_LABEL_DIGITS
 
 
-def strip_digits(text: str | None) -> str:
-    """Return ``text`` with every digit run (and its separators) removed."""
-    out = _DIGIT_RUN.sub(" ", text or "")
-    return re.sub(r"\s+", " ", out).strip(" -")
-
-
-def mask_label(text: str | None) -> str:
-    """Return the label unchanged with <= 4 digits, else words plus ``****NNNN``."""
-    label = (text or "").strip()
+def mask_label(label: str) -> str:
+    """``label`` unchanged when masked, else ``Account (****NNNN)`` (last 4)."""
     if is_masked_ok(label):
         return label
-    last4 = "".join(ch for ch in label if ch.isdigit())[-MAX_DIGITS:]
-    words = strip_digits(label)
-    return f"{words} ****{last4}".strip()
+    nums = "".join(_DIGIT.findall(label))
+    return f"Account (****{nums[-4:]})"

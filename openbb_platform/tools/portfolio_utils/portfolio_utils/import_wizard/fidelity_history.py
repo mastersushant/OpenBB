@@ -70,7 +70,7 @@ from .importers import (
     extract as extract_base,
     importer_name,
 )
-from .masking import digit_count, mask_label, strip_digits
+from .masking import digit_count, mask_label
 from .validate import validate
 
 WILL_NOT_PUBLISH = "row will not publish"
@@ -217,6 +217,16 @@ class _Row:
         if idx is None or idx >= len(self.row):
             return ""
         return (self.row[idx] or "").strip()
+
+
+# A digit run, possibly split by separators ("4111-1111", "1.234.567", "12 34").
+_DIGIT_RUN = re.compile(r"\d+(?:[\s.\-/,_]*\d+)*")
+
+
+def strip_digits(text: str | None) -> str:
+    """Return ``text`` with every digit run (and its separators) removed."""
+    out = _DIGIT_RUN.sub(" ", text or "")
+    return re.sub(r"\s+", " ", out).strip(" -")
 
 
 def _label_account(ctx: Context, default: str) -> tuple[str, str]:

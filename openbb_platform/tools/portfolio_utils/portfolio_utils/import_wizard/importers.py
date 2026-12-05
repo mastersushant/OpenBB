@@ -51,8 +51,18 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "credit_card": "Credit card transactions (CSV)",
         "statement_pdf": "Statement (PDF, evidence only)",
     },
+    # Owner configuration (#1493): see owner_config / config_store.
+    "owner": {
+        "config_yaml": "Household configuration (YAML)",
+        "holding_map_csv": "Holding map (CSV)",
+        "account_register_csv": "Account register (CSV)",
+    },
 }
-INSTITUTION_LABELS = {"fidelity": "Fidelity", "bofa": "Bank of America"}
+INSTITUTION_LABELS = {
+    "fidelity": "Fidelity",
+    "bofa": "Bank of America",
+    "owner": "Owner",
+}
 
 POSITIONS_TABLE = "Portfolio_Positions"
 BANK_TABLE = "bank_transactions"
@@ -69,7 +79,9 @@ HISTORY_TABLES = (
     GRANTS_TABLE,
     VESTS_TABLE,
 )
-FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE, *HISTORY_TABLES)
+CONFIG_VERSION_TABLE = "owner_config_version"
+CONFIG_ITEM_TABLE = "owner_config_item"
+FACT_TABLES = (POSITIONS_TABLE, BANK_TABLE, *HISTORY_TABLES, CONFIG_ITEM_TABLE)
 
 # Flag kinds shown in the preview.
 DUPLICATE, CORRECTION, UNMAPPED, NOTE = "duplicate", "correction", "unmapped", "note"

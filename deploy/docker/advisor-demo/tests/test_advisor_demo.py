@@ -772,6 +772,27 @@ def test_wizard_widget_ids_exist_in_the_import_wizard_widgets_json():
     assert import_widgets.apps_manifest() == []
 
 
+def test_owner_config_widgets_are_real_and_follow_the_header(client):
+    """#1493 (AC-02): the six Profiles & Models / sleeves views are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.CONFIG_WIDGETS) & set(REGISTRY)  # no mock left here
+    pm = client.get("/apps.json").json()[2]
+    layout = _layout(pm)
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in apps.CONFIG_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        for param in ("household_id", "as_of", "group_by"):
+            assert param in names and wid in groups[param]["widgetIds"], (wid, param)
+
+
 def test_agent_never_requests_the_import_preview():
     ctx = {
         "primary_widgets": [],

@@ -30,7 +30,7 @@ SUBDIRS = ("inbox", "quarantine", "originals", "receipts", "staging")
 UPLOAD_ID_RE = re.compile(r"^U\d{8}T\d{6}Z-[0-9a-f]{6}$")
 RECEIPT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 SHA_RE = RECEIPT_ID_RE
-EXT_RE = re.compile(r"^\.(csv|xlsx|zip|pdf)$")
+EXT_RE = re.compile(r"^\.(csv|xlsx|zip|pdf|yaml|yml)$")
 
 
 class StoreError(ValueError):
