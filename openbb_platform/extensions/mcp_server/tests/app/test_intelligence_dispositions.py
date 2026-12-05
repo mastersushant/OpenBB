@@ -69,29 +69,29 @@ def test_all_78_operations_have_effect_and_access_dispositions():
         for row in _catalog_rows()
     ]
     assert Counter(decision.disposition for decision in decisions) == {
-        "direct": 60,
+        "direct": 69,
         "metadata_only": 4,
-        "restricted": 14,
+        "restricted": 5,
     }
     assert Counter(decision.access_class for decision in decisions) == {
         "provider_read": 34,
         "private_portfolio_read": 27,
-        "public_metadata": 13,
+        "public_metadata": 4,
         "financial_mutation": 3,
-        "job_control": 1,
+        "job_control": 10,
     }
 
 
-def test_ops_health_reads_are_restricted_for_every_profile():
-    """Advisor ops health reads (#1514) never become MCP tools."""
+def test_ops_health_reads_are_admitted_to_the_operator_profile_only():
+    """Advisor ops health reads (#1514) are operator tools, like cache jobs health."""
     policy = ExposurePolicy.load()
     rows = [row for row in _catalog_rows() if row["path"].startswith("/pi/ops/")]
     assert len(rows) == 9
     for row in rows:
         decision = policy.classify_operation(row["scope"], row["method"], row["path"])
-        assert decision.disposition == "restricted"
-        assert decision.admitted_profiles == ()
-        assert (row["mcp_status"], row["mcp_tool"]) == ("excluded", "")
+        assert decision.disposition == "direct"
+        assert decision.access_class == "job_control"
+        assert decision.admitted_profiles == ("portfolio-ops",)
 
 
 def test_state_changes_are_explicit_regardless_of_http_method():
@@ -132,7 +132,7 @@ def test_adapter_relationships_have_unique_direct_tool_identities():
         f"intelligence_{row['path'].strip('/').replace('/', '_').replace('-', '_')}"
         for row in direct_reads
     }
-    assert len(direct_reads) == len(names) == 59
+    assert len(direct_reads) == len(names) == 68
     assert {row["mcp_tool"] for row in direct_reads} == names
 
 

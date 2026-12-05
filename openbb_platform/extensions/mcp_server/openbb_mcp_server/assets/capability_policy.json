@@ -2,7 +2,7 @@
   "schema_version": 1,
   "operation_catalog": {
     "file": "capability_policy_operations.csv",
-    "sha256": "c9ca633c3b22089dcb8813316e175b5f3672f49296a2c076e5ddbd860bc677b0"
+    "sha256": "bb8574c71bc5b4d48b2dcd844aa44312b66fe5481ebf87a14f935400be6d06c0"
   },
   "reviewed_metadata_ids": [
     "platform:profile:platform-standard",
@@ -159,6 +159,17 @@
       "access_class": "provider_read",
       "admitted_profiles": ["portfolio-read", "portfolio-ops"],
       "reason": "Read-only backtest validation report computed from cached fmp_cached bars; places no orders and writes nothing."
+    },
+    {
+      "id": "operator-ops-health-reads",
+      "priority": 95,
+      "scopes": ["live-intelligence-custom"],
+      "methods": ["GET"],
+      "path_prefixes": ["/pi/ops/"],
+      "disposition": "direct",
+      "access_class": "job_control",
+      "admitted_profiles": ["portfolio-ops"],
+      "reason": "Advisor ops and cache health reads (#1514) probe the cache database, jobs store and MCP servers; like the cache jobs health read they are admitted to the operator profile only."
     },
     {
       "id": "operator-cache-jobs",
@@ -457,17 +468,6 @@
       "access_class": "public_metadata",
       "admitted_profiles": [],
       "reason": "Workspace manifests, health, and selector helpers remain outside the Portfolio MCP tool surface."
-    },
-    {
-      "id": "deny-ops-health-reads",
-      "priority": 85,
-      "scopes": ["live-intelligence-custom"],
-      "methods": ["GET"],
-      "path_prefixes": ["/pi/ops/"],
-      "disposition": "restricted",
-      "access_class": "public_metadata",
-      "admitted_profiles": [],
-      "reason": "Advisor ops and cache health reads (#1514) are operator widgets behind the backend token; they probe the cache database, jobs store and MCP servers and stay outside the MCP tool surface."
     },
     {
       "id": "portfolio-custom-private",
@@ -874,7 +874,7 @@
       "portfolio-custom-provider": "portfolio-custom-api",
       "deny-raw-portfolio-private": "portfolio-custom-api",
       "deny-portfolio-non-tools": "portfolio-custom-api",
-      "deny-ops-health-reads": "intelligence-widgets",
+      "operator-ops-health-reads": "jobs-and-cache-operations",
       "core-provider-and-compute": "fmp-routing-waves",
       "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
       "fmp-cached-xlsx-restricted": "fmp-cached-gap-fetchers",
