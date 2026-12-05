@@ -585,6 +585,19 @@
       ]
     },
     {
+      "id": "fmp-cached-market-breadth",
+      "priority": 20,
+      "scopes": ["portfolio-venv-core-in-process"],
+      "path_prefixes": ["/api/v1/fmp_cached/market_breadth"],
+      "disposition": "direct",
+      "access_class": "provider_read",
+      "admitted_profiles": [
+        "platform-standard",
+        "portfolio-read",
+        "portfolio-ops"
+      ]
+    },
+    {
       "id": "fmp-cached-xlsx-restricted",
       "priority": 20,
       "scopes": ["portfolio-venv-core-in-process"],
@@ -782,6 +795,17 @@
         "review_triggers": ["gap route added or removed", "query forwarding changed", "xlsx exposure changed"],
         "implementation_state": "implemented_product"
       },
+      "advisor-market-overview": {
+        "owner_issues": ["#1508 Advisor market overview"],
+        "rationale": "Market breadth (#1508) is a read-only computation over cached EOD bars; it gets the same provider_read grant as every other fmp_cached route.",
+        "source_evidence": [
+          "openbb_platform/providers/fmp_cached/openbb_fmp_cached/market_breadth.py",
+          "openbb_platform/providers/fmp_cached/openbb_fmp_cached/routers/market_breadth_router.py",
+          "openbb_platform/providers/fmp_cached/tests/test_market_overview_1508.py"
+        ],
+        "review_triggers": ["breadth source other than cached EOD bars", "write path added"],
+        "implementation_state": "implemented_product"
+      },
       "portfolio-custom-api": {
         "owner_issues": ["#2172 Implement Portfolio adapter", "#2173 Verify Portfolio boundaries"],
         "rationale": "The reviewed adapter admits 15 sanitized analytics operations, permanently denies five raw private-data operations (including the snapshot-dates helper from #1486), and excludes six Workspace manifest, health, and selector helpers.",
@@ -931,6 +955,7 @@
       "operator-ops-health-reads": "advisor-ops-health",
       "core-provider-and-compute": "fmp-routing-waves",
       "fmp-cached-gap-routes": "fmp-cached-gap-fetchers",
+      "fmp-cached-market-breadth": "advisor-market-overview",
       "fmp-cached-xlsx-restricted": "fmp-cached-gap-fetchers",
       "workspace-intelligence": "intelligence-widgets",
       "deny-unreviewed-core": "fmp-routing-waves",

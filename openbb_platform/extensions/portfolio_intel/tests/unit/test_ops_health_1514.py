@@ -10,15 +10,25 @@ MCP servers. Nothing here opens a network socket or the live database.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+
+# ops_sources reads fmp_sync from portfolio_utils, which the image installs
+# beside this extension (deploy/docker/Dockerfile). This package's own test
+# environment does not, so fall back to the checkout's copy.
+if importlib.util.find_spec("portfolio_utils") is None:
+    sys.path.append(
+        str(Path(__file__).resolve().parents[4] / "tools" / "portfolio_utils")
+    )
 
 # Same opt-in as the other widget-backend suites; the ops gate reads the
 # token at call time, so tests set it per test.
