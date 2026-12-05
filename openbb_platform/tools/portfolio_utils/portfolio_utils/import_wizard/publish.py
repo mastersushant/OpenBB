@@ -30,6 +30,7 @@ from portfolio_utils.parse_fidelity_positions import (
     _rebuild_portfolio_basket_for_snapshot,
 )
 
+from .account_register import DDL_SQLITE as REGISTER_DDL_SQLITE
 from .config_store import CONFIG_SANDBOX_DDL
 from .importers import BANK_TABLE, POSITIONS_TABLE, position_key
 
@@ -74,7 +75,7 @@ POSITION_COLUMNS = (
     "grant_date",
 )
 
-SANDBOX_DDL = (
+SANDBOX_DDL: tuple[str, ...] = (
     (
         """CREATE TABLE IF NOT EXISTS Portfolio_Positions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -112,6 +113,8 @@ SANDBOX_DDL = (
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""",
     )
     + CONFIG_SANDBOX_DDL
+    # The owner's account register (#1492) lives beside the facts in the sandbox.
+    + (REGISTER_DDL_SQLITE,)
 )
 
 
@@ -163,6 +166,16 @@ class SqlTarget:
         return self._cursor(conn)
 
     # -- reads (preview) ------------------------------------------------------
+    def read_rows(self, sql: str, params: Sequence[Any] = ()) -> list[tuple]:
+        """Run one read-only query (``%s`` placeholders) and return its rows."""
+        conn = self._connect()
+        try:
+            cur = self._cursor(conn)
+            cur.execute(sql, params)
+            return [tuple(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
     def account_owners(self) -> list[tuple[str, str]]:
         """``(account_name, owner)`` rows of ``Account_Owner``."""
         conn = self._connect()

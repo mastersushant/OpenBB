@@ -51,6 +51,14 @@ ACTOR = "workspace-import-connection"
 _TEXT_FIELD = re.compile(r"^[\w .,'&/()#*-]{0,64}$")
 
 
+def _iso_day(value: Any) -> str:
+    """``YYYY-MM-DD`` for a parsable date value, else ``""`` (empty/None/garbage)."""
+    try:
+        return date.fromisoformat(str(value or "")[:10]).isoformat()
+    except ValueError:
+        return ""
+
+
 class WizardError(ValueError):
     """A request the wizard refuses (message is safe to show)."""
 
@@ -219,6 +227,7 @@ class Wizard:
         if result.problem:
             return self._quarantine(state, "extract", result.problem)
         state["importer"] = result.importer
+        state["reconciliation"] = result.reconciliation
         state["messages"].extend(result.notes)
         self._flag_against_target(state, result)
         state["records"] = [
@@ -492,15 +501,24 @@ class Wizard:
         original: str,
     ) -> dict[str, Any]:
         dates = sorted(
-            d
-            for d in (
-                str(v.get("posted_date") or v.get("snapshot_date") or "")[:10]
-                for v in (r["values"] for r in state["records"])
+            day
+            for day in (
+                _iso_day(
+                    r["values"].get("posted_date") or r["values"].get("snapshot_date")
+                )
+                for r in state["records"]
             )
-            if d
+            if day
         )
         if state.get("config"):
             dates = [state["config"]["as_of"]]
+        recon = state.get("reconciliation") or {}
+        if recon.get("period_start") and recon.get("period_end"):
+            period = {"start": recon["period_start"], "end": recon["period_end"]}
+        elif dates:
+            period = {"start": dates[0], "end": dates[-1]}
+        else:
+            period = {}
         return {
             "receipt_id": receipt_id,
             "upload_id": state["upload_id"],
@@ -517,7 +535,16 @@ class Wizard:
             "target": self.target.name,
             "tables": counts,
             "row_counts": dict(state["counts"]),
-            "period": {"start": dates[0], "end": dates[-1]} if dates else {},
+            "period": period,
+            # Owner-config records (#1493) carry no account_name; skip them.
+            "accounts": sorted(
+                {
+                    r["values"]["account_name"]
+                    for r in state["records"]
+                    if "account_name" in r["values"]
+                }
+            ),
+            "reconciliation": state.get("reconciliation") or {},
             "original": original,
         }
 

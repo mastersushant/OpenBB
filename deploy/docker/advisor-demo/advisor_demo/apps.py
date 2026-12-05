@@ -150,6 +150,12 @@ REAL: dict[str, Real] = {
     "pm_bk_detail": Real(IMPORT, 26, 18, ROLLUP_PARAMS),
     "pm_bk_holdings": Real(IMPORT, 20, 12, ROLLUP_PARAMS),
     "pm_bk_tags": Real(IMPORT, 40, 8, ROLLUP_PARAMS),
+    # Account register, coverage, reconciliation and refresh log (#1492). Served
+    # by the import-wizard backend (it owns receipts and the publish target).
+    "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_ov_coverage": Real(IMPORT, 12, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_recon": Real(IMPORT, 22, 8, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_refresh_log": Real(IMPORT, 18, 8, (ACCOUNT,)),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.

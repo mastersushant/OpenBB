@@ -452,6 +452,10 @@
   "tt_validation_verdict"
  ],
  "Document Import": [
+  "adv_acct_kpis",
+  "adv_acct_recon",
+  "adv_acct_refresh_log",
+  "adv_ov_coverage",
   "import_duplicates",
   "import_history",
   "import_preview",
