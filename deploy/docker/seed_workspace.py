@@ -518,6 +518,7 @@ def seed(env: dict[str, str], env_dir: Path, wait: int) -> int:
     failures += seed_agents(api, settings, build_agents(env, generated))
     failures += check_advisor_apps(reachable)
     migrate_dashboards(api, settings, {b["legacy_url"]: b["url"] for b in desired})
+    sync_dashboard_headers(api, settings, reachable)
     report_demo_dashboards(api, settings, reachable)
     return failures
 
@@ -647,6 +648,90 @@ def migrate_dashboards(
     if items:
         _request("POST", url, api, {"items": items})
     print(f"seed: migrated {len(items)} dashboard(s) to the gateway URLs")
+    return len(items)
+
+
+def _managed_headers(
+    backends: list[dict[str, Any]],
+) -> list[tuple[str, dict[str, str]]]:
+    """(gateway URL, header record) for each backend that sends headers."""
+    out = []
+    for backend in backends:
+        record = {
+            h["key"]: h["value"]
+            for h in backend.get("endpointHeaders") or []
+            if h.get("location", "headers") == "headers"
+        }
+        if record:
+            out.append((normalize_url(backend["url"]), record))
+    return out
+
+
+def refresh_widget_headers(
+    content: Any, managed: list[tuple[str, dict[str, str]]]
+) -> tuple[Any, int]:
+    """Give saved widgets of a header-gated backend that backend's headers.
+
+    A dashboard keeps a copy of each widget's request headers
+    (``endpoint.headers``) from when it was placed, so widgets placed before
+    a backend was gated (PR #1491 F1: advisor-demo) keep calling it without
+    the token. Only the managed header keys are set; others are kept.
+    Returns (new content, widgets changed).
+    """
+    changed = 0
+
+    def walk(node: Any) -> None:
+        nonlocal changed
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        endpoint = node.get("endpoint")
+        if isinstance(endpoint, dict) and isinstance(endpoint.get("url"), str):
+            url = normalize_url(endpoint["url"])
+            for base, record in managed:
+                if url == base or url.startswith(base + "/"):
+                    headers = endpoint.get("headers")
+                    headers = dict(headers) if isinstance(headers, dict) else {}
+                    if any(headers.get(k) != v for k, v in record.items()):
+                        endpoint["headers"] = {**headers, **record}
+                        changed += 1
+                    break
+        for value in node.values():
+            walk(value)
+
+    copy = json.loads(json.dumps(content))
+    walk(copy)
+    return (copy if changed else content), changed
+
+
+def sync_dashboard_headers(
+    api: dict[str, str], settings: dict[str, str], backends: list[dict[str, Any]]
+) -> int:
+    """Refresh stale widget headers in the admin's owned dashboards.
+
+    Prints counts only (never a header value). Returns dashboards updated.
+    """
+    managed = _managed_headers(backends)
+    url = f"{settings['backend_url']}/pro/dash/sync"
+    owned = (_request("GET", url, api) or {}).get("owned") or {}
+    items: dict[str, Any] = {}
+    widgets = 0
+    for dash_id, dash in owned.items():
+        content = (dash or {}).get("content")
+        if not isinstance(content, dict):
+            continue
+        new, count = refresh_widget_headers(content, managed)
+        if count:
+            items[str(dash_id)] = new
+            widgets += count
+    if items:
+        _request("POST", url, api, {"items": items})
+    print(
+        f"seed: refreshed headers of {widgets} widget(s) in {len(items)} dashboard(s)"
+    )
     return len(items)
 
 

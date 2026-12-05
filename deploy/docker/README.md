@@ -236,7 +236,10 @@ The browser refreshes the agent list from `agents.json` on every load.
 **Advisor demo access (PR #1491).** Every advisor-demo route except
 `/health` needs `Authorization: Bearer <secrets/advisor_demo_token>`
 (fail closed: 503 without a configured token, 401 without a bearer, 403 for
-a wrong one). `/v1/query` (which spends the LiteLLM key) also allows
+a wrong one). A saved dashboard keeps a copy of each widget's request
+headers from when it was placed, so the seed also gives the admin's owned
+dashboards' widgets of a header-gated backend that backend's current
+headers (counts only are printed). `/v1/query` (which spends the LiteLLM key) also allows
 `ADVISOR_DEMO_QUERY_PER_MINUTE` requests per client and minute (default 20;
 one question is usually two requests) and bodies up to
 `ADVISOR_DEMO_MAX_BODY_BYTES` (default 2 MiB). The model's Markdown is

@@ -553,3 +553,66 @@ def test_workspace_slug_matches_the_frontend():
         "personal-financial-advisor"
     )
     assert seed_workspace.workspace_slug(" Trading & Intel ") == "trading--intel"
+
+
+# --- PR #1491 F1: dashboards keep a copy of each widget's request headers ----
+def _dash_widget(url: str, headers: dict) -> dict:
+    return {"id": "w", "endpoint": {"url": url, "method": "GET", "headers": headers}}
+
+
+def test_refresh_widget_headers_sets_only_gated_backend_widgets():
+    backends = seed_workspace.build_backends({}, _generated())
+    managed = seed_workspace._managed_headers(
+        backends
+    )  # pylint: disable=protected-access
+    content = {
+        "data": {
+            "widgets": [
+                _dash_widget("https://lanhost.example/advisor-demo/w/a", {}),
+                _dash_widget("https://lanhost.example/openbb/api/x", {}),
+                _dash_widget("https://lanhost.example/advisor-demoX/w/a", {}),
+                _dash_widget("https://elsewhere.example/advisor-demo/w", {}),
+                _dash_widget(
+                    "https://lanhost.example/portfolio-api/p",
+                    {"Authorization": f"Bearer {FAKE_PORTFOLIO_TOKEN}", "X-Keep": "1"},
+                ),
+            ]
+        }
+    }
+    new, changed = seed_workspace.refresh_widget_headers(content, managed)
+    assert changed == 1
+    widgets = new["data"]["widgets"]
+    assert widgets[0]["endpoint"]["headers"] == {
+        "Authorization": f"Bearer {FAKE_ADVISOR_TOKEN}",
+        "X-OpenBB-Feedback-Token": FAKE_REPORTER_TOKEN,
+    }
+    assert [w["endpoint"]["headers"] for w in widgets[1:4]] == [{}, {}, {}]
+    assert widgets[4]["endpoint"]["headers"]["X-Keep"] == "1"
+    assert content["data"]["widgets"][0]["endpoint"]["headers"] == {}, "no mutation"
+    again, changed = seed_workspace.refresh_widget_headers(new, managed)
+    assert changed == 0 and again is new
+
+
+def test_seed_refreshes_stale_widget_headers_once_and_prints_no_value(
+    env_dir, monkeypatch, capsys
+):
+    fake = FakeWorkspace()
+    fake.dashboards = {
+        "d-1": {
+            "data": {
+                "widgets": [
+                    _dash_widget("https://lanhost.example/advisor-demo/w/adv_x", {})
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(seed_workspace, "_request", fake)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    headers = fake.dashboards["d-1"]["data"]["widgets"][0]["endpoint"]["headers"]
+    assert headers["Authorization"] == f"Bearer {FAKE_ADVISOR_TOKEN}"
+    out = capsys.readouterr().out
+    assert "refreshed headers of 1 widget(s) in 1 dashboard(s)" in out
+    assert FAKE_ADVISOR_TOKEN not in out and FAKE_REPORTER_TOKEN not in out
+    posts = len(fake.dashboard_posts)
+    assert seed_workspace.seed({}, env_dir, wait=0) == 0
+    assert len(fake.dashboard_posts) == posts, "second run must not write"
