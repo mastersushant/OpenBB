@@ -233,10 +233,14 @@ def _citation(widget: dict[str, Any]) -> dict[str, Any]:
 
 
 def _targets(ctx: dict[str, Any]) -> list[dict[str, Any]]:
-    """Widgets whose data the agent asks for: explicit selection, else the tab."""
+    """Widgets whose data the agent asks for: explicit selection, else the tab.
+
+    A selection is exclusive: the tab's other widgets (which may hold real
+    account data) are not fetched when the user picked widgets for the chat.
+    """
     seen: set[str] = set()
     out = []
-    for widget in ctx["primary_widgets"] + ctx["widgets_in_view"]:
+    for widget in ctx["primary_widgets"] or ctx["widgets_in_view"]:
         key = widget["uuid"] or str(widget["widget_id"])
         if key in seen or not widget.get("widget_id") or not widget.get("origin"):
             continue

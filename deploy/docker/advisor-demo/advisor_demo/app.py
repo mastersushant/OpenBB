@@ -8,6 +8,7 @@ Endpoints: ``/health``, ``/widgets.json``, ``/apps.json``, ``/agents.json``,
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any
 
@@ -16,6 +17,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import agent, apps, pdfs, widgets
+
+
+def _configure_logging() -> logging.Logger:
+    """Send this package's INFO records (model, status, tokens) to stderr.
+
+    uvicorn configures only its own loggers, so the agent's one metadata line
+    per model call (``advisor_llm ...``, #1489) was dropped at the root's
+    WARNING level.
+    """
+    log = logging.getLogger("advisor_demo")
+    log.setLevel(logging.INFO)
+    if not any(getattr(h, "_advisor_demo", False) for h in log.handlers):
+        handler = logging.StreamHandler()
+        handler._advisor_demo = True  # type: ignore[attr-defined]  # pylint: disable=protected-access
+        handler.setFormatter(logging.Formatter("%(levelname)s: %(name)s %(message)s"))
+        log.addHandler(handler)
+    return log
+
+
+_configure_logging()
 
 app = FastAPI(title="Advisor UX demo (synthetic)", docs_url=None, redoc_url=None)
 

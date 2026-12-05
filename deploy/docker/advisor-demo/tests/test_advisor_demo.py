@@ -763,3 +763,45 @@ def test_agent_never_requests_the_import_preview():
     requested = {w["widget_id"] for w in agent._targets(ctx)}  # noqa: SLF001
     assert "import_preview" not in requested
     assert {"import_wizard", "import_history"} <= requested
+
+
+def test_agent_explicit_selection_limits_the_data_it_requests():
+    """A widget added to the chat is the only one whose data is fetched.
+
+    Without a selection the agent reads the tab's widgets; with one, the
+    other widgets on the tab (possibly real account data) stay out of the
+    model's context (found while verifying the live agent, #1489).
+    """
+    mock = {
+        "widget_id": "pm_tx_kpis",
+        "uuid": "u-mock",
+        "origin": "Advisor Demo (synthetic)",
+    }
+    real = {
+        "widget_id": "pi_cost_basis",
+        "uuid": "u-real",
+        "origin": "Portfolio Intelligence",
+    }
+    selected = {"primary_widgets": [mock], "widgets_in_view": [mock, real]}
+    assert [w["uuid"] for w in agent._targets(selected)] == ["u-mock"]  # noqa: SLF001
+    tab_only = {"primary_widgets": [], "widgets_in_view": [mock, real]}
+    assert [w["uuid"] for w in agent._targets(tab_only)] == [  # noqa: SLF001
+        "u-mock",
+        "u-real",
+    ]
+
+
+def test_agent_metadata_log_line_reaches_the_container_log():
+    """The per-call ``advisor_llm`` line (model, status, tokens) is INFO (#1489)."""
+    import logging  # pylint: disable=import-outside-toplevel
+
+    from advisor_demo import (
+        app as app_module,
+    )  # pylint: disable=import-outside-toplevel
+
+    log = logging.getLogger("advisor_demo.llm")
+    assert log.isEnabledFor(logging.INFO)
+    package = logging.getLogger("advisor_demo")
+    before = len(package.handlers)
+    app_module._configure_logging()  # noqa: SLF001  # idempotent
+    assert len(package.handlers) == before >= 1
