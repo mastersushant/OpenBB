@@ -78,8 +78,24 @@ TEMPLATE_FIELDS = {
 _ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}…?$")
 
 
-class PathNotAllowed(ValidationError):
+class LocalReason(ValidationError):
+    """A refusal raised by this package with a fixed, literal reason.
+
+    Only subclasses of this class may show their text to the model; the text
+    must never be built from gateway responses or file contents.
+    """
+
+
+class PathNotAllowed(LocalReason):
     """The upload path is outside the operator's allowlist."""
+
+
+class PreviewRequired(LocalReason):
+    """Accept was attempted without a passing preview."""
+
+
+class UploadChanged(LocalReason):
+    """The upload changed after its preview."""
 
 
 # ---- sanitisers --------------------------------------------------------------
@@ -258,7 +274,7 @@ class ImportTools:
         """Accept a previewed upload that passed validation (state-changing)."""
         uid = (upload_id or "").strip()
         if uid not in self.previewed:
-            raise ValidationError(
+            raise PreviewRequired(
                 "run import_preview_summary first: only an upload whose preview "
                 "passed validation can be accepted"
             )
@@ -266,7 +282,7 @@ class ImportTools:
         current = sanitise_summary(client.summary(uid))
         if current.get("sha256", "") != self.previewed[uid]:
             self.previewed.pop(uid, None)
-            raise ValidationError("upload changed since its preview; preview again")
+            raise UploadChanged("upload changed since its preview; preview again")
         res = client.accept(uid)
         self.previewed.pop(uid, None)
         return {

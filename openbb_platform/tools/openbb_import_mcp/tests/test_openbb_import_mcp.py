@@ -82,6 +82,7 @@ class Stub:
         self.state = "blocked"
         self.requests: list[dict[str, Any]] = []
         self.port = 0
+        self.decide_body: Any = None
 
 
 def _handler(stub: Stub) -> type[BaseHTTPRequestHandler]:
@@ -128,6 +129,8 @@ def _handler(stub: Stub) -> type[BaseHTTPRequestHandler]:
                     ],
                 )
             if method == "POST" and path == "/import/decide":
+                if stub.decide_body is not None:
+                    return self._send(409, stub.decide_body)
                 if stub.state != "blocked":
                     return self._send(409, {"message": "upload is failed"})
                 stub.state = "completed"
@@ -371,7 +374,23 @@ def test_upload_outside_allowlist_is_refused_over_stdio(env, stub, tmp_path):
 def test_missing_token_file_error_is_clean(env, tmp_path):
     env = {**env, "OPENBB_IMPORT_TOKEN_FILE": str(tmp_path / "missing")}
     _n, results = _run(env, [("import_status", {})], tmp_path)
-    assert "token" in _error(results[0][1])
+    assert _error(results[0][1]).endswith(": authentication failed")
+
+
+def test_gateway_error_text_never_reaches_tool_error(env, stub, tmp_path):
+    stub.decide_body = {
+        "message": "duplicate entry 'ACCT 9876-5432-10' row qty 1500"
+    }
+    calls = [
+        ("import_preview_summary", {"upload_id": UPLOAD_ID}),
+        ("import_accept", {"upload_id": UPLOAD_ID}),
+    ]
+    _n, results = _run(env, calls, tmp_path)
+    err = _error(results[1][1])
+    assert "9876" not in err
+    assert "1500" not in err
+    assert "duplicate" not in err
+    assert err.endswith(": validation failed")
 
 
 # ---- path allowlist (unit) ---------------------------------------------------

@@ -1,4 +1,10 @@
-"""``openbb-import-mcp``: stdio MCP server for the import wizard (#1520)."""
+"""``openbb-import-mcp``: stdio MCP server for the import wizard (#1520).
+
+Tool errors carry a fixed message per exception class ("authentication
+failed", "import service unavailable", "validation failed", "import request
+failed"). Gateway-supplied text is never passed to the model; only literal
+reasons raised locally (``LocalReason``) are shown.
+"""
 
 from __future__ import annotations
 
@@ -10,9 +16,14 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from openbb_import_client.client import ImportClientError
+from openbb_import_client.client import (
+    AuthError,
+    ImportClientError,
+    UnavailableError,
+    ValidationError,
+)
 
-from .tools import ImportTools
+from .tools import ImportTools, LocalReason
 
 LOG = logging.getLogger("openbb_import_mcp")
 
@@ -24,15 +35,33 @@ INSTRUCTIONS = (
 )
 
 
+def _fixed_message(exc: ImportClientError) -> str:
+    """Return a constant message for the exception class (never ``str(exc)``)."""
+    if isinstance(exc, AuthError):
+        return "authentication failed"
+    if isinstance(exc, UnavailableError):
+        return "import service unavailable"
+    if isinstance(exc, ValidationError):
+        return "validation failed"
+    return "import request failed"
+
+
 def _guard(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """Turn failures into clean tool errors (no paths, tokens or tracebacks)."""
+    """Turn failures into clean tool errors (no paths, tokens or tracebacks).
+
+    The message depends only on the exception class: gateway-supplied text is
+    never forwarded to the model. The sole exception is ``LocalReason``, whose
+    literal text is written by this package (e.g. "upload not previewed").
+    """
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
         try:
             return fn(*args, **kwargs)
-        except ImportClientError as exc:
+        except LocalReason as exc:
             raise ToolError(str(exc)) from None
+        except ImportClientError as exc:
+            raise ToolError(_fixed_message(exc)) from None
         except Exception as exc:  # noqa: BLE001  # pylint: disable=broad-except
             LOG.error("tool %s failed (%s)", fn.__name__, type(exc).__name__)
             raise ToolError("internal error in the import MCP server") from None
