@@ -565,9 +565,9 @@ def _coverage(  # pylint: disable=too-many-arguments,too-many-positional-argumen
     return "partial" if late or any(a in flows.problems for a in accounts) else "full"
 
 
-def _run(
+def _run(  # pylint: disable=too-many-locals
     target: Any, params: dict[str, str]
-) -> _Run:  # pylint: disable=too-many-locals
+) -> _Run:
     as_of = _as_of(params.get("as_of", ""))
     period = (params.get("period") or DEFAULT_PERIOD).strip().lower()
     start = period_start(period, as_of)
@@ -581,14 +581,14 @@ def _run(
         return run
     try:
         run.dates, run.late = _valuation_dates(target, start, as_of)
+        snapshots = [read_positions(target, day.isoformat()) for day in run.dates]
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("pm returns store unavailable: %s", type(exc).__name__)
-        run.status = "unavailable"
+        run.status, run.dates = "unavailable", []
         return run
     rollups: list[Rollup] = []
     positions: list[Position] = []
-    for day in run.dates:
-        snap_as_of, held = read_positions(target, day.isoformat())
+    for day, (snap_as_of, held) in zip(run.dates, snapshots):
         positions += held
         inputs = replace(
             base,

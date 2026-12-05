@@ -662,3 +662,24 @@ def test_manifest_serves_the_two_performance_widgets() -> None:
         assert {"household_id", "account_scope", "as_of", "group_by", "period"} <= names
     assert served["pm_pf_twr"]["endpoint"] == "pm/returns"
     assert served["pm_pf_bench"]["endpoint"] == "pm/benchmark"
+
+
+class DownTarget:
+    """A publish target whose store cannot be reached."""
+
+    name = "down"
+
+    def connect(self):
+        raise ConnectionError("synthetic outage")
+
+    def query(self, sql, params=()):
+        raise ConnectionError("synthetic outage")
+
+
+def test_store_outage_is_unavailable_not_zero() -> None:
+    rows = view(DownTarget(), "returns", period="ytd")
+    assert len(rows) == 1 and rows[0]["group"] == "Total"
+    assert rows[0]["status"] == "unavailable"
+    assert rows[0]["twr"] is None and rows[0]["mwr"] is None
+    fig = view(DownTarget(), "benchmark", period="ytd")
+    assert fig["data"][0]["y"] == [] and "unavailable" in fig["layout"]["title"]["text"]
