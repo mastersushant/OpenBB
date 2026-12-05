@@ -24,6 +24,14 @@ Proposal heuristic, in order of preference:
    Estimated tax = realized gain x the owner's ``ltcg_rate`` / ``stcg_rate``
    (percent, by the broker's term); without a rate the tax is unknown, never 0.
 
+Every buy is checked for a wash sale against the plan's own loss sales (any
+account) and the realized loss sales of the last 30 days, by symbol or by what
+the owner's AC-15 map declares substantially identical. Such a buy takes the
+owner's replacement symbol when one is clear of both; otherwise it stays with
+its ``wash_sale`` flag (and the loss sale is flagged too). The ``account``
+pivot (bucket = tax type) cannot be rebalanced by trades: that mix changes
+only through contributions or withdrawals.
+
 Owner inputs are ``tax_input`` items for the as-of year (``tax_inputs.csv``):
 ``rebalance_sell_taxable`` (1/0), ``rebalance_tolerance_pp`` (aim within this
 many pp of target, capped at the band), ``rebalance_new_cash``, ``ltcg_rate``
@@ -35,6 +43,7 @@ never invented. Labels leave through the shared masking; logs carry counts.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -56,6 +65,10 @@ TAX_FREE = frozenset(tax_lots.NOT_TAXABLE)
 _CENT = 0.005
 
 
+class ConfigError(RuntimeError):
+    """The owner's rebalance inputs cannot be read (served as 503 with a reason)."""
+
+
 @dataclass
 class Prefs:
     """The owner's rebalance preferences for the as-of year."""
@@ -66,11 +79,26 @@ class Prefs:
     rates: dict[str, float | None] = field(default_factory=dict)
 
 
+def _number(item: dict[str, Any], key: str) -> float:
+    try:
+        value = float(item[key])
+    except (KeyError, TypeError, ValueError):
+        value = math.nan
+    if not math.isfinite(value):
+        name = mask_label(str(item.get("field") or "?"))
+        raise ConfigError(
+            f"config error: tax_input {name} has a {key} that is not a number "
+            "(tax_inputs)"
+        )
+    return value
+
+
 def _prefs(config: dict[str, list[dict[str, Any]]], year: int) -> Prefs:
+    """Rebalance inputs for ``year``; ConfigError when one is not a number."""
     got = {
-        str(p["field"]): float(p["value"])
+        str(p["field"]): _number(p, "value")
         for p in config.get("tax_input", [])
-        if int(p.get("year", 0)) == year
+        if _number(p, "year") == year
     }
     rates = {}
     for term, name in RATES.items():
@@ -131,6 +159,13 @@ def _targets(result: Rollup, inputs: Inputs) -> dict[str, _Target]:
 def _blocker(result: Rollup, targets: dict[str, _Target]) -> str:
     if result.status == "unavailable":
         return "cannot propose: positions cannot be read"
+    if result.group_by == "account":
+        # The bucket is the tax type: selling in one account type and buying
+        # in another is not a trade, it is a contribution or a withdrawal.
+        return (
+            "cannot propose: the tax-type mix changes only through "
+            "contributions or withdrawals"
+        )
     unknown = sum(g.unknown_values for g in result.all_groups())
     if unknown:
         return f"cannot propose: {unknown} holdings have an unknown value"
@@ -157,6 +192,9 @@ class _Plan:  # pylint: disable=too-many-instance-attributes
     unplaced: list[tuple[float, str]] = field(default_factory=list)
     proceeds: dict[str, float] = field(default_factory=dict)
     tax_types: dict[str, str | None] = field(default_factory=dict)
+    # (row, raw symbol) of every buy and of every taxable sale at a loss.
+    buy_rows: list[tuple[dict[str, Any], str | None]] = field(default_factory=list)
+    loss_sales: list[tuple[dict[str, Any], str]] = field(default_factory=list)
 
     def members(self, group: str) -> list[Holding]:
         return [
@@ -176,16 +214,19 @@ class _Plan:  # pylint: disable=too-many-instance-attributes
         self.values[group] = self.values.get(group, 0.0) + sign * amount
         account = kw.pop("account", None)
         symbol = kw.pop("symbol", None)
-        self.rows.append(
-            _row(
-                action,
-                account=mask_account(account) if account else None,
-                group=mask_label(group),
-                symbol=mask_label(symbol),
-                amount=_money(amount),
-                **kw,
-            )
+        row = _row(
+            action,
+            account=mask_account(account) if account else None,
+            group=mask_label(group),
+            symbol=mask_label(symbol),
+            amount=_money(amount),
+            **kw,
         )
+        self.rows.append(row)
+        if action.startswith("Buy"):
+            self.buy_rows.append((row, symbol))
+        elif action == "Sell (taxable)" and (kw.get("realized_gain") or 0) < 0:
+            self.loss_sales.append((row, str(symbol or "")))
 
 
 def _cash_first(plan: _Plan) -> None:
@@ -427,6 +468,89 @@ def _buys(plan: _Plan, buys: dict[str, float]) -> None:
             )
 
 
+def _wash_source(
+    cfg: tax_lots.OwnerConfig, symbol: str, planned: set[str], recent: set[str] | None
+) -> str:
+    """Why buying ``symbol`` now is a wash sale ("" when it is not)."""
+    same = cfg.same_security(symbol)
+    if same & planned:
+        return (
+            "loss sale of the same or a substantially identical security in this plan"
+        )
+    if recent and same & recent:
+        return (
+            "realized loss sale of the same or a substantially identical "
+            "security within 30 days"
+        )
+    return ""
+
+
+def _wash_buys(plan: _Plan, ctx: Any, target: Any, owner: str, household: str) -> None:
+    """Check every buy against the plan's loss sales (any account) and the
+    realized loss sales of the last 30 days: replace it with the owner's
+    replacement for the symbol, or keep it with a ``wash_sale`` flag.
+    """
+    if not plan.buy_rows:
+        return
+    as_of = date.fromisoformat(plan.result.as_of)
+    cfg = (
+        ctx.cfg
+        if isinstance(ctx, _TaxContext)
+        else tax_lots.load_config(target, household, as_of)
+    )
+    recent: set[str] | None
+    try:
+        recent = tax_lots.recent_loss_sales(target, owner, as_of, cfg)
+    except Exception as exc:  # pylint: disable=broad-except
+        LOG.warning("pm rebalance: realized sales unavailable: %s", type(exc).__name__)
+        recent = None
+    planned = {s.strip().upper() for _, s in plan.loss_sales}
+    flagged = replaced = 0
+    for row, symbol in plan.buy_rows:
+        if not symbol:
+            continue
+        why = _wash_source(cfg, symbol, planned, recent)
+        if not why:
+            if recent is None:
+                row["wash_sale"] = "unknown: realized sales cannot be read"
+            continue
+        same = cfg.same_security(symbol)
+        pick = next(
+            (
+                s
+                for s in _replacements(cfg, symbol)
+                if s not in same and not _wash_source(cfg, s, planned, recent)
+            ),
+            None,
+        )
+        if pick:
+            row["symbol"] = mask_label(pick)
+            row["wash_sale"] = f"avoided: {why}; bought the owner's replacement"
+            row["reason"] += "; owner replacement (wash sale)"
+            replaced += 1
+            continue
+        row["wash_sale"] = f"flagged: {why}; no eligible replacement in the owner map"
+        flagged += 1
+        for sale, sold in plan.loss_sales:
+            if sold in same or same & cfg.same_security(sold):
+                sale["wash_sale"] = (
+                    "flagged: the plan buys the same or a substantially "
+                    "identical security"
+                )
+    if replaced:
+        plan.notes.append(f"{replaced} buys use the owner's replacement (wash sale)")
+    if flagged:
+        plan.notes.append(
+            f"{flagged} buys flagged: wash sale with a loss sale "
+            "(no eligible replacement in the owner map)"
+        )
+
+
+def _replacements(cfg: tax_lots.OwnerConfig, symbol: str) -> list[str]:
+    """Return the owner's replacement symbols for ``symbol`` (AC-15 TLH map)."""
+    return cfg.replacements.get(symbol.strip().upper(), [])
+
+
 def _after(plan: _Plan) -> list[dict[str, Any]]:
     out = []
     for group, tgt in sorted(plan.targets.items()):
@@ -497,6 +621,7 @@ def proposal(target: Any, params: dict[str, str]) -> dict[str, Any]:
                 why = ", ".join(sorted(ctx.skipped)) or "no sellable taxable lot"
                 plan.unplaced.append((need, f"taxable lots skipped: {why}"))
     _buys(plan, buys)
+    _wash_buys(plan, ctx, target, params.get("owner", ""), inputs.household)
     if isinstance(ctx, _TaxContext) and ctx.skipped.get("wash-sale"):
         plan.notes.append(
             f"{ctx.skipped['wash-sale']} loss lots skipped: wash-sale flagged"

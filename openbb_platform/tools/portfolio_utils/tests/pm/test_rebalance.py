@@ -20,7 +20,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from portfolio_utils.import_wizard.app import create_app
-from portfolio_utils.import_wizard.importers import ACTIVITY_TABLE, OPEN_LOTS_TABLE
+from portfolio_utils.import_wizard.importers import (
+    ACTIVITY_TABLE,
+    OPEN_LOTS_TABLE,
+    REALIZED_TABLE,
+)
 from portfolio_utils.import_wizard.publish import HISTORY_COLUMNS
 from portfolio_utils.import_wizard.service import Wizard
 from portfolio_utils.import_wizard.store import EvidenceStore
@@ -389,3 +393,139 @@ def test_no_counterpart_bucket_trades_nothing(target) -> None:
     (row,) = doc["rows"]
     assert row["action"] == "cannot propose" and "counterpart" in row["reason"]
     assert row["amount"] == 500.0
+
+
+# -- review fixes: wash sales on buys, tax-type pivot, bad inputs (#1507) ----------
+IRA_ACCT = "Rollover IRA (****0004)"
+
+
+def goal_case(tgt, extra=(), realized_rows=()) -> None:
+    """College 30 / Retirement 70 (band 5).
+
+    VTI 50 taxable (College, a loss lot) and VTI 50 in an IRA (Retirement):
+    College sells 20 of VTI at a loss and Retirement buys 20.
+    """
+    accounts = [
+        ("Brokerage ****0001", "brokerage", "taxable", "College"),
+        ("Rollover IRA ****0004", "retirement", "tax_deferred", "Retirement"),
+    ]
+    items = (
+        [
+            _item(
+                "account",
+                {
+                    "label": label,
+                    "institution": "fidelity",
+                    "type": kind,
+                    "tax_type": tax,
+                    "goal": goal,
+                },
+            )
+            for label, kind, tax, goal in accounts
+        ]
+        + [_item("goal", {"name": g}) for g in ("College", "Retirement")]
+        + [
+            _item(
+                "target_band",
+                {"dimension": "goal", "bucket": g, "target_pct": pct, "band_pp": 5},
+            )
+            for g, pct in (("College", 30), ("Retirement", 70))
+        ]
+        + prefs(rebalance_sell_taxable=1, ltcg_rate=15)
+        + list(extra)
+    )
+    publish(tgt, items)
+    add_positions(tgt, [(BROKER_ACCT, "VTI", 5, 50.0), (IRA_ACCT, "VTI", 5, 50.0)])
+    tables = {OPEN_LOTS_TABLE: [lot("50.00", "-10.00")]}
+    if realized_rows:
+        tables[REALIZED_TABLE] = list(realized_rows)
+    history(tgt, **tables)
+
+
+def realized(symbol: str, sold: date, gain: str, **kw: Any) -> dict[str, Any]:
+    values = {
+        "account_name": BROKER_ACCT,
+        "account_type": "taxable",
+        "symbol": symbol,
+        "quantity": "1",
+        "date_acquired": "2025-01-02",
+        "date_sold": sold.isoformat(),
+        "proceeds": "100.00",
+        "cost_basis": f"{100 - float(gain):.2f}",
+        "gain": gain,
+        "term": "LT",
+    }
+    values.update(kw)
+    return _row(REALIZED_TABLE, **values)
+
+
+def test_buy_of_a_security_sold_at_a_loss_in_the_plan_is_flagged(target) -> None:
+    goal_case(target)
+    doc = plan(target)
+    (sell,) = [r for r in trades(doc) if r["action"] == "Sell (taxable)"]
+    assert sell["symbol"] == "VTI" and sell["realized_gain"] == -4.0
+    (buy,) = [r for r in trades(doc) if r["action"] == "Buy"]
+    # No replacement in the owner map: the buy stays but carries the flag.
+    assert buy["symbol"] == "VTI" and buy["amount"] == 20.0
+    assert buy["wash_sale"] and buy["wash_sale"].startswith("flagged")
+    assert "loss sale" in buy["wash_sale"]
+    assert sell["wash_sale"] and sell["wash_sale"].startswith("flagged")
+    assert any("wash sale" in n for n in doc["notes"])
+
+
+def test_buy_takes_the_owner_replacement_not_a_substantially_identical_one(
+    target,
+) -> None:
+    rep = _item(
+        "tlh_replacement",
+        {"symbol": "VTI", "replacements": ["ITOT", "SCHB"], "identical": ["ITOT"]},
+    )
+    goal_case(target, extra=[rep])
+    doc = plan(target)
+    (buy,) = [r for r in trades(doc) if r["action"] == "Buy"]
+    # ITOT is substantially identical to VTI (owner map): SCHB is bought.
+    assert buy["symbol"] == "SCHB" and buy["amount"] == 20.0
+    assert buy["wash_sale"] and buy["wash_sale"].startswith("avoided")
+    (sell,) = [r for r in trades(doc) if r["action"] == "Sell (taxable)"]
+    assert not (sell["wash_sale"] or "").startswith("flagged")
+
+
+@pytest.mark.parametrize(
+    ("days", "gain", "flagged"),
+    [(10, "-15.00", True), (45, "-15.00", False), (10, "5.00", False)],
+)
+def test_buy_after_a_recent_realized_loss_sale_is_flagged(
+    loaded, days, gain, flagged
+) -> None:
+    # The 60/40 plan buys BND in the Roth; BND was sold in the taxable account.
+    sold = date.fromisoformat(AS_OF) - timedelta(days=days)
+    history(loaded, **{REALIZED_TABLE: [realized("BND", sold, gain)]})
+    doc = plan(loaded)
+    (buy,) = [r for r in trades(doc) if r["action"] == "Buy"]
+    assert buy["symbol"] == "BND"
+    hit = bool(buy["wash_sale"] and buy["wash_sale"].startswith("flagged"))
+    assert hit is flagged
+    if flagged:
+        assert "realized" in buy["wash_sale"]
+
+
+def test_tax_type_pivot_cannot_propose(loaded) -> None:
+    doc = plan(loaded, group_by="account")
+    assert not trades(doc)
+    (row,) = doc["rows"]
+    assert row["action"] == "cannot propose"
+    assert row["reason"] == (
+        "cannot propose: the tax-type mix changes only through contributions "
+        "or withdrawals"
+    )
+
+
+def test_non_numeric_tax_input_is_a_config_error_503(client, loaded) -> None:
+    bad = _item("tax_input", {"year": 2026, "field": "ltcg_rate", "value": "abc"})
+    publish(loaded, config_items(extra=[bad]), as_of="2026-02-01")
+    with pytest.raises(rebalance.ConfigError):
+        plan(loaded)
+    res = client.get("/pm/rebalance_preview", headers=AUTH, params={"as_of": AS_OF})
+    assert res.status_code == 503
+    assert "ltcg_rate" in res.json()["detail"]["message"]
+    assert "abc" not in res.text
