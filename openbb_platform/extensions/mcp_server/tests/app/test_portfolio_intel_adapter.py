@@ -149,12 +149,25 @@ def test_adapter_rejects_route_and_effective_name_collisions():
         _compose(root_mount)
 
 
-def test_ops_profile_adds_only_the_reviewed_scan_trigger():
-    """The sole direct job-control route is available only to Portfolio ops."""
+OPS_HEALTH_PATHS = {
+    "/pi/ops/cache/kpis",
+    "/pi/ops/cache/summary",
+    "/pi/ops/coverage",
+    "/pi/ops/freshness",
+    "/pi/ops/warming",
+    "/pi/ops/jobs",
+    "/pi/ops/readiness",
+    "/pi/ops/mcp",
+    "/pi/ops/plan-limited",
+}
+
+
+def test_ops_profile_adds_only_the_reviewed_operator_routes():
+    """The scan trigger and the ops health reads (#1514) are Portfolio-ops only."""
     read_paths = set(_routes(_compose(FastAPI())))
     ops_paths = set(_routes(_compose(FastAPI(), profile="portfolio-ops")))
-    assert ops_paths - read_paths == {"/tt/scan/trigger"}
-    assert len(ops_paths) == len(read_paths) + 1
+    assert ops_paths - read_paths == {"/tt/scan/trigger"} | OPS_HEALTH_PATHS
+    assert len(ops_paths) == len(read_paths) + 1 + len(OPS_HEALTH_PATHS)
 
 
 def test_adapter_rebuilds_stale_openapi_schema():

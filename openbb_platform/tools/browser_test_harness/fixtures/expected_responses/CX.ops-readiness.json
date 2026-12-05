@@ -1,0 +1,15 @@
+{
+  "body": [
+    {
+      "check": "Verdict",
+      "data_as_of": "unknown",
+      "data_source": "ops-health",
+      "data_state": "unavailable",
+      "evidence": "blocked: the server has no token configured",
+      "result": "blocked"
+    }
+  ],
+  "endpoint": "pi/ops/readiness",
+  "params": {},
+  "status_code": 200
+}

@@ -87,7 +87,10 @@ def test_manifest_is_rich_and_well_formed(manifest):
     types = {w["type"] for w in manifest.values()}
     assert {"metric", "table", "chart", "markdown"} <= types
     for wid, spec in manifest.items():
-        assert spec["endpoint"] == f"w/{wid}"
+        if wid in registry.LIVE:  # real stack status (#1515)
+            assert spec["endpoint"].startswith("ops/settings/"), wid
+        else:
+            assert spec["endpoint"] == f"w/{wid}"
         assert 1 <= spec["gridData"]["w"] <= 40, wid
         assert {p["paramName"] for p in spec["params"]} <= set(
             registry.PARAM_SPECS
@@ -261,9 +264,9 @@ def test_real_widgets_first_and_mocks_are_labelled(client, manifest):
     # Real widgets are referenced by their own backend's id, never re-served here.
     assert real and not real & set(REGISTRY)
     assert mocks == set(manifest)
-    for wid in mocks - registry.CHROME:
+    for wid in mocks - registry.CHROME - registry.LIVE:
         assert manifest[wid]["name"].startswith("MOCK — not built yet"), wid
-    for wid in registry.CHROME & mocks:
+    for wid in (registry.CHROME | registry.LIVE) & mocks:
         assert not manifest[wid]["name"].startswith("MOCK"), wid
     # Real widgets per app (each app places some).
     for app_ in apps_json:
@@ -300,8 +303,8 @@ def test_group_by_pivot_is_a_portfolio_manager_header_param(client):
     fixed = {"pm_pr_profiles", "pm_pr_models", "pm_bk_location"}
     assert pm_mocks - fixed <= set(group["widgetIds"])
     # Mocks honour the pivot (the matrix itself is real since #1501).
-    by_tag = client.get("/w/pm_ov_actions", params={"group_by": "tag"}).json()
-    by_goal = client.get("/w/pm_ov_actions", params={"group_by": "goal"}).json()
+    by_tag = client.get("/w/pm_pf_twr", params={"group_by": "tag"}).json()
+    by_goal = client.get("/w/pm_pf_twr", params={"group_by": "goal"}).json()
     assert by_tag != by_goal
 
 
@@ -846,6 +849,29 @@ def test_drift_widgets_are_real_and_follow_the_header(client):
             assert wid in groups[n][param]["widgetIds"], (wid, param)
 
 
+def test_rebalance_widgets_are_real_preview_only_and_follow_the_header(client):
+    """#1507 (AC-16): rebalancing proposal and next actions are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    assert not set(apps.REBALANCE_WIDGETS) & set(REGISTRY)  # no mock left here
+    assert not set(apps.REBALANCE_WIDGETS) & apps.ORDER_WIDGETS
+    pm = client.get("/apps.json").json()[2]
+    groups = {g.get("paramName"): g for g in pm["groups"]}
+    for wid in apps.REBALANCE_WIDGETS:
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in _layout(pm)
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        names = {p["paramName"] for p in served[wid]["params"]}
+        assert set(apps.REAL[wid].params) <= names, wid
+        for param in apps.REAL[wid].params:
+            assert wid in groups[param]["widgetIds"], (wid, param)
+    assert "preview only" in served["pm_al_rebal"]["name"].lower()
+
+
 def test_agent_never_requests_the_import_preview():
     ctx = {
         "primary_widgets": [],
@@ -936,3 +962,44 @@ def test_intake_register_widgets_are_real_and_match_their_backend():
         assert not served[wid]["name"].startswith("MOCK"), wid
     assert "adv_doc_duplicates" not in apps.placed_ids()
     assert "adv_doc_duplicates" not in apps.REAL
+
+
+def test_tax_year_widgets_are_real_and_follow_the_header(client):
+    """#1505 (AC-14): the six Tax & Retirement tax-year views are real."""
+    sys.path.insert(0, str(IMPORT_WIZARD_PKG))
+    # pylint: disable-next=import-outside-toplevel
+    from portfolio_utils.import_wizard import widgets as import_widgets
+
+    served = import_widgets.widgets_manifest()
+    pfa = client.get("/apps.json").json()[0]
+    layout = _layout(pfa)
+    groups = {g.get("paramName"): g for g in pfa["groups"]}
+    for wid in apps.TAX_YEAR_WIDGETS:
+        assert wid not in REGISTRY  # no mock left
+        assert apps.REAL[wid].backend == apps.IMPORT and wid in layout
+        assert "MOCK" not in served[wid]["name"]
+        grid = served[wid]["gridData"]
+        assert (apps.REAL[wid].w, apps.REAL[wid].h) == (grid["w"], grid["h"]), wid
+        for param in ("owner", "account", "snapshot_date", "household_id"):
+            assert param in {p["paramName"] for p in served[wid]["params"]}
+        assert wid in groups["household_id"]["widgetIds"], wid
+
+
+def test_market_overview_and_regime_are_real_1508(client, manifest):
+    """AC-17 (#1508): sector heat, breadth and regime come from OpenBB Platform."""
+    heat = "fmp_cached_sector_performance_snapshot_fmp_cached_obb"
+    breadth = "fmp_cached_market_breadth_custom_obb"
+    regime = "regime_history_fmp_cached_obb"
+    for wid in ("ti_mkt_heat", "ti_mkt_breadth", "ti_mkt_regime", "bt_regime"):
+        assert wid not in manifest and wid not in REGISTRY, wid
+    trading = client.get("/apps.json").json()[1]
+    market = [i["i"] for i in trading["tabs"]["ti-market"]["layout"]]
+    assert {heat, breadth, regime} <= set(market)
+    backtest = [i["i"] for i in trading["tabs"]["ti-backtest"]["layout"]]
+    assert regime in backtest
+    assert regime in REAL_IDS["OpenBB Platform"]
+    assert "regime_detect_fmp_cached_obb" in REAL_IDS["OpenBB Platform"]
+    # Breadth and regime follow the header's as-of; the heat map keeps its own date.
+    (as_of,) = [g for g in trading["groups"] if g.get("paramName") == "as_of"]
+    assert {breadth, regime} <= set(as_of["widgetIds"])
+    assert heat not in as_of["widgetIds"] and heat in apps.UNMAPPED_REAL

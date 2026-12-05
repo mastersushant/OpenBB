@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import access, agent, apps, pdfs, widgets
+from . import access, agent, apps, pdfs, settings_status, widgets
 
 
 def _configure_logging() -> logging.Logger:
@@ -143,6 +143,18 @@ async def query(request: Request) -> StreamingResponse:
     if not isinstance(body, dict) or not body.get("messages"):
         raise HTTPException(status_code=422, detail="messages required")
     return StreamingResponse(agent.stream_answer(body), media_type="text/event-stream")
+
+
+@app.get("/ops/settings/{section}")
+def ops_settings(section: str) -> JSONResponse:
+    """Read-only stack status (#1515): access, models, backup or feedback.
+
+    Secrets are reported as present or absent only; a down dependency is an
+    ``unavailable`` row, never a 500 (see :mod:`.settings_status`).
+    """
+    if section not in settings_status.SECTIONS:
+        raise HTTPException(status_code=404, detail="unknown settings section")
+    return JSONResponse(settings_status.section(section))
 
 
 @app.get("/docs/{doc_id}.pdf")

@@ -1,0 +1,6 @@
+{
+  "body": "#### Unavailable on current data plan\n\nBlocked: blocked: the server has no token configured\n\n---\n\n**Data state:** Unavailable - blocked: the server has no token configured. Source: `ops-health`; as of unknown.",
+  "endpoint": "pi/ops/plan-limited",
+  "params": {},
+  "status_code": 200
+}

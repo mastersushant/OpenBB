@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from .registry import CHROME, MOCK_TITLE, REGISTRY
+from .registry import CHROME, LIVE, MOCK_TITLE, REGISTRY
 
 LOG = logging.getLogger("advisor_demo.llm")
 
@@ -145,7 +145,7 @@ def load_config() -> Config:
 def is_mock(widget: dict[str, Any]) -> bool:
     """Return True for this backend's "MOCK — not built yet" placeholders."""
     wid = str(widget.get("widget_id") or "")
-    if wid in CHROME:
+    if wid in CHROME or wid in LIVE:
         return False
     return wid in REGISTRY or MOCK_TITLE in str(widget.get("name") or "")
 

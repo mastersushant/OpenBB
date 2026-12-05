@@ -155,7 +155,9 @@ def test_source_router_surfaces_match_reviewed_denominators():
         if route.path != "/detect"
         for method in route.methods
     }
-    assert excluded_regime == {("GET", "/about")}
+    # /history (#1508) serves the Workspace regime widget; like /about it is
+    # not part of the reviewed MCP analytics denominator.
+    assert excluded_regime == {("GET", "/about"), ("GET", "/history")}
     source: list[tuple[str, str, str | None]] = []
     for prefix, router in (
         ("/api/v1/backtest", backtest_router),
@@ -182,6 +184,11 @@ def test_source_router_surfaces_match_reviewed_denominators():
     assert not ExposurePolicy.load().is_operation_admitted(
         "GET",
         "/api/v1/regime/about",
+        "portfolio-ops",
+    )
+    assert not ExposurePolicy.load().is_operation_admitted(
+        "GET",
+        "/api/v1/regime/history",
         "portfolio-ops",
     )
 

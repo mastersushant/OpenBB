@@ -27,3 +27,34 @@ Asset classes are `equity`, `bonds`, `cash` and `other`. An override wins over
 the fmp_cached fund data; a fund with no class anywhere shows as
 `unclassified`. Targets must sum to 100; a blank `band_pp` means the default
 ±5 pp. Per-bucket targets and bands stay in `target_bands:` (AC-02).
+
+`tax_inputs.csv` (`year,field,value`) holds the AC-15 (#1506) gains budget
+and the AC-16 (#1507) rebalance preferences for the year. Import it as
+"Tax inputs: budget, income, payments (CSV)" (or under `tax_inputs:` in
+`household_config.yaml`). Fields: `gains_budget`; `rebalance_sell_taxable`
+(1 lets the preview sell taxable lots, lowest gain first; 0 or absent keeps
+it to new cash and tax-advantaged accounts); `rebalance_tolerance_pp` (aim
+within this many pp of target, capped at the band); `rebalance_new_cash`
+(expected new money, used before any sale); `ltcg_rate` and `stcg_rate`
+(percent; without them the estimated tax is unknown, never 0). The
+rebalancing proposal is a preview only: nothing is ever traded.
+
+## Tax inputs (AC-14 #1505)
+
+Synthetic templates for the owner configuration imported through Document
+Import. Replace the placeholder values with your own before importing.
+
+### An upload replaces the sections it contains
+
+Each accepted upload replaces, as a whole, every section it contains. Rows
+left out of an upload are dropped, not kept from the earlier version.
+
+- `tax_inputs.csv` replaces **all** `tax_inputs` rows, for every year. Include
+  the prior year's `filed_*` rows (for example `filed_federal_tax` and
+  `filed_agi`, which the safe-harbor target needs) and each year's
+  `gains_budget` row, or they disappear.
+- `tax_inputs.yaml` replaces the `tax_inputs`, `tax_profiles` and
+  `tax_contributions` sections. Keep every year you still need in it.
+
+Leave a field out when you do not know it: a missing field shows as
+`unknown`, never as 0. Enter 0 only when the true value is 0.

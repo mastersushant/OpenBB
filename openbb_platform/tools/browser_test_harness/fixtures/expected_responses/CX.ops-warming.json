@@ -1,0 +1,15 @@
+{
+  "body": [
+    {
+      "data_as_of": "unknown",
+      "data_source": "ops-health",
+      "data_state": "unavailable",
+      "job": "-",
+      "reason": "blocked: the server has no token configured",
+      "state": "blocked"
+    }
+  ],
+  "endpoint": "pi/ops/warming",
+  "params": {},
+  "status_code": 200
+}

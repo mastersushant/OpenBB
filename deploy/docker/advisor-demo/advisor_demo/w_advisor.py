@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import data
+from . import data, settings_status
 from .registry import (
     CTX_SYM,
     Params,
@@ -536,187 +536,9 @@ def pf_taxlots(p: Params) -> list[dict[str, Any]]:
 
 
 # --- Tax & Retirement ----------------------------------------------------
-@widget(
-    "adv_tax_kpis",
-    "Tax Year Status",
-    "metric",
-    28,
-    5,
-    sub="Tax & Retirement",
-    desc="Supported year/jurisdiction, estimate completeness and reserve.",
-)
-def tax_kpis(p: Params) -> list[dict[str, Any]]:
-    return [
-        metric("Supported", "2025 filed · 2026 est. · US federal"),
-        metric("2026 est. tax (range)", f"{money(61_800, p)}–{money(68_400, p)}"),
-        metric("Paid YTD", money(57_300, p)),
-        metric("Suggested reserve", money(7_900, p), "incomplete"),
-        metric("Missing inputs", 3),
-    ]
-
-
-@widget(
-    "adv_tax_compare",
-    "Filed vs Estimate vs Scenario",
-    "table",
-    40,
-    10,
-    sub="Tax & Retirement",
-    desc="Three clearly separated columns: filed facts (2025 return), current-year "
-    "estimate (2026, reviewed inputs) and the hypothetical scenario.",
-    columns=[
-        col("line", "Line", pinned="left"),
-        col("filed", "2025 filed (fact)", "money"),
-        col("estimate", "2026 estimate", "money"),
-        col("scenario", "Scenario (hypothetical)", "money"),
-        col("basis", "Basis / evidence"),
-    ],
-)
-def tax_compare(p: Params) -> list[dict[str, Any]]:
-    hypo = p["scenario"] != "baseline"
-    rows = [
-        ("Wages", 286_400, 298_000, 298_000, "W-2 DOC-0102 / paystub YTD"),
-        ("Qualified dividends", 1_874, 2_050, 2_050, "1099-DIV DOC-0106"),
-        (
-            "Net capital gains",
-            12_310,
-            4_800,
-            41_900 if hypo else 4_800,
-            "1099-B DOC-0101 / scenario lots",
-        ),
-        ("ESPP ordinary income", 3_120, None, None, "missing: vest confirmation"),
-        ("401(k) deferral", 23_000, 23_500, 23_500, "W-2 box 12"),
-        ("Total federal tax", 63_950, 65_100, 72_400 if hypo else 65_100, "computed"),
-    ]
-    return [
-        {
-            "line": a,
-            "filed": amt(b, p),
-            "estimate": amt(c, p),
-            "scenario": amt(d, p) if hypo else None,
-            "basis": e,
-        }
-        for a, b, c, d, e in rows
-    ]
-
-
-@widget(
-    "adv_tax_missing",
-    "Missing Tax Inputs",
-    "table",
-    20,
-    8,
-    sub="Tax & Retirement",
-    desc="Inputs that keep the estimate from being complete.",
-    columns=[col("input", "Input"), col("effect", "Effect"), col("fix", "How to fix")],
-)
-def tax_missing(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "input": "HSA contributions 2026",
-            "effect": "deduction unknown",
-            "fix": "Upload HSA statement",
-        },
-        {
-            "input": "EXMP lot basis (2 lots)",
-            "effect": "gain on sale unknown",
-            "fix": "Upload RSU vest confirmation",
-        },
-        {
-            "input": "Q4 estimated payment",
-            "effect": "assumed $6,500",
-            "fix": "Confirm amount",
-        },
-    ]
-
-
-@widget(
-    "adv_tax_brackets",
-    "Marginal Bracket Position",
-    "chart",
-    20,
-    8,
-    sub="Tax & Retirement",
-    desc="Where 2026 estimated taxable income sits in the (illustrative) brackets.",
-)
-def tax_brackets(_: Params) -> dict[str, Any]:
-    br = ["10%", "12%", "22%", "24%", "32%", "35%"]
-    filled = [100, 100, 100, 100, 38, 0]
-    return figure(
-        [{"type": "bar", "x": br, "y": filled, "name": "% of bracket used"}],
-        "Bracket fill (illustrative, 2026 estimate)",
-        yaxis={"ticksuffix": "%"},
-    )
-
-
-@widget(
-    "adv_tax_payments",
-    "Estimated Payments",
-    "table",
-    20,
-    7,
-    sub="Tax & Retirement",
-    desc="Withholding and estimated payments for the current year.",
-    columns=[
-        col("period", "Period"),
-        col("type", "Type"),
-        col("amount", "Amount", "money"),
-        col("state", "State"),
-    ],
-)
-def tax_payments(p: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "period": "2026 YTD",
-            "type": "W-2 withholding",
-            "amount": amt(44_300, p),
-            "state": "fact (paystub 2026-11-15)",
-        },
-        {
-            "period": "Q1-Q3",
-            "type": "Estimated",
-            "amount": amt(13_000, p),
-            "state": "paid",
-        },
-        {
-            "period": "Q4",
-            "type": "Estimated",
-            "amount": amt(6_500, p),
-            "state": "estimate (due 2027-01-15)",
-        },
-    ]
-
-
-@widget(
-    "adv_tax_contrib",
-    "Retirement Contributions",
-    "table",
-    20,
-    7,
-    sub="Tax & Retirement",
-    desc="Contribution room used vs limit per account type (illustrative limits).",
-    columns=[
-        col("account", "Account"),
-        col("used", "Used", "money"),
-        col("limit", "Limit", "money"),
-        col("room", "Room left", "money"),
-    ],
-)
-def tax_contrib(p: Params) -> list[dict[str, Any]]:
-    rows = [
-        ("401(k) deferral", 21_150, 23_500),
-        ("Roth IRA", 7_000, 7_000),
-        ("HSA (family)", None, 8_550),
-    ]
-    return [
-        {
-            "account": a,
-            "used": amt(u, p),
-            "limit": amt(lim, p),
-            "room": amt(None if u is None else lim - u, p),
-        }
-        for a, u, lim in rows
-    ]
+# adv_tax_kpis, adv_tax_compare, adv_tax_missing, adv_tax_brackets,
+# adv_tax_payments and adv_tax_contrib are real since #1505 (AC-14): served
+# by the import-wizard backend from the owner tax inputs (apps.REAL).
 
 
 # --- Plans & Goals -------------------------------------------------------
@@ -1100,42 +922,31 @@ def set_sources(_: Params) -> list[dict[str, Any]]:
     ]
 
 
+# Settings & Health, real (#1515 AC-24): read-only stack status served at
+# /ops/settings/*; secrets are reported as present or absent only.
+STATUS_COLS = [col("state", "State"), col("reason", "Reason")]
+
+
 @widget(
     "adv_set_access",
     "Access",
     "table",
-    16,
+    20,
     9,
+    params=(),
     sub="Settings & Health",
-    desc="Who and which devices can see which scope.",
+    desc="Which connection tokens and keys are configured (yes/no, never the "
+    "values) and whether each backend rejects anonymous calls.",
     columns=[
-        col("principal", "Principal"),
-        col("scope", "Scope"),
-        col("device", "Device"),
-        col("session", "Session"),
+        col("connection", "Connection"),
+        col("token", "Token configured"),
+        col("anonymous", "Anonymous calls"),
+        *STATUS_COLS,
     ],
+    extra={"endpoint": "ops/settings/access"},
 )
 def set_access(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "principal": "owner",
-            "scope": "all",
-            "device": "LAN laptop",
-            "session": "active",
-        },
-        {
-            "principal": "owner",
-            "scope": "read-only summaries",
-            "device": "LAN phone",
-            "session": "expired",
-        },
-        {
-            "principal": "partner (demo)",
-            "scope": "household, no documents",
-            "device": "LAN tablet",
-            "session": "none",
-        },
-    ]
+    return settings_status.section("access")
 
 
 @widget(
@@ -1143,42 +954,24 @@ def set_access(_: Params) -> list[dict[str, Any]]:
     "Model Routing",
     "table",
     20,
-    8,
+    9,
+    params=(),
     sub="Settings & Health",
-    desc="Which model route each assistant task may use. Private tasks fail closed "
-    "if the local route is down.",
+    desc="The LiteLLM model alias the sidebar agent uses and whether the "
+    "proxy is reachable through the relay. Fails closed: no other route.",
     columns=[
         col("task", "Task"),
-        col("route", "Route"),
-        col("private", "Private data"),
+        col("route", "Model alias"),
+        col("mode", "Mode"),
+        col("proxy", "Proxy"),
+        col("key", "Key configured"),
         col("fallback", "Fallback"),
-        col("state", "State"),
+        *STATUS_COLS,
     ],
+    extra={"endpoint": "ops/settings/models"},
 )
 def set_models(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "task": "Advisor chat",
-            "route": "local model",
-            "private": "IDs only",
-            "fallback": "none (fail closed)",
-            "state": "🟢",
-        },
-        {
-            "task": "Document extraction",
-            "route": "local OCR",
-            "private": "yes",
-            "fallback": "none",
-            "state": "🟢",
-        },
-        {
-            "task": "Market research",
-            "route": "hosted allowed",
-            "private": "no",
-            "fallback": "local",
-            "state": "🟢",
-        },
-    ]
+    return settings_status.section("models")
 
 
 @widget(
@@ -1187,52 +980,17 @@ def set_models(_: Params) -> list[dict[str, Any]]:
     "table",
     20,
     8,
+    params=(),
     sub="Settings & Health",
-    desc="Backup targets, last success and the last restore drill.",
+    desc="Last successful stack snapshot and restore drill, from backup.sh's "
+    "status log; unknown when no status has been recorded.",
     columns=[
         col("target", "Target"),
-        col("last", "Last backup"),
-        col("restore", "Last restore drill"),
-        col("state", "State"),
+        col("last", "Last success"),
+        col("location", "Location"),
+        *STATUS_COLS,
     ],
+    extra={"endpoint": "ops/settings/backup"},
 )
 def set_backup(_: Params) -> list[dict[str, Any]]:
-    return [
-        {
-            "target": "Private store",
-            "last": "2026-11-30 03:17",
-            "restore": "2026-11-02",
-            "state": "🟢 ok",
-        },
-        {
-            "target": "Document vault",
-            "last": "2026-11-30 03:20",
-            "restore": "never",
-            "state": "🟠 drill overdue",
-        },
-        {
-            "target": "Workspace state",
-            "last": "2026-11-30 03:17",
-            "restore": "2026-11-02",
-            "state": "🟢 ok",
-        },
-    ]
-
-
-@widget(
-    "adv_set_cache",
-    "Data-Cache Health",
-    "metric",
-    40,
-    5,
-    sub="Settings & Health",
-    desc="Market-data cache freshness and coverage for held symbols.",
-)
-def set_cache(_: Params) -> list[dict[str, Any]]:
-    return [
-        metric("Held symbols priced", "11 / 11"),
-        metric("Quotes age", "6 min"),
-        metric("EOD coverage", "100%"),
-        metric("Fundamentals age", "2 days"),
-        metric("Failed refreshes (24h)", 0),
-    ]
+    return settings_status.section("backup")

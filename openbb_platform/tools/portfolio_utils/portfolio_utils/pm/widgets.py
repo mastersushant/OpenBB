@@ -40,7 +40,7 @@ from typing import Any
 
 from portfolio_utils.import_wizard.owner_config import DIMENSIONS
 
-from . import drift
+from . import drift, rebalance
 from .asset_class import COLUMNS
 from .rollup import (
     ACCOUNT_SCOPES,
@@ -308,6 +308,49 @@ DRIFT_WIDGETS: dict[str, dict[str, Any]] = {
     ),
 }
 
+# Rebalancing proposal and next actions (#1507, AC-16): PREVIEW ONLY.
+REBALANCE_WIDGETS: dict[str, dict[str, Any]] = {
+    "pm_al_rebal": _spec(
+        "Rebalancing Proposal (preview only)",
+        "Trades that bring out-of-band buckets back to target: new cash first, "
+        "then tax-advantaged accounts, then the lowest-gain taxable lots (owner "
+        "opt-in; wash-sale and gains-budget aware). PREVIEW ONLY: no order "
+        "button, nothing is sent to any broker.",
+        "table",
+        "rebalance_preview",
+        (24, 12),
+        ALLOC,
+        [
+            _col("step", "Step", cellDataType="number", width=70),
+            _col("action", "Action"),
+            _col("account", "Account"),
+            _col("group", "Bucket"),
+            _col("symbol", "Symbol", width=90),
+            _money("amount", "Amount"),
+            _money("realized_gain", "Realized gain"),
+            _money("est_tax", "Est. tax"),
+            _col("tax_note", "Tax note"),
+            _col("wash_sale", "Wash sale"),
+            _col("reason", "Why"),
+        ],
+    ),
+    "pm_ov_actions": _spec(
+        "Next Actions",
+        "Ranked actions: out-of-band drift, lots without basis, harvest "
+        "candidates and stale sources. Previews only: nothing is traded.",
+        "table",
+        "next_actions",
+        (18, 8),
+        OVERVIEW,
+        [
+            _col("rank", "#", cellDataType="number", width=60),
+            _col("rule", "Rule", width=110),
+            _col("action", "Action"),
+            _col("detail", "Detail"),
+        ],
+    ),
+}
+
 VIEWS = (
     "kpis",
     "sunburst",
@@ -330,6 +373,12 @@ def widgets_manifest_entries() -> dict[str, dict[str, Any]]:
         {
             wid: dict(spec, category=CATEGORY, source="pm-drift")
             for wid, spec in DRIFT_WIDGETS.items()
+        }
+    )
+    out.update(
+        {
+            wid: dict(spec, category=CATEGORY, source="pm-rebalance")
+            for wid, spec in REBALANCE_WIDGETS.items()
         }
     )
     return out
@@ -539,6 +588,8 @@ def render(target: Any, view: str, params: dict[str, str]) -> Any:
     """Output of one view. KeyError: unknown view; ValueError: bad params."""
     if view in drift.VIEWS:
         return drift.render(target, view, params)
+    if view in rebalance.VIEWS:
+        return rebalance.render(target, view, params)
     if view not in _RENDER:
         raise KeyError(view)
     if view == "kpis":

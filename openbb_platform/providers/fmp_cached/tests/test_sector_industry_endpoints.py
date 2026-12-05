@@ -121,7 +121,7 @@ def test_all_eight_registered_in_provider():
 
 
 def test_query_params_require_field():
-    """Each typed QueryParams class requires its keyed field."""
+    """Sector/industry params require their key; the snapshot date is optional."""
     from openbb_fmp_cached.models.sector_performance import (
         _DateQueryParams,
         _IndustryQueryParams,
@@ -129,8 +129,8 @@ def test_query_params_require_field():
     )
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError):
-        _DateQueryParams()
+    # The snapshot date is optional: it defaults to the latest session (#1508).
+    assert _DateQueryParams().date is None
     with pytest.raises(ValidationError):
         _SectorQueryParams()
     with pytest.raises(ValidationError):

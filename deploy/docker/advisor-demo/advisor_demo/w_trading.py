@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .registry import Params, col, metric, widget
+from .registry import Params, col, widget
 
 TI = ("household_id", "as_of")
 TI_SYM = (*TI, "symbol")
@@ -84,73 +84,8 @@ def ti_paper_guard(_: Params) -> str:
 
 
 # === Market Overview =========================================================
-@widget(
-    "ti_mkt_heat",
-    "Sector Heatmap",
-    "table",
-    40,
-    6,
-    params=TI,
-    sub=SUB,
-    desc="Sector performance over 1 day, 5 days and 1 month (the real sector "
-    "snapshot route needs a date and returned an error on the stack).",
-    columns=[
-        col("sector", "Sector"),
-        col("d1", "1D (%)", "num"),
-        col("d5", "5D (%)", "num"),
-        col("m1", "1M (%)", "num"),
-    ],
-)
-def ti_mkt_heat(_: Params) -> list[dict[str, Any]]:
-    rows = [
-        ("Technology", 1.2, 2.8, 4.1),
-        ("Financials", 0.4, 1.1, 3.0),
-        ("Health Care", -0.3, 0.2, 1.4),
-        ("Energy", -1.1, -2.4, -3.2),
-        ("Industrials", 0.6, 1.5, 2.2),
-        ("Utilities", -0.2, 0.1, 0.9),
-    ]
-    return [{"sector": s, "d1": a, "d5": b, "m1": c} for s, a, b, c in rows]
-
-
-@widget(
-    "ti_mkt_breadth",
-    "Market Breadth",
-    "metric",
-    20,
-    8,
-    params=TI,
-    sub=SUB,
-    desc="Advancers/decliners, share above the 50-day average, new highs/lows.",
-)
-def ti_mkt_breadth(_: Params) -> list[dict[str, Any]]:
-    return [
-        metric("Adv / Dec", "1,912 / 1,104"),
-        metric("% above 50d", "61%", "+4 pp"),
-        metric("New highs / lows", "148 / 37"),
-        metric("Up volume", "64%"),
-    ]
-
-
-@widget(
-    "ti_mkt_regime",
-    "Market Regime",
-    "markdown",
-    16,
-    8,
-    params=TI,
-    sub=SUB,
-    desc="Regime label and its inputs (no regime widget is served on the stack).",
-)
-def ti_mkt_regime(_: Params) -> str:
-    return (
-        "### Regime: **Risk-on, low volatility**\n"
-        "- Trend: S&P 500 above its 50/200-day averages\n"
-        "- Volatility: VIX 14.2 (20th percentile, 1y)\n"
-        "- Breadth: 61% above 50-day\n"
-        "- Rates: 10y flat over 1 month\n\n"
-        "_Signals in this regime: long-biased confluence, normal sizing._"
-    )
+# Real since #1508: sector heat, breadth and regime come from the OpenBB
+# Platform backend (see apps.REAL), so no mock is served here.
 
 
 # === Screener & Signals ======================================================

@@ -22,7 +22,10 @@ accepted Fidelity history (#1495): ``GET /advisor/income/monthly``
 (``adv_plan_vesting``), plus their ``/options/owners`` and
 ``/options/accounts`` choices. They sit behind the same token gate, as do
 the tax widgets (#1506): ``GET /pm/tax/gains_budget`` (``pm_tx_kpis``) and
-``GET /pm/tax/harvest_candidates`` (``pm_tx_tlh``), previews only.
+``GET /pm/tax/harvest_candidates`` (``pm_tx_tlh``), previews only, and the
+tax-year widgets (#1505): ``GET /advisor/tax/{status,compare,missing,
+brackets,payments,contributions}`` (``adv_tax_*``), a rough estimate that is
+not tax or filing advice.
 
 No access log, and the app logs ids, states, counts and hashes only.
 """
@@ -43,9 +46,17 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from portfolio_utils.pm.rebalance import ConfigError as PMConfigError
 from portfolio_utils.pm.widgets import render as pm_render
 
-from . import IMPORTER_VERSION, advisor_accounts, advisor_reads, networth, tax_lots
+from . import (
+    IMPORTER_VERSION,
+    advisor_accounts,
+    advisor_reads,
+    networth,
+    tax_estimate,
+    tax_lots,
+)
 from .config_widgets import readout
 from .evidence_widgets import build_router as build_evidence_router
 from .importers import FACT_TABLES
@@ -336,6 +347,9 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
             return pm_render(get_wizard().target, view, params)
         except KeyError as exc:
             raise HTTPException(404, {"message": "unknown view"}) from exc
+        except PMConfigError as exc:
+            # A bad owner input (e.g. a non-numeric tax_input): fail closed.
+            raise HTTPException(503, {"message": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(422, {"message": str(exc)}) from exc
 
@@ -433,6 +447,27 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
         )
 
     register_intake(app, get_wizard)
+    # -- Tax year status, estimate and contributions (#1505, AC-14) ---------
+    def tax_year_route(name: str) -> None:
+        fn = getattr(tax_estimate, name)
+
+        def handler(
+            owner: str = "",
+            account: str = "",
+            snapshot_date: str = "",
+            household_id: str = "",
+        ) -> list[dict[str, Any]]:
+            return fn(
+                read_target(),
+                **tax_params(owner, account, snapshot_date, household_id),
+            )
+
+        app.add_api_route(
+            f"/advisor/tax/{name}", handler, methods=["GET"], name=f"tax_{name}"
+        )
+
+    for route in tax_estimate.ROUTES:
+        tax_year_route(route)
 
     async def json_body(request: Request, limit: int) -> dict[str, Any]:
         declared = request.headers.get("content-length", "")

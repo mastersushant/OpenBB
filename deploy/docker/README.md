@@ -452,6 +452,14 @@ docker run --rm -v openbb-data:/v -v /mnt/data1/openbb-backups/<snapshot>:/b:ro 
   python:3.12-slim sh -c 'cd /v && tar -xzf /b/openbb-data.tar.gz'
 ```
 
+Each run also appends `<UTC time> <ok|failed> <kind>` to
+`/mnt/data1/openbb-backups/status/backup-status.log` (no paths or secrets).
+advisor-demo mounts that folder read-only and shows the last success in the
+Settings & Health **Recovery & Backup** widget (#1515); "unknown" until the
+first run. After a successful test restore, record the drill with
+`echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ok restore-drill" >> /mnt/data1/openbb-backups/status/backup-status.log`.
+A drill is "overdue" after `ADVISOR_RESTORE_DRILL_DAYS` (default 90).
+
 ## Local CI
 
 ```bash

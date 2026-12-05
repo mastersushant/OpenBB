@@ -104,6 +104,9 @@ MOCK_TITLE = "MOCK — not built yet"
 # Chrome is navigation or policy text, not data: the context & trust bar, the
 # app links and the Trading Accounts / paper-only guards.
 CHROME = {"adv_context_bar", "nav_apps", "nav_pf_pm", "ti_paper_guard", "pm_tr_guard"}
+# Real stack-status widgets served by this backend (#1515 AC-24): read-only
+# /ops/settings/* views of the deployed stack, so no MOCK title.
+LIVE = {"adv_set_access", "adv_set_models", "adv_set_backup", "ops_feedback"}
 
 CTX = ("household_id", "account_scope", "as_of", "scenario", "hide_amounts")
 # Portfolio Manager widgets also honour the header's Group-by pivot.
@@ -129,14 +132,20 @@ class Widget:
     def manifest(self) -> dict[str, Any]:
         """Return this widget's widgets.json entry."""
         entry: dict[str, Any] = {
-            "name": self.name if self.id in CHROME else f"{MOCK_TITLE} · {self.name}",
+            "name": (
+                self.name if self.id in CHROME | LIVE else f"{MOCK_TITLE} · {self.name}"
+            ),
             "description": self.description,
             "category": CATEGORY,
             "subCategory": self.sub_category,
             "type": self.type,
             "endpoint": f"w/{self.id}",
             "gridData": {"w": self.w, "h": self.h},
-            "source": "advisor-demo (synthetic)",
+            "source": (
+                "advisor-demo (stack status)"
+                if self.id in LIVE
+                else "advisor-demo (synthetic)"
+            ),
             "params": [self._param(p) for p in self.params],
         }
         if self.type == "chart":

@@ -2643,5 +2643,359 @@
     },
     "source": "portfolio-intel",
     "params": []
+  },
+  "adv_set_cache": {
+    "name": "Data-Cache Health",
+    "description": "Age and state of the EOD price, quote and fundamentals cache families, failed jobs in the last 24 hours and the last price-warming outcome (#1514). Unknown and unavailable are shown as words, never as 0.",
+    "category": "Data & Operations",
+    "type": "metric",
+    "endpoint": "pi/ops/cache/summary",
+    "gridData": {
+      "w": 40,
+      "h": 5
+    },
+    "source": "portfolio-intel",
+    "params": []
+  },
+  "ops_cache_kpis": {
+    "name": "Cache Coverage",
+    "description": "Endpoint families with cached rows, the share of rows within each family's freshness SLA, stale families, plan-limited endpoints and the jobs queue (#1514). Read-only counts from the fmp_cached database.",
+    "category": "Data & Operations",
+    "type": "metric",
+    "endpoint": "pi/ops/cache/kpis",
+    "gridData": {
+      "w": 40,
+      "h": 5
+    },
+    "source": "portfolio-intel",
+    "params": []
+  },
+  "ops_coverage": {
+    "name": "Coverage by Endpoint Family",
+    "description": "Rows, share of rows within SLA, newest cached row and state per endpoint family of the fmp_cached cache (#1514). Rows is blank when a family could not be read; 0 means an observed empty table.",
+    "category": "Data & Operations",
+    "type": "table",
+    "endpoint": "pi/ops/coverage",
+    "gridData": {
+      "w": 24,
+      "h": 10
+    },
+    "source": "portfolio-intel",
+    "data": {
+      "table": {
+        "columnsDefs": [
+          {
+            "field": "family",
+            "headerName": "Family"
+          },
+          {
+            "field": "rows",
+            "headerName": "Rows",
+            "cellDataType": "number"
+          },
+          {
+            "field": "fresh_pct",
+            "headerName": "Within SLA",
+            "cellDataType": "number"
+          },
+          {
+            "field": "latest",
+            "headerName": "Newest row (UTC)"
+          },
+          {
+            "field": "sla_hours",
+            "headerName": "SLA (h)",
+            "cellDataType": "number"
+          },
+          {
+            "field": "state",
+            "headerName": "State"
+          },
+          {
+            "field": "reason",
+            "headerName": "Reason"
+          },
+          {
+            "field": "data_state",
+            "headerName": "Data State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "data_source",
+            "headerName": "Data Source",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "Provider tier or backend source that produced the row; stub means synthetic demo data."
+          },
+          {
+            "field": "data_as_of",
+            "headerName": "Data As Of",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "When the row was observed (UTC), its snapshot session, or unknown when the source does not report it."
+          }
+        ]
+      }
+    },
+    "params": []
+  },
+  "ops_freshness": {
+    "name": "Freshness by Family",
+    "description": "Share of cached rows within the freshness SLA per endpoint family (#1514). Families without rows to measure are left out and the state says how many.",
+    "category": "Data & Operations",
+    "type": "chart",
+    "endpoint": "pi/ops/freshness",
+    "gridData": {
+      "w": 16,
+      "h": 10
+    },
+    "source": "portfolio-intel",
+    "params": []
+  },
+  "ops_warming": {
+    "name": "Warming Jobs",
+    "description": "Price-warming outcome from the fmp-sync status file and the jobs-worker cache-warmer schedules (#1514).",
+    "category": "Data & Operations",
+    "type": "table",
+    "endpoint": "pi/ops/warming",
+    "gridData": {
+      "w": 20,
+      "h": 9
+    },
+    "source": "portfolio-intel",
+    "data": {
+      "table": {
+        "columnsDefs": [
+          {
+            "field": "job",
+            "headerName": "Job"
+          },
+          {
+            "field": "scope",
+            "headerName": "Scope"
+          },
+          {
+            "field": "state",
+            "headerName": "State"
+          },
+          {
+            "field": "last",
+            "headerName": "Last run (UTC)"
+          },
+          {
+            "field": "next",
+            "headerName": "Next run (UTC)"
+          },
+          {
+            "field": "reason",
+            "headerName": "Detail"
+          },
+          {
+            "field": "data_state",
+            "headerName": "Data State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "data_source",
+            "headerName": "Data Source",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "Provider tier or backend source that produced the row; stub means synthetic demo data."
+          },
+          {
+            "field": "data_as_of",
+            "headerName": "Data As Of",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "When the row was observed (UTC), its snapshot session, or unknown when the source does not report it."
+          }
+        ]
+      }
+    },
+    "params": []
+  },
+  "ops_jobs": {
+    "name": "Jobs Worker",
+    "description": "Jobs-worker heartbeat and queue, then the latest runs with state, duration and lease (#1514). Run ids and job names only; error text is never shown.",
+    "category": "Data & Operations",
+    "type": "table",
+    "endpoint": "pi/ops/jobs",
+    "gridData": {
+      "w": 20,
+      "h": 9
+    },
+    "source": "portfolio-intel",
+    "data": {
+      "table": {
+        "columnsDefs": [
+          {
+            "field": "run",
+            "headerName": "Run"
+          },
+          {
+            "field": "handler",
+            "headerName": "Handler"
+          },
+          {
+            "field": "state",
+            "headerName": "State"
+          },
+          {
+            "field": "duration",
+            "headerName": "Duration"
+          },
+          {
+            "field": "lease",
+            "headerName": "Lease"
+          },
+          {
+            "field": "reason",
+            "headerName": "Detail"
+          },
+          {
+            "field": "data_state",
+            "headerName": "Data State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "data_source",
+            "headerName": "Data Source",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "Provider tier or backend source that produced the row; stub means synthetic demo data."
+          },
+          {
+            "field": "data_as_of",
+            "headerName": "Data As Of",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "When the row was observed (UTC), its snapshot session, or unknown when the source does not report it."
+          }
+        ]
+      }
+    },
+    "params": []
+  },
+  "ops_readiness": {
+    "name": "Readiness Audit",
+    "description": "Readiness verdict over the cache database, freshness, jobs worker, failed jobs and MCP checks (#1514). A running process alone is not ready: any failed required check makes the verdict not ready.",
+    "category": "Data & Operations",
+    "type": "table",
+    "endpoint": "pi/ops/readiness",
+    "gridData": {
+      "w": 24,
+      "h": 9
+    },
+    "source": "portfolio-intel",
+    "data": {
+      "table": {
+        "columnsDefs": [
+          {
+            "field": "check",
+            "headerName": "Check"
+          },
+          {
+            "field": "result",
+            "headerName": "Result"
+          },
+          {
+            "field": "evidence",
+            "headerName": "Evidence"
+          },
+          {
+            "field": "data_state",
+            "headerName": "Data State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "data_source",
+            "headerName": "Data Source",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "Provider tier or backend source that produced the row; stub means synthetic demo data."
+          },
+          {
+            "field": "data_as_of",
+            "headerName": "Data As Of",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "When the row was observed (UTC), its snapshot session, or unknown when the source does not report it."
+          }
+        ]
+      }
+    },
+    "params": []
+  },
+  "ops_mcp": {
+    "name": "MCP Server Health",
+    "description": "Reachability and latency of the configured MCP servers, by name only (#1514). The transport does not report a tool count, so Tools stays blank.",
+    "category": "Data & Operations",
+    "type": "table",
+    "endpoint": "pi/ops/mcp",
+    "gridData": {
+      "w": 16,
+      "h": 9
+    },
+    "source": "portfolio-intel",
+    "data": {
+      "table": {
+        "columnsDefs": [
+          {
+            "field": "server",
+            "headerName": "Server"
+          },
+          {
+            "field": "tools",
+            "headerName": "Tools",
+            "cellDataType": "number"
+          },
+          {
+            "field": "latency",
+            "headerName": "Latency"
+          },
+          {
+            "field": "state",
+            "headerName": "State"
+          },
+          {
+            "field": "reason",
+            "headerName": "Reason"
+          },
+          {
+            "field": "data_state",
+            "headerName": "Data State",
+            "cellDataType": "text"
+          },
+          {
+            "field": "data_source",
+            "headerName": "Data Source",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "Provider tier or backend source that produced the row; stub means synthetic demo data."
+          },
+          {
+            "field": "data_as_of",
+            "headerName": "Data As Of",
+            "cellDataType": "text",
+            "hide": true,
+            "headerTooltip": "When the row was observed (UTC), its snapshot session, or unknown when the source does not report it."
+          }
+        ]
+      }
+    },
+    "params": []
+  },
+  "pi_plan_blocked": {
+    "name": "Unavailable on Current Data Plan",
+    "description": "Endpoints the current FMP plan cannot serve, from the fmp_cached plan-limited registry (#1514, #199). Shown explicitly instead of as empty widgets.",
+    "category": "Data & Operations",
+    "type": "markdown",
+    "endpoint": "pi/ops/plan-limited",
+    "gridData": {
+      "w": 20,
+      "h": 10
+    },
+    "source": "portfolio-intel",
+    "params": []
   }
 }

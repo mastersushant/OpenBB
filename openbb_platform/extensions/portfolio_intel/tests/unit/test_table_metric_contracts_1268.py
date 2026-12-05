@@ -387,6 +387,7 @@ def test_revenue_unit_is_documented_in_hover_and_description(
 
 _MARKDOWN_URLS = {
     "pi_symbol_context": "/pi/context/symbol?symbol=AAPL",
+    "pi_plan_blocked": "/pi/ops/plan-limited",
     "pi_book_context": "/pi/context/book?account_id=demo",
     "pi_paper_ticket": "/pi/paper/ticket?account_id=demo",
     "pi_whatif_diff": "/pi/whatif?symbol=AAPL&delta_shares=100",

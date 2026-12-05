@@ -77,6 +77,8 @@ CONFIG_PARAMS = ("household_id", "as_of", "group_by")
 NETWORTH_PARAMS = ("household_id", "account_scope", "as_of")
 # Bucket rollup views (#1500) also take the header's account scope.
 ROLLUP_PARAMS = ("household_id", "account_scope", "as_of", "group_by")
+# Tax-year widgets (#1505): owner, account, as-of and household.
+TAX_YEAR_PARAMS = (OWNER, ACCOUNT, SNAPSHOT, "household_id")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -129,6 +131,17 @@ REAL: dict[str, Real] = {
     "pi_backtest_button": Real(PI, 16, 6),
     "pi_provider_health": Real(PI, 40, 7),
     "pi_data_provenance": Real(PI, 40, 3),
+    # Data and ops health (#1514, AC-23): read-only, token-gated /pi/ops/*
+    # routes on the same backend. Global to the stack, so no header params.
+    "adv_set_cache": Real(PI, 40, 5),
+    "ops_cache_kpis": Real(PI, 40, 5),
+    "ops_coverage": Real(PI, 24, 10),
+    "ops_freshness": Real(PI, 16, 10),
+    "ops_warming": Real(PI, 20, 9),
+    "ops_jobs": Real(PI, 20, 9),
+    "ops_readiness": Real(PI, 24, 9),
+    "ops_mcp": Real(PI, 16, 9),
+    "pi_plan_blocked": Real(PI, 20, 10),
     # Document import wizard (#1488), the primary flow on Documents & Review.
     # The preview carries disableRetrievalForCopilot (it shows source rows);
     # the agent never requests it either (agent.NO_RETRIEVAL).
@@ -167,6 +180,10 @@ REAL: dict[str, Real] = {
     "pm_al_bands": Real(IMPORT, 16, 12, ROLLUP_PARAMS),
     "pm_bk_location": Real(IMPORT, 40, 12, ROLLUP_PARAMS[:3]),
     "adv_plan_drift": Real(IMPORT, 16, 10, ROLLUP_PARAMS[:3]),
+    # Rebalancing proposal and next actions (#1507, AC-16), same backend.
+    # PREVIEW ONLY: no order or export button, no broker call.
+    "pm_al_rebal": Real(IMPORT, 24, 12, ROLLUP_PARAMS),
+    "pm_ov_actions": Real(IMPORT, 18, 8, ROLLUP_PARAMS),
     # Account register, coverage, reconciliation and refresh log (#1492). Served
     # by the import-wizard backend (it owns receipts and the publish target).
     "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
@@ -199,6 +216,14 @@ REAL: dict[str, Real] = {
     # viewer carries disableRetrievalForCopilot (raw documents, source rows).
     "adv_doc_review": Real(IMPORT, 22, 16, (UPLOAD, "pdf_anchor")),
     "adv_doc_evidence": Real(IMPORT, 18, 16, ("pdf_anchor",)),
+    # Tax year status, rough estimate and contributions (#1505, AC-14) from the
+    # owner tax inputs, imported realized gains and cited tables in code.
+    "adv_tax_kpis": Real(IMPORT, 28, 5, TAX_YEAR_PARAMS),
+    "adv_tax_compare": Real(IMPORT, 40, 10, TAX_YEAR_PARAMS),
+    "adv_tax_missing": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
+    "adv_tax_brackets": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
+    "adv_tax_payments": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
+    "adv_tax_contrib": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
 }
 
 # The bucket rollup widgets (#1500), in their Overview / Buckets order.
@@ -220,6 +245,18 @@ DRIFT_WIDGETS = (
     "pm_bk_location",
     "adv_plan_drift",
 )
+
+# The tax-year widgets (#1505), in their Tax & Retirement order.
+TAX_YEAR_WIDGETS = (
+    "adv_tax_kpis",
+    "adv_tax_compare",
+    "adv_tax_missing",
+    "adv_tax_brackets",
+    "adv_tax_payments",
+    "adv_tax_contrib",
+)
+# The rebalancing preview widgets (#1507), in their app order.
+REBALANCE_WIDGETS = ("pm_ov_actions", "pm_al_rebal")
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (
@@ -287,6 +324,13 @@ REAL.update(
         "index_constituents_fmp_cached_obb": Real(
             OPENBB, 20, 12, state={"params": {"symbol": "sp500"}}
         ),
+        # Trading Intelligence market overview (#1508, AC-17). The sector
+        # snapshot defaults to the latest trading day that has one; breadth
+        # (cached EOD bars only) and the regime history follow the header's
+        # as-of by name.
+        "fmp_cached_sector_performance_snapshot_fmp_cached_obb": Real(OPENBB, 20, 9),
+        "fmp_cached_market_breadth_custom_obb": Real(OPENBB, 20, 9, ("as_of",)),
+        "regime_history_fmp_cached_obb": Real(OPENBB, 20, 9, ("as_of",)),
         "pi_charting": Real(PI, 40, 12, TICKER),
         "pi_risk_vol_chart": Real(PI, 24, 8, (OWNER, ACCOUNT)),
         "tt_export_button": Real(PI, 10, 4),
@@ -301,6 +345,10 @@ UNMAPPED_REAL.update(
         "equity_discovery_active_fmp_cached_obb": "no context params",
         "equity_calendar_earnings_fmp_cached_obb": "date range (no header field)",
         "index_constituents_fmp_cached_obb": "index fixed to sp500 in the layout",
+        "fmp_cached_sector_performance_snapshot_fmp_cached_obb": (
+            "snapshot `date` (the header as-of has another name); it defaults "
+            "to the latest trading day"
+        ),
         "tt_export_button": "no params",
         "tt_execute_paper_status": "no params",
     }
@@ -500,13 +548,13 @@ TRADING = App(
             [
                 CTX_BAR,
                 "equity_price_quote_fmp_cached_obb",
-                "ti_mkt_heat",
+                "fmp_cached_sector_performance_snapshot_fmp_cached_obb",
                 "equity_discovery_gainers_fmp_cached_obb",
                 "equity_discovery_losers_fmp_cached_obb",
-                "ti_mkt_breadth",
+                "fmp_cached_market_breadth_custom_obb",
                 "equity_discovery_active_fmp_cached_obb",
                 "equity_calendar_earnings_fmp_cached_obb",
-                "ti_mkt_regime",
+                "regime_history_fmp_cached_obb",
                 NAV,
             ],
         ),
@@ -580,7 +628,7 @@ TRADING = App(
                 "tt_tuning_report",
                 "bt_walkforward",
                 "bt_cpcv",
-                "bt_regime",
+                "regime_history_fmp_cached_obb",
                 "bt_nautilus",
             ],
         ),

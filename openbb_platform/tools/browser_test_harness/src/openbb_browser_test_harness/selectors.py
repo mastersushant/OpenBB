@@ -501,14 +501,25 @@ GALLERY_ONLY = "GALLERY-ONLY (API-verified)"
 #: offers them in the widget gallery, so a workspace run verifies their story
 #: steps through the backend and reports ``GALLERY-ONLY``. Do not list a
 #: placed widget here: a placed widget must be seen on its tab.
+# The data and ops health widgets (#1514) are placed by the advisor-demo app,
+# not by this backend's apps.json.
 GALLERY_ONLY_WIDGETS: frozenset[str] = frozenset(
     {
+        "adv_set_cache",
+        "ops_cache_kpis",
+        "ops_coverage",
+        "ops_freshness",
+        "ops_jobs",
+        "ops_mcp",
+        "ops_readiness",
+        "ops_warming",
         "pi_charting",
         "pi_company_filings",
         "pi_earnings_transcripts",
         "pi_insider_trading",
         "pi_institutional_ownership",
         "pi_management_team",
+        "pi_plan_blocked",
         "pi_price_performance",
         "pi_stock_ownership",
         "pi_stock_splits",

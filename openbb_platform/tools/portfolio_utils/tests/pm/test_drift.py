@@ -471,6 +471,56 @@ def test_target_drift_is_unknown_when_unclassified_exceeds_the_band(target) -> N
     assert rows["equity"]["drift_pp"] is None
 
 
+def test_target_drift_computed_when_small_unclassified_is_within_band(
+    target,
+) -> None:
+    # FUNDX has no fund data (classification unknown) but is only 2 % of the
+    # mix, inside the 5 pp band: drift is still computed, with a note.
+    publish(target, config_items(extra=ASSET_TARGETS))
+    add_positions(
+        target,
+        [
+            ("Brokerage (****0001)", "VTI", 10, 640.0),
+            ("Brokerage (****0001)", "BND", 10, 340.0),
+            ("Roth IRA (****0003)", "FUNDX", 1, 20.0),
+        ],
+    )
+    doc = drift.target_drift(target, {"as_of": AS_OF}, data=StubFunds())
+    rows = {r["asset_class"]: r for r in doc["rows"]}
+    assert doc["classification"] == "unknown"
+    assert rows["equity"]["drift_pp"] == 4.0
+    assert rows["equity"]["band_status"] == "in band"
+    assert rows["bonds"]["drift_pp"] == -6.0
+    assert rows["bonds"]["band_status"] == "out of band"
+    assert any("2.0 pp unclassified" in n for n in doc["notes"])
+
+
+def test_target_drift_is_unknown_when_fund_data_is_down_even_if_small(
+    target,
+) -> None:
+    # Owner overrides classify 98 %; FUNDX (2 %) hits a fund-data outage.
+    extra = [
+        *ASSET_TARGETS,
+        _item("asset_class_override", {"symbol": "VTI", "asset_class": "equity"}),
+        _item("asset_class_override", {"symbol": "BND", "asset_class": "bonds"}),
+    ]
+    publish(target, config_items(extra=extra))
+    add_positions(
+        target,
+        [
+            ("Brokerage (****0001)", "VTI", 10, 640.0),
+            ("Brokerage (****0001)", "BND", 10, 340.0),
+            ("Roth IRA (****0003)", "FUNDX", 1, 20.0),
+        ],
+    )
+    doc = drift.target_drift(target, {"as_of": AS_OF}, data=StubFunds(fail=True))
+    rows = {r["asset_class"]: r for r in doc["rows"]}
+    assert doc["classification"] == "unavailable"
+    assert rows["bonds"]["band_status"] == "unknown"
+    assert rows["bonds"]["drift_pp"] is None
+    assert not any("pp unclassified" in n for n in doc["notes"])
+
+
 def test_target_drift_without_targets_says_so(loaded) -> None:
     doc = drift.target_drift(loaded, {"as_of": AS_OF}, data=StubFunds())
     assert all(r["band_status"] == "no target" for r in doc["rows"])
