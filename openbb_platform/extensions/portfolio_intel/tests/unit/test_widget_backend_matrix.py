@@ -44,12 +44,13 @@ def test_native_workspace_matrix_has_complete_known_surface() -> None:
     assert matrix["summary"] == {
         "apps": 3,
         "placements": 96,
-        "widgets": 61,
+        # +9 data and ops health widgets (#1514).
+        "widgets": 70,
         "types": {
-            "chart": 14,
-            "markdown": 14,
-            "metric": 4,
-            "table": 29,
+            "chart": 15,
+            "markdown": 15,
+            "metric": 6,
+            "table": 34,
         },
     }
     assert all(widget["endpointRegistered"] for widget in matrix["widgets"])
@@ -131,7 +132,7 @@ def test_metric_widgets_take_labels_from_the_endpoint() -> None:
         for widget in builder.build_matrix(BACKEND)["widgets"]
         if widget["type"] == "metric"
     ]
-    assert len(rows) == 4
+    assert len(rows) == 6  # +ops_cache_kpis, adv_set_cache (#1514)
     assert all("metricLabels" not in widget for widget in rows)
     state = builder._baseline_state(  # pylint: disable=protected-access
         "pi_metric", {"type": "metric"}, False

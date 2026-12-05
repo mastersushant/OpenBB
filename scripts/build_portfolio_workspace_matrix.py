@@ -18,10 +18,19 @@ def _read_json(path: Path) -> Any:
         return json.load(stream)
 
 
+def _route_modules(backend_dir: Path) -> tuple[Path, ...]:
+    """Backend modules that register widget routes (#1514 adds ops_health)."""
+    return tuple(
+        backend_dir / name
+        for name in ("main.py", "widgets_endpoints.py", "ops_health.py")
+        if (backend_dir / name).is_file()
+    )
+
+
 def _registered_routes(backend_dir: Path) -> set[str]:
     """Extract literal FastAPI GET/POST routes without importing the backend."""
     routes: set[str] = set()
-    for path in (backend_dir / "main.py", backend_dir / "widgets_endpoints.py"):
+    for path in _route_modules(backend_dir):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -56,7 +65,7 @@ def _is_plotly_route(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def _plotly_routes(backend_dir: Path) -> set[str]:
     """Return literal routes whose endpoints return Plotly figures."""
     routes: set[str] = set()
-    for path in (backend_dir / "main.py", backend_dir / "widgets_endpoints.py"):
+    for path in _route_modules(backend_dir):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):

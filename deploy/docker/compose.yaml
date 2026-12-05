@@ -177,6 +177,8 @@ services:
       # of the owner is allowed. See deploy/docker/README.md.
       PI_PRINCIPAL_ACCOUNTS_FILE: ${PI_PRINCIPAL_ACCOUNTS_HOST_FILE:+/run/secrets/pi_principal_accounts}
       PI_WIDGET_BACKEND_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+      # Ops health (#1514): MCP servers the ops_mcp widget probes, by name.
+      PI_OPS_MCP_TARGETS: openbb-mcp=http://mcp-server:8001/mcp
     volumes:
       - openbb-data:/data
       - type: bind

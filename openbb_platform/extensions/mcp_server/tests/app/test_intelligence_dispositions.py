@@ -41,11 +41,11 @@ def _app_operations() -> set[tuple[str, str]]:
     }
 
 
-def test_all_71_live_operations_have_exact_catalog_membership():
+def test_all_80_live_operations_have_exact_catalog_membership():
     """The source app and reviewed catalog have the same unique denominator."""
     rows = _catalog_rows()
     catalog = {(row["method"], row["path"]) for row in rows}
-    assert len(rows) == len(catalog) == 71
+    assert len(rows) == len(catalog) == 80
     assert Counter(
         (
             "metadata"
@@ -53,11 +53,11 @@ def test_all_71_live_operations_have_exact_catalog_membership():
             else path.split("/", 2)[1]
         )
         for _, path in catalog
-    ) == {"pi": 50, "tt": 18, "metadata": 3}
+    ) == {"pi": 59, "tt": 18, "metadata": 3}
     assert _app_operations() == catalog
 
 
-def test_all_71_operations_have_effect_and_access_dispositions():
+def test_all_80_operations_have_effect_and_access_dispositions():
     """Every operation is classified once by its reviewed effect boundary."""
     policy = ExposurePolicy.load()
     decisions = [
@@ -69,7 +69,7 @@ def test_all_71_operations_have_effect_and_access_dispositions():
         for row in _catalog_rows()
     ]
     assert Counter(decision.disposition for decision in decisions) == {
-        "direct": 60,
+        "direct": 69,
         "metadata_only": 4,
         "restricted": 7,
     }
@@ -78,8 +78,20 @@ def test_all_71_operations_have_effect_and_access_dispositions():
         "private_portfolio_read": 29,
         "public_metadata": 4,
         "financial_mutation": 3,
-        "job_control": 1,
+        "job_control": 10,
     }
+
+
+def test_ops_health_reads_are_admitted_to_the_operator_profile_only():
+    """Advisor ops health reads (#1514) are operator tools, like cache jobs health."""
+    policy = ExposurePolicy.load()
+    rows = [row for row in _catalog_rows() if row["path"].startswith("/pi/ops/")]
+    assert len(rows) == 9
+    for row in rows:
+        decision = policy.classify_operation(row["scope"], row["method"], row["path"])
+        assert decision.disposition == "direct"
+        assert decision.access_class == "job_control"
+        assert decision.admitted_profiles == ("portfolio-ops",)
 
 
 def test_state_changes_are_explicit_regardless_of_http_method():
@@ -120,7 +132,7 @@ def test_adapter_relationships_have_unique_direct_tool_identities():
         f"intelligence_{row['path'].strip('/').replace('/', '_').replace('-', '_')}"
         for row in direct_reads
     }
-    assert len(direct_reads) == len(names) == 59
+    assert len(direct_reads) == len(names) == 68
     assert {row["mcp_tool"] for row in direct_reads} == names
 
 
