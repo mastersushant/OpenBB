@@ -19,7 +19,7 @@ ours. Never run `docker system|volume|network prune` on the Docker host.
 | Portfolio Intelligence UX | `openbb-portfolio-intel-ux` | 6120 | `/intel` | DB | `GET /health` + DB login |
 | Jobs worker | `openbb-jobs-worker` | - | - | DB | worker process + DB login |
 | MCP server (streamable HTTP) | `openbb-mcp-server` | 8001 | `/mcp` | DB | `/mcp` answers + DB login |
-| Advisor UX demo (synthetic) | `openbb-advisor-demo` | 6130 | `/advisor-demo` | - | `GET /health` |
+| Advisor UX demo (synthetic) | `openbb-advisor-demo` | 6130 | `/advisor-demo` | LLM | `GET /health` |
 | Document import wizard (#1488) | `openbb-import-wizard` | 6140 | `/import` | evidence store | `GET /health` (store writable) |
 | Workspace frontend | `openbb-workspace` | 1420 | `/` | - | nginx `/health` |
 | Workspace backend | `openbb-workspace-backend` | 1421 | `/api/workspace` | - | `GET /health` |
@@ -226,7 +226,7 @@ the `excel` login source (so the browser session survives), and saves:
 | Portfolio Intelligence | `https://$OPENBB_PUBLIC_HOST/intel` | `Authorization: Bearer $PI_WIDGET_BACKEND_TOKEN` |
 | Advisor Demo (synthetic) | `https://$OPENBB_PUBLIC_HOST/advisor-demo` | - |
 
-It also registers the advisor demo's mock agent (`agents.json` at the same
+It also registers the advisor demo's sidebar agent (`agents.json` at the same
 URL) as a custom agent with `PUT /pro/custom-copilot`, once per URL. The
 browser refreshes the agent list from `agents.json` on every load.
 
@@ -256,9 +256,18 @@ Financial Advisor" (Advanced tabs behind a switch), "Trading Intelligence"
 (paper only) and "Portfolio Manager" (Group-by pivot; walled-off Trading
 Accounts with a read-only Live IBKR mirror). Each app places the real widgets
 of the other backends where one exists and "MOCK — not built yet" widgets for
-the gaps. A mock agent streams canned answers echoing the context Workspace
-sends, with prompts for every tab (it never calls a model). It has
-no secrets, no DB and no provider access. Tests:
+the gaps. The sidebar agent (#1489) answers with a real model through the
+owner's LiteLLM proxy (`LITELLM_BASE_URL` relay, key from the
+`litellm_api_key` secret; model `ADVISOR_AGENT_MODEL`, default
+`claude-sonnet-5.5`). It is read-only, cites the widgets it used (`[n]`
+references validated against the widgets sent), labels "MOCK" widget numbers,
+never sees the import preview, and truncates large tables to a budget
+(`ADVISOR_AGENT_CONTEXT_CHARS`, `ADVISOR_AGENT_MAX_ROWS`) and says so. There is
+no other hosted fallback: if the proxy is down the sidebar shows an error. Logs
+hold only model, status, token counts and latency. `ADVISOR_AGENT_MODE=mock`
+(exported before `./compose.sh`) switches to canned answers labelled "DEMO
+(mock) assistant" for offline demos. The service has no DB and no provider
+access. Tests:
 `python -m pytest deploy/docker/advisor-demo/tests -q`. The seed checks that
 the backend publishes the three apps, and reports (never deletes) saved
 dashboards that still hold an older app layout; on such a dashboard the

@@ -1,4 +1,10 @@
-"""Mock advisor agent: canned answers over the FULL view context. No LLM call.
+"""Advisor sidebar agent over the FULL view context (#1489).
+
+``ADVISOR_AGENT_MODE=live`` (the default) answers with a real model through the
+owner's LiteLLM proxy (``llm.py``); there is no other hosted fallback, so a
+proxy failure shows an error, never canned text. ``ADVISOR_AGENT_MODE=mock``
+keeps the canned answers for tests and offline demos, clearly labelled
+"DEMO (mock) assistant".
 
 Workspace POSTs a QueryRequest (openbb-ai shape) to ``/v1/query`` and reads
 Server-Sent Events back. The owner decided the assistant sees everything the
@@ -16,17 +22,18 @@ user sees, so the agent uses Workspace's native widget-data mechanism:
 
 Privacy note: because the full data reaches the agent, the real model route
 must be local or explicitly approved by the owner, with no hosted fallback for
-private data. This demo never calls a model.
+private data. The owner approved the LiteLLM proxy route only.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from . import data, prompts
+from . import data, llm, prompts
 from .registry import PARAM_SPECS
 from .widgets import REGISTRY
 
@@ -45,20 +52,35 @@ SHARED_KEYS = (
     "group_by",
 )
 CONTEXT_BAR = "adv_context_bar"
+MOCK_BANNER = "**DEMO (mock) assistant**: canned answer, no AI model was called.\n\n"
+
+
+def agent_mode() -> str:
+    """``mock`` only when explicitly set; anything else is the live model."""
+    mode = os.environ.get("ADVISOR_AGENT_MODE", "").strip().lower()
+    return "mock" if mode == "mock" else "live"
 
 
 def agents_manifest() -> dict[str, Any]:
-    """Return the ``agents.json`` descriptor."""
+    """Return the ``agents.json`` descriptor (names the mock mode loudly)."""
+    if agent_mode() == "mock":
+        name = "Advisor Assistant (DEMO mock)"
+        description = (
+            "DEMO (mock) assistant: canned text and citations over the current "
+            "app, tab and widget data. It never calls a language model."
+        )
+    else:
+        name = "Advisor Assistant"
+        description = (
+            "Read-only advisor assistant. It receives the current app, tab, "
+            "context header and the full data of every widget in view, answers "
+            "with the owner's LiteLLM model and cites the widgets it used. "
+            "Placeholder widgets are labelled MOCK."
+        )
     return {
         AGENT_ID: {
-            "name": "Advisor Assistant (demo)",
-            "description": (
-                "Mock assistant for the Personal Financial Advisor demo. It "
-                "receives the current app, tab and the full data and values of "
-                "every widget in view (Workspace widget-data protocol), and "
-                "answers with canned text and citations. It never calls a "
-                "language model."
-            ),
+            "name": name,
+            "description": description,
             "endpoints": {"query": "/v1/query"},
             "features": {
                 "streaming": True,
@@ -401,6 +423,9 @@ def _suggestions(view: dict[str, Any]) -> str:
 
 
 def _answer(tool_message: dict[str, Any], request: dict[str, Any]) -> Iterator[str]:
+    if agent_mode() != "mock":
+        yield from _live_answer(tool_message, request)
+        return
     view = (tool_message.get("extra_state") or {}).get("advisor_view") or {}
     received = _received(tool_message)
     question = view.get("question") or _last_human_text(request)
@@ -408,16 +433,104 @@ def _answer(tool_message: dict[str, Any], request: dict[str, Any]) -> Iterator[s
         "copilotStatusUpdate",
         {
             "eventType": "INFO",
-            "message": f"Received full data for {len(received)} widgets (no LLM call)",
+            "message": f"DEMO (mock) assistant: received data for {len(received)} "
+            "widgets (no LLM call)",
             "group": "reasoning",
         },
     )
+    yield _sse("copilotMessageChunk", {"delta": MOCK_BANNER})
     for chunk in _canned_answer(view, received, question):
         yield _sse("copilotMessageChunk", {"delta": chunk})
     if received:
         yield _sse(
             "copilotCitationCollection",
             {"citations": [_citation(w) for w in received[:5]]},
+        )
+    yield _suggestions(view)
+
+
+def _error_frames(message: str) -> Iterator[str]:
+    """Show a clear failure in the sidebar; never canned text as an answer."""
+    text = f"The AI assistant is unavailable: {message}. No answer was generated."
+    yield _sse(
+        "copilotStatusUpdate",
+        {"eventType": "ERROR", "message": text, "group": "reasoning"},
+    )
+    yield _sse("copilotMessageChunk", {"delta": f"**Error:** {text}"})
+
+
+def _live_citations(
+    order: list[str], by_id: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Workspace citation objects for the validated ids, numbered as cited."""
+    citations = []
+    for i, wid in enumerate(order, start=1):
+        cite = _citation(by_id[wid])
+        cite["details"] = [{"cited_as": f"[{i}]", **(by_id[wid].get("params") or {})}]
+        citations.append(cite)
+    return citations
+
+
+def _live_answer(
+    tool_message: dict[str, Any], request: dict[str, Any]
+) -> Iterator[str]:
+    """Stream a real model answer through the LiteLLM proxy (no fallback)."""
+    view = (tool_message.get("extra_state") or {}).get("advisor_view") or {}
+    received = _received(tool_message)
+    question = _last_human_text(request) or view.get("question") or ""
+    cfg = llm.load_config()
+    context = llm.build_context(view, received, NO_RETRIEVAL, cfg)
+    messages = llm.build_messages(context, question, request.get("messages") or [])
+    by_id: dict[str, dict[str, Any]] = {}
+    for widget in received:
+        wid = str(widget.get("widget_id") or "")
+        if wid and wid not in NO_RETRIEVAL:
+            by_id.setdefault(wid, widget)
+    n_mock = sum(1 for w in context["widgets"] if w["status"] == "MOCK")
+    yield _sse(
+        "copilotStatusUpdate",
+        {
+            "eventType": "INFO",
+            "message": f"Asking {cfg.model} with data from "
+            f"{len(context['widgets'])} widgets ({n_mock} MOCK)",
+            "group": "reasoning",
+        },
+    )
+    rewriter = llm.CitationRewriter(list(by_id))
+    stats = llm.CallStats(model=cfg.model)
+    failure = ""
+    try:
+        for delta in llm.stream_chat(messages, cfg, stats):
+            text = rewriter.feed(delta)
+            if text:
+                yield _sse("copilotMessageChunk", {"delta": text})
+    except llm.LLMError as exc:
+        failure = llm.redact(str(exc), cfg.api_key)
+    stats.log()
+    tail = rewriter.flush()
+    if tail:
+        yield _sse("copilotMessageChunk", {"delta": tail})
+    if failure:
+        yield from _error_frames(failure)
+        return
+    notes = []
+    if rewriter.invalid:
+        notes.append(
+            f"{rewriter.invalid} citation(s) to widgets that were not in the "
+            "context were removed."
+        )
+    if any("truncated" in w for w in context["widgets"]):
+        notes.append("Some widget data was truncated to fit the model's budget.")
+    footer = "\n\n" + " ".join(f"_{n}_" for n in notes) if notes else ""
+    footer += (
+        "\n\n**Context sent to assistant** (as sent to the model):\n\n"
+        f"```json\n{json.dumps(context, indent=1, default=str)}\n```\n"
+    )
+    yield _sse("copilotMessageChunk", {"delta": footer})
+    if rewriter.order:
+        yield _sse(
+            "copilotCitationCollection",
+            {"citations": _live_citations(rewriter.order, by_id)},
         )
     yield _suggestions(view)
 

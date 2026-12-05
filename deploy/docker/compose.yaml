@@ -265,10 +265,14 @@ services:
       retries: 3
       start_period: 180s
 
-  # --- Advisor UX demo (synthetic data + mock agent; no secrets, no DB) ---
+  # --- Advisor UX demo (synthetic data + sidebar agent; no DB) ---
   # Registered in Workspace as a data connector and a custom agent by
   # advisor-demo/register_workspace.py. Browser calls it directly, so CORS
   # allows only the Workspace origin.
+  # The sidebar agent (#1489) answers with the owner's LiteLLM proxy through
+  # the relay (owner-approved route, no other hosted fallback). Its only
+  # secret is the LiteLLM key. Exporting ADVISOR_AGENT_MODE=mock before
+  # ./compose.sh switches to the canned "DEMO (mock) assistant"; live is default.
   advisor-demo:
     image: openbb-advisor-demo:${OPENBB_RELEASE:?set by compose.sh}
     container_name: openbb-advisor-demo
@@ -278,8 +282,14 @@ services:
     pull_policy: build
     restart: unless-stopped
     init: true
+    secrets:
+      - litellm_api_key
     environment:
       ADVISOR_DEMO_ALLOWED_ORIGINS: https://${OPENBB_PUBLIC_HOST:-docker-host.example},http://${OPENBB_PUBLIC_HOST:-docker-host.example}:1420,http://${OPENBB_PUBLIC_IP:-127.0.0.1}:1420
+      ADVISOR_AGENT_MODE: ${ADVISOR_AGENT_MODE:-live}
+      ADVISOR_AGENT_MODEL: ${ADVISOR_AGENT_MODEL:-claude-sonnet-5.5}
+      LITELLM_API_KEY_FILE: /run/secrets/litellm_api_key
+      LITELLM_BASE_URL: http://${OPENBB_NET_GATEWAY:-192.168.48.1}:14000
     ports:
       - "${OPENBB_HTTP_BIND:-127.0.0.1}:6130:6130"
     networks:

@@ -1,4 +1,6 @@
-# Advisor UX demo backend: synthetic data, mock agent, no secrets, no DB.
+# Advisor UX demo backend: synthetic data and the sidebar agent (#1489), which
+# calls the owner's LiteLLM proxy with stdlib urllib. No DB; the only secret
+# (the LiteLLM key) is file-mounted at run time, never baked in.
 # Build context: deploy/docker/advisor-demo (this directory only).
 FROM python:3.12-slim
 
