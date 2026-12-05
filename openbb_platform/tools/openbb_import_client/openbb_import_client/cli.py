@@ -18,6 +18,7 @@ from .client import (
     ENV_TOKEN_FILE,
     ENV_URL,
     EXIT_OK,
+    EXIT_UNAVAILABLE,
     EXIT_VALIDATION,
     QUARANTINE_STATES,
     SOURCES,
@@ -280,6 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     except ImportClientError as exc:
         sys.stderr.write(f"openbb-import: {exc}\n")
         return exc.exit_code
+    except (OSError, UnicodeError):
+        # Backstop for the exit-code contract; never echo details (paths,
+        # token or file contents).
+        sys.stderr.write("openbb-import: local file or connection error\n")
+        return EXIT_UNAVAILABLE
 
 
 if __name__ == "__main__":  # pragma: no cover

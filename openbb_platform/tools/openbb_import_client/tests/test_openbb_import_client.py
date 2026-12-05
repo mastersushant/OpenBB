@@ -511,3 +511,61 @@ def test_validation_error_echoing_token_is_scrubbed(
     code, _ = run(capsys, caplog, "upload", str(csv_file), "--source", "fidelity:echo")
     assert code == 2
     _, err = capsys.readouterr()
+
+
+# ---- review fixes: proxy bypass and exit-code contract (#1519) -------------
+
+
+def test_proxy_env_is_ignored_token_goes_direct(stub, monkeypatch) -> None:
+    dead = socket.socket()
+    dead.bind(("127.0.0.1", 0))
+    dead_port = dead.getsockname()[1]
+    dead.close()
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, f"http://127.0.0.1:{dead_port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    client = ImportClient(load_config())
+    assert client.health()["status"] == "ok"
+    assert [r["path"] for r in stub.requests] == ["/import/health"]
+
+
+def test_non_pem_ca_bundle_is_validation_error(stub, tmp_path, capsys, caplog) -> None:
+    ca = tmp_path / "ca.pem"
+    ca.write_text("SECRET-CA-CONTENT not a pem", encoding="utf-8")
+    monkey_url = "https://127.0.0.1:9/import"
+    with pytest.raises(ValidationError) as exc:
+        ImportClient(
+            load_config(
+                base_url=monkey_url,
+                ca_bundle=str(ca),
+            )
+        )
+    assert "SECRET-CA-CONTENT" not in str(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+    code, _ = run(
+        capsys, caplog, "receipts", "--url", monkey_url, "--ca-bundle", str(ca)
+    )
+    assert code == 2
+    assert "SECRET-CA-CONTENT" not in capsys.readouterr().err
+
+
+def test_non_utf8_token_file_exits_3(stub, capsys, caplog) -> None:
+    stub.token_file.write_bytes(b"\xff\xfe\x80secret")
+    code, _ = run(capsys, caplog, "receipts")
+    assert code == 3
+    with pytest.raises(AuthError) as exc:
+        load_config()
+    assert exc.value.__suppress_context__
+
+
+def test_connection_oserror_maps_to_unavailable(stub, monkeypatch) -> None:
+    client = ImportClient(load_config())
+
+    def boom(*_a, **_k):
+        raise ConnectionResetError("peer said SECRET-OS-DETAIL")
+
+    monkeypatch.setattr(client._opener, "open", boom)  # noqa: SLF001
+    with pytest.raises(UnavailableError) as exc:
+        client.health()
+    assert "SECRET-OS-DETAIL" not in str(exc.value)

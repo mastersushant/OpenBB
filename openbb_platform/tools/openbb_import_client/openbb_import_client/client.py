@@ -11,6 +11,9 @@ Security rules kept here, not in the callers:
   ``repr``, and scrubbed from every error message.
 * Plain ``http`` is allowed only for a loopback host. URLs with userinfo, a
   query or a fragment are refused, and errors name only the request path.
+* Proxies are never used: ``HTTP(S)_PROXY`` is ignored (an empty
+  ``ProxyHandler``), so the bearer token cannot be sent to a proxy in
+  cleartext. Reach the gateway directly or through a trusted tunnel.
 * Redirects are never followed, so the ``Authorization`` header cannot be
   forwarded to another host.
 * Account labels are masked with the shared all-digits rule before they leave
@@ -175,7 +178,10 @@ def read_token(path: str) -> str:
         raise AuthError("token file is not readable") from None
     if len(raw) > MAX_TOKEN_BYTES:
         raise AuthError("token file is too large")
-    token = raw.decode("utf-8", errors="strict").strip()
+    try:
+        token = raw.decode("utf-8", errors="strict").strip()
+    except UnicodeDecodeError:
+        raise AuthError("token file is not valid UTF-8 text") from None
     if not token or any(c.isspace() for c in token):
         raise AuthError("token file is empty or malformed")
     return token
@@ -215,9 +221,15 @@ class ImportClient:
         self.config = config
         context = None
         if config.base_url.startswith("https"):
-            context = ssl.create_default_context(cafile=config.ca_bundle)
+            try:
+                context = ssl.create_default_context(cafile=config.ca_bundle)
+            except (ssl.SSLError, OSError, ValueError, UnicodeError):
+                raise ValidationError("CA bundle is not a readable PEM file") from None
+        # Empty ProxyHandler: never route the bearer token through a proxy.
         self._opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=context), _NoRedirect()
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=context),
+            _NoRedirect(),
         )
 
     # -- plumbing ----------------------------------------------------------
@@ -266,7 +278,12 @@ class ImportClient:
             ) from None
         LOG.debug("%s %s -> %d", method, path, status)
         if text:
-            return raw.decode("utf-8")
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise UnavailableError(
+                    "gateway answered with a non-UTF-8 body"
+                ) from None
         try:
             return json.loads(raw or b"null")
         except ValueError:
