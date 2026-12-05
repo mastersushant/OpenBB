@@ -318,35 +318,35 @@ def _kpis(result: Rollup, _params: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def _sunburst(result: Rollup, _params: dict[str, str]) -> dict[str, Any]:
+    # Opaque ids (n0, n1, ...): masked path-like ids could collide. Only the
+    # labels carry (masked) names.
     ids: list[str] = []
     labels: list[str | None] = []
     parents: list[str] = []
     values: list[float] = []
-    seen: set[str] = set()
+    nodes: dict[tuple[str, ...], str] = {}
+
+    def add(label: str | None, parent: str, value: float) -> str:
+        ids.append(f"n{len(ids)}")
+        labels.append(label)
+        parents.append(parent)
+        values.append(value)
+        return ids[-1]
+
     for h in result.holdings:
         if h.value is None:
             continue
-        goal = h.bucket("goal")
-        sleeve = f"{goal}/{h.bucket('sleeve')}"
-        for node, label, parent in (
-            (goal, goal, ""),
-            (sleeve, h.bucket("sleeve"), goal),
-        ):
-            if node not in seen:
-                seen.add(node)
-                ids.append(node)
-                labels.append(mask_label(label))
-                parents.append(parent)
-                values.append(0)
-        ids.append(f"{sleeve}/{h.symbol}/{h.account}")
-        labels.append(h.symbol)
-        parents.append(sleeve)
-        values.append(h.value)
+        goal, sleeve = h.bucket("goal"), h.bucket("sleeve")
+        if (goal,) not in nodes:
+            nodes[(goal,)] = add(mask_label(goal), "", 0)
+        if (goal, sleeve) not in nodes:
+            nodes[(goal, sleeve)] = add(mask_label(sleeve), nodes[(goal,)], 0)
+        add(h.symbol, nodes[(goal, sleeve)], h.value)
     trace = {
         "type": "sunburst",
-        "ids": [mask_label(i) for i in ids],
+        "ids": ids,
         "labels": labels,
-        "parents": [mask_label(p) if p else "" for p in parents],
+        "parents": parents,
         "values": values,
         "branchvalues": "remainder",
     }

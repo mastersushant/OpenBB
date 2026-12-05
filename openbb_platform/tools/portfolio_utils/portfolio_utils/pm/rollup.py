@@ -138,6 +138,7 @@ class Position:
     as_of: str  # snapshot / balance date (ISO)
     source: str = "positions"  # or "bank"
     status: str = "ok"  # "unknown"/"unavailable" when the source said so
+    ambiguous: bool = False  # matches several CASH entries: never mapped
 
 
 @dataclass(frozen=True)
@@ -376,39 +377,42 @@ def _number(raw: Any) -> float | None:
 
 
 def read_positions(target: Any, as_of: str) -> tuple[str | None, list[Position]]:
-    """Latest ``Portfolio_Positions`` snapshot on or before ``as_of``.
+    """Latest ``Portfolio_Positions`` snapshot on or before ``as_of``, PER account.
 
-    Lots are summed per (account, symbol). Returns ``(snapshot date, rows)``;
+    Each account contributes its own latest snapshot, so an account exported
+    less often than the others is still included; its holdings carry their
+    own date, so the account's cadence can mark them stale. Lots are summed
+    per (account, symbol). Returns ``(oldest account snapshot date, rows)``;
     ``(None, [])`` when no snapshot exists at that date.
     """
     bound = f"{as_of} 23:59:59"  # DATE, DATETIME and ISO text all compare
-    found = _rows(
-        target,
-        f"SELECT MAX(snapshot_date) FROM {POSITIONS_TABLE} "  # noqa: S608
-        "WHERE snapshot_date <= %s",
-        (bound,),
-    )
-    snapshot = found[0][0] if found else None
-    if snapshot is None:
-        return None, []
     lots = _rows(
         target,
-        f"SELECT account_name, symbol, quantity, current_value "  # noqa: S608
-        f"FROM {POSITIONS_TABLE} WHERE snapshot_date = %s",
-        (snapshot,),
+        "SELECT p.account_name, p.symbol, p.quantity, p.current_value, "  # noqa: S608
+        f"p.snapshot_date FROM {POSITIONS_TABLE} p JOIN ("
+        "SELECT account_name, MAX(snapshot_date) AS latest "
+        f"FROM {POSITIONS_TABLE} WHERE snapshot_date <= %s "
+        "GROUP BY account_name) l ON (p.account_name = l.account_name "
+        "OR (p.account_name IS NULL AND l.account_name IS NULL)) "
+        "AND p.snapshot_date = l.latest",
+        (bound,),
     )
-    day = str(snapshot)[:10]
+    if not lots:
+        return None, []
     agg: dict[tuple[str, str], list[Any]] = {}
-    for account, symbol, quantity, value in lots:
+    days: dict[str, str] = {}
+    for account, symbol, quantity, value, snapshot in lots:
         qty, val = _number(quantity), _number(value)
         if val is None or (val == 0 and qty not in (None, 0.0)):
             val = None  # read as 0 by the importer: unknown, not zero
-        slot = agg.setdefault((str(account or ""), str(symbol)), [0.0, 0, False])
+        acct = str(account or "")
+        days[acct] = str(snapshot)[:10]
+        slot = agg.setdefault((acct, str(symbol)), [0.0, 0, False])
         slot[0] += val or 0.0
         slot[1] += 1
         slot[2] = slot[2] or val is None
-    return day, [
-        Position(acct, sym, None if unknown else round(total, 2), n, day)
+    return min(days.values()), [
+        Position(acct, sym, None if unknown else round(total, 2), n, days[acct])
         for (acct, sym), (total, n, unknown) in sorted(agg.items())
     ]
 
@@ -459,30 +463,45 @@ def _bank_positions(
         for e in entries
         if not any(match_account(a, [{"label": e["account"]}]) for a in held)
     ]
+    labels = list(dict.fromkeys(e["account"] for e in wanted))
     try:
         balances = read_bank_balances(target, inputs.as_of)
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("bank balances unavailable: %s", type(exc).__name__)
-        inputs.notes.append("bank balances unavailable")
+        if labels:  # only a mapped bank account makes this worth a note
+            inputs.notes.append("bank balances unavailable")
         return [
-            Position(
-                e["account"], CASH_SYMBOL, None, 0, inputs.as_of, "bank", "unavailable"
-            )
-            for e in wanted
+            Position(lbl, CASH_SYMBOL, None, 0, inputs.as_of, "bank", "unavailable")
+            for lbl in labels
         ]
+    # A CASH entry maps a balance only when each is the other's ONLY match.
+    # Any overlap is ambiguous: the balance is counted once and left
+    # unassigned with a note (never double counted, never dropped).
+    hits = {
+        n: [lbl for lbl in labels if match_account(n, [{"label": lbl}])]
+        for n in balances
+    }
     out, used = [], set()
-    for e in wanted:
-        names = [n for n in balances if match_account(n, [{"label": e["account"]}])]
-        if len(names) == 1:
-            balance, posted = balances[names[0]]
-            used.add(names[0])
-            out.append(Position(names[0], CASH_SYMBOL, balance, 1, posted, "bank"))
-        else:  # no (or no unique) bank account behind the mapping
+    for lbl in labels:
+        touched = [n for n in balances if lbl in hits[n]]
+        if len(touched) == 1 and hits[touched[0]] == [lbl]:
+            used.add(touched[0])
+            balance, posted = balances[touched[0]]
+            out.append(Position(touched[0], CASH_SYMBOL, balance, 1, posted, "bank"))
+        elif not touched:  # no bank account behind the mapping
             out.append(
-                Position(
-                    e["account"], CASH_SYMBOL, None, 0, inputs.as_of, "bank", "unknown"
-                )
+                Position(lbl, CASH_SYMBOL, None, 0, inputs.as_of, "bank", "unknown")
             )
+    for name in sorted(n for n in balances if hits[n] and n not in used):
+        used.add(name)
+        balance, posted = balances[name]
+        out.append(
+            Position(name, CASH_SYMBOL, balance, 1, posted, "bank", ambiguous=True)
+        )
+        inputs.notes.append(
+            f"ambiguous CASH mapping for bank account {mask_label(name)}: "
+            "counted once, unassigned"
+        )
     inputs.bank_accounts_unmapped = len(set(balances) - used)
     return out
 
@@ -586,7 +605,7 @@ def assign(inputs: Inputs, account_scope: str = "all") -> tuple[list[Holding], i
         if not _in_scope(account, scope):
             out_of_scope += 1
             continue
-        entry = _map_entry(pos, account, entries) or {}
+        entry = {} if pos.ambiguous else (_map_entry(pos, account, entries) or {})
         holdings.append(
             Holding(
                 symbol=pos.symbol,
