@@ -128,6 +128,12 @@ REAL: dict[str, Real] = {
     "import_quarantine": Real(IMPORT, 20, 9),
     "import_duplicates": Real(IMPORT, 20, 9),
     "import_history": Real(IMPORT, 40, 9),
+    # Account register, coverage, reconciliation and refresh log (#1492). Served
+    # by the import-wizard backend (it owns receipts and the publish target).
+    "adv_acct_kpis": Real(IMPORT, 28, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_ov_coverage": Real(IMPORT, 12, 5, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_recon": Real(IMPORT, 22, 8, (ACCOUNT, SNAPSHOT)),
+    "adv_acct_refresh_log": Real(IMPORT, 18, 8, (ACCOUNT,)),
 }
 
 # The import wizard's widgets, in their Documents & Review order.

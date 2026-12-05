@@ -1,0 +1,4 @@
+label,institution,account_type,tax_type,owner_role,is_liability,in_net_worth,cadence_days
+Example Brokerage (****1234),fidelity,brokerage,taxable,primary,false,true,7
+Example Checking (****5678),bofa,checking,none,joint,false,true,31
+Example Credit Card (****9012),bofa,credit_card,none,primary,true,true,31

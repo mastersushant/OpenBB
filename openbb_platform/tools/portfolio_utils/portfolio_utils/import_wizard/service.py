@@ -212,6 +212,7 @@ class Wizard:
         if result.problem:
             return self._quarantine(state, "extract", result.problem)
         state["importer"] = result.importer
+        state["reconciliation"] = result.reconciliation
         state["messages"].extend(result.notes)
         self._flag_against_target(state, result)
         state["records"] = [
@@ -414,6 +415,8 @@ class Wizard:
             "tables": counts,
             "row_counts": dict(state["counts"]),
             "period": {"start": dates[0], "end": dates[-1]} if dates else {},
+            "accounts": sorted({r["values"]["account_name"] for r in state["records"]}),
+            "reconciliation": state.get("reconciliation") or {},
             "original": original,
         }
 

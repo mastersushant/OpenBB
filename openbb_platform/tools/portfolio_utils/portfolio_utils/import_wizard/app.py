@@ -35,7 +35,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import IMPORTER_VERSION
+from . import IMPORTER_VERSION, advisor_accounts
 from .importers import FACT_TABLES
 from .publish import SqlTarget, mysql_target, sandbox_target
 from .service import UploadRequest, Wizard, WizardError
@@ -203,6 +203,64 @@ def create_app(wizard: Wizard | None = None) -> FastAPI:
     @app.get("/w/history")
     def history_widget() -> list[dict[str, Any]]:
         return history_rows(get_wizard().store.list_receipts())
+
+    def account_context(
+        snapshot_date: str, as_of: str, account: str
+    ) -> tuple[Wizard, advisor_accounts.Snapshot, str]:
+        wiz = get_wizard()
+        day = advisor_accounts.parse_as_of(snapshot_date or as_of)
+        scope = (account or "").strip()[:100]
+        return wiz, advisor_accounts.load_snapshot(wiz.target, day, scope), scope
+
+    def recon_rows(wiz: Wizard, day: Any, scope: str) -> list[dict[str, Any]] | None:
+        if not wiz.store.ready():
+            return None
+        return advisor_accounts.reconciliation_rows(
+            wiz.target, wiz.store.list_receipts(), scope, day
+        )
+
+    @app.get("/options/accounts")
+    def account_options() -> list[dict[str, str]]:
+        snap = advisor_accounts.load_snapshot(
+            get_wizard().target, advisor_accounts.parse_as_of("")
+        )
+        return [{"label": "All accounts", "value": ""}] + [
+            {"label": a.label, "value": a.label} for a in snap.register
+        ]
+
+    @app.get("/advisor/accounts/health")
+    def accounts_health(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> list[dict[str, Any]]:
+        wiz, snap, scope = account_context(snapshot_date, as_of, account)
+        rows = recon_rows(wiz, snap.as_of, scope)
+        return advisor_accounts.health_cards(
+            snap, None if rows is None else advisor_accounts.break_count(rows)
+        )
+
+    @app.get("/advisor/accounts/coverage")
+    def accounts_coverage(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> str:
+        return advisor_accounts.coverage_markdown(
+            account_context(snapshot_date, as_of, account)[1]
+        )
+
+    @app.get("/advisor/accounts/reconciliation")
+    def accounts_reconciliation(
+        snapshot_date: str = "", as_of: str = "", account: str = ""
+    ) -> list[dict[str, Any]]:
+        wiz, snap, scope = account_context(snapshot_date, as_of, account)
+        rows = recon_rows(wiz, snap.as_of, scope)
+        if rows is None:
+            raise HTTPException(503, "evidence store is not ready")
+        return rows
+
+    @app.get("/advisor/accounts/refresh_log")
+    def accounts_refresh_log(account: str = "") -> list[dict[str, Any]]:
+        return advisor_accounts.refresh_log_rows(
+            get_wizard().store, (account or "").strip()[:100]
+        )
 
     @app.get("/w/quarantine")
     def quarantine_widget() -> list[dict[str, Any]]:

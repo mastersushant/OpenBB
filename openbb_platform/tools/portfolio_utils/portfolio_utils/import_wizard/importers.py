@@ -86,6 +86,9 @@ class Extraction:
     skipped_rows: int = 0
     notes: list[str] = field(default_factory=list)
     accounts: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Statement/export totals for the reconciliation widget (#1492). Money as
+    # decimal strings; empty when the file carries nothing to reconcile to.
+    reconciliation: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -282,6 +285,20 @@ def extract_fidelity(rows: list[list[str]], ctx: Context) -> Extraction:
         out.records.append(rec)
     if not out.records:
         out.problem = "no position rows found"
+    else:
+        # The file has no statement total, so the export total is the sum of
+        # its own rows; reconciliation compares it with the published facts.
+        out.reconciliation = {
+            "kind": "positions",
+            "snapshot_date": snapshot_value[:10],
+            "accounts": sorted(out.accounts),
+            "export_total": str(
+                sum(
+                    (Decimal(str(r.values["current_value"])) for r in out.records),
+                    Decimal("0"),
+                )
+            ),
+        }
     return out
 
 
@@ -436,6 +453,12 @@ def _check_summary(summary: list[list[str]], total: Decimal, out: Extraction) ->
             end = amount
     if begin is None or end is None:
         return
+    out.reconciliation = {
+        "kind": "bank",
+        "accounts": sorted(out.accounts),
+        "statement_net": str(end - begin),
+        "rows_net": str(total),
+    }
     if begin + total != end:
         out.notes.append("rows do not reconcile with the statement summary")
         for rec in out.records:
