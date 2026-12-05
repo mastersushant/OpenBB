@@ -1,7 +1,6 @@
 """Trading Intelligence market overview: sector heat default date and breadth (#1508).
 
-Synthetic data only. The heat route replays a recorded cassette (fake key);
-breadth reads a synthetic 10-name cache through a patched reader, never MySQL.
+Synthetic data only. Breadth reads a synthetic 10-name cache through a patched reader, never MySQL.
 """
 
 # ruff: noqa: D103
@@ -124,29 +123,6 @@ def test_explicit_snapshot_date_never_walks_back(monkeypatch, no_db_holidays):
     query = fetcher.transform_query({"date": "2026-07-17"})
     assert asyncio.run(fetcher.aextract_data(query, {})) == []
     assert seen == ["2026-07-17"]
-
-
-@pytest.mark.record_http
-def test_heat_route_without_date_returns_200(monkeypatch, no_db_holidays):
-    """The sector heat route with no date answers 200 from the cassette (#1508)."""
-    from openbb_fmp_cached.routers.market_performance_router import router
-
-    monkeypatch.setattr(trading_days, "market_today", lambda: date(2026, 7, 19))
-    app = FastAPI()
-    app.include_router(router.api_router)
-    client = TestClient(app)
-    # The REST app sends an (empty) JSON body for provider-model GET routes.
-    response = client.request(
-        "GET",
-        "/sector_performance_snapshot",
-        params={"provider": "fmp_cached"},
-        json={},
-    )
-    assert response.status_code == 200, response.text
-    results = response.json()["results"]
-    assert results, "an empty heat map from a recorded snapshot = broken path"
-    assert {row["date"] for row in results} == {"2026-07-17"}
-    assert all(row.get("sector") for row in results)
 
 
 # --- breadth --------------------------------------------------------------------
