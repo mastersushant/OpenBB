@@ -19,7 +19,9 @@ For every backend this stack serves, the script:
   needs (the
   Portfolio Intelligence and Portfolio API bearer tokens; the latter is read
   from ``$OPENBB_ENV_DIR/secrets/portfolio_api_token``, #1486; the Document
-  Import token from ``secrets/import_wizard_token``, #1488);
+  Import token from ``secrets/import_wizard_token``, #1488; the Advisor
+  Demo token from ``secrets/advisor_demo_token`` plus the feedback reporter
+  token from ``secrets/siteping_reporter_token``, PR #1491 F1/F2);
 * leaves a connection that already has the same URL, name and headers alone,
   updates it in place when they differ, moves a connection still saved under
   the backend's old plain-HTTP URL (``http://$OPENBB_PUBLIC_HOST:<port>``) to
@@ -28,8 +30,10 @@ For every backend this stack serves, the script:
   touched.
 
 It also registers each custom agent holder (``agents.json``) through
-``PUT /pro/custom-copilot`` when no holder with that URL exists, so the
-right-side copilot panel lists it. Finally it rewrites the admin's saved
+``PUT /pro/custom-copilot`` with its bearer header (the browser sends a
+holder's headers on ``agents.json`` and every query), creating it when no
+holder with that URL exists and updating its headers in place when they
+differ, so the right-side copilot panel lists it. Finally it rewrites the admin's saved
 dashboards that still reference a backend's old plain-HTTP URL to the
 gateway URL (``POST /pro/dash/sync``), printing counts only.
 
@@ -74,7 +78,13 @@ BACKENDS: tuple[tuple[str, str, str, str | None, str], ...] = (
         "PI_WIDGET_BACKEND_TOKEN",
         "intel",
     ),
-    ("Advisor Demo (synthetic)", "ADVISOR_DEMO_PORT", "6130", None, "advisor-demo"),
+    (
+        "Advisor Demo (synthetic)",
+        "ADVISOR_DEMO_PORT",
+        "6130",
+        "ADVISOR_DEMO_TOKEN",
+        "advisor-demo",
+    ),
     (
         "Document Import",
         "IMPORT_WIZARD_PORT",
@@ -84,11 +94,28 @@ BACKENDS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ),
 )
 
+# Extra headers per connection: (header, env var). The Advisor Demo connection
+# carries the feedback reporter token (PR #1491 F2): the Workspace overlay reads
+# it from the saved connection (an authenticated Workspace session only) and
+# sends it to /feedback/api; the gateway strips it before advisor-demo.
+EXTRA_HEADERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "Advisor Demo (synthetic)": (
+        ("X-OpenBB-Feedback-Token", "SITEPING_REPORTER_TOKEN"),
+    ),
+}
+
 # Custom agents (Workspace "custom copilots"): name, port env var, default port,
-# gateway path prefix. The browser fetches each holder's agents.json itself and
-# refreshes the stored agent list on every load, so only the URL is registered.
-AGENTS: tuple[tuple[str, str, str, str], ...] = (
-    ("Advisor Demo agent", "ADVISOR_DEMO_PORT", "6130", "advisor-demo"),
+# gateway path prefix, header-token env var. The browser fetches each holder's
+# agents.json itself (with the holder's headers) and refreshes the stored agent
+# list on every load, so only the URL and headers are registered.
+AGENTS: tuple[tuple[str, str, str, str, str], ...] = (
+    (
+        "Advisor Demo agent",
+        "ADVISOR_DEMO_PORT",
+        "6130",
+        "advisor-demo",
+        "ADVISOR_DEMO_TOKEN",
+    ),
 )
 
 TIMEOUT = 30
@@ -125,7 +152,17 @@ def read_env_file(path: Path) -> dict[str, str]:
 TOKEN_FILES = {
     "PORTFOLIO_API_TOKEN": "portfolio_api_token",
     "IMPORT_WIZARD_TOKEN": "import_wizard_token",  # noqa: S105  # nosec B105 (#1488)
+    "ADVISOR_DEMO_TOKEN": "advisor_demo_token",  # noqa: S105  # nosec B105
+    "SITEPING_REPORTER_TOKEN": "siteping_reporter_token",  # noqa: S105  # nosec B105
 }
+
+
+def _token(name: str, var: str, env: dict[str, str], generated: dict[str, str]) -> str:
+    """Return a token value, or raise naming the variable (never the value)."""
+    token = env.get(var) or generated.get(var) or ""
+    if not token:
+        raise SeedError(f"{name}: {var} is not set")
+    return token
 
 
 def read_token_files(env_dir: Path) -> dict[str, str]:
@@ -178,13 +215,19 @@ def build_backends(
         port = env.get(port_var) or generated.get(port_var) or default_port
         headers: list[dict[str, str]] = []
         if token_var:
-            token = env.get(token_var) or generated.get(token_var) or ""
-            if not token:
-                raise SeedError(f"{name}: {token_var} is not set")
+            token = _token(name, token_var, env, generated)
             headers.append(
                 {
                     "key": "Authorization",
                     "value": f"Bearer {token}",
+                    "location": "headers",
+                }
+            )
+        for header, var in EXTRA_HEADERS.get(name, ()):
+            headers.append(
+                {
+                    "key": header,
+                    "value": _token(name, var, env, generated),
                     "location": "headers",
                 }
             )
@@ -342,14 +385,16 @@ def build_agents(
     """Return the desired custom-agent holders, with browser-reachable URLs."""
     host = settings_from_env(env, generated)["public_host"]
     out = []
-    for name, port_var, default_port, prefix in AGENTS:
+    for name, port_var, default_port, prefix, token_var in AGENTS:
         port = env.get(port_var) or generated.get(port_var) or default_port
+        token = _token(name, token_var, env, generated)
         out.append(
             {
                 "name": name,
                 "url": gateway_url(host, prefix),
                 "legacy_url": legacy_url(host, port),
                 "local_url": f"http://127.0.0.1:{port}",
+                "headers": {"Authorization": f"Bearer {token}"},
             }
         )
     return out
@@ -360,8 +405,10 @@ def plan_agents(
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """Return (action, uuid, payload) per desired agent holder.
 
-    An existing holder with the same URL is left alone (the browser keeps its
-    agent list current); otherwise one is created with a stable UUID. A
+    An existing holder with the same URL and headers is left alone (the
+    browser keeps its agent list current); one with the same URL but other
+    headers is ``update``d in place (same UUID); otherwise one is created
+    with a stable UUID. A
     holder saved under the agent's ``legacy_url`` is ``replace``d: the
     Workspace upsert never changes a holder's URL, so the old one (its UUID
     is the returned uuid) is deleted and the new one created.
@@ -369,13 +416,29 @@ def plan_agents(
     known = {normalize_url(str(c.get("url", ""))): c for c in existing}
     plan = []
     for agent in desired:
+        headers = dict(agent.get("headers") or {})
         current = known.get(normalize_url(agent["url"]))
         if current is not None:
-            plan.append(("unchanged", str(current.get("uuid")), {"url": agent["url"]}))
+            cid = str(current.get("uuid"))
+            if dict(current.get("headers") or {}) == headers:
+                plan.append(("unchanged", cid, {"url": agent["url"]}))
+            else:
+                payload = {
+                    "uuid": cid,
+                    "url": agent["url"],
+                    "headers": headers,
+                    "copilots": [],
+                }
+                plan.append(("update", cid, payload))
             continue
         legacy = known.get(normalize_url(agent.get("legacy_url", "")))
         sid = source_uuid(agent["url"] + "#agent")
-        payload = {"uuid": sid, "url": agent["url"], "headers": {}, "copilots": []}
+        payload = {
+            "uuid": sid,
+            "url": agent["url"],
+            "headers": headers,
+            "copilots": [],
+        }
         if legacy is not None:
             plan.append(("replace", str(legacy.get("uuid")), payload))
             continue
@@ -391,7 +454,9 @@ def seed_agents(
     reachable = []
     for agent in agents:
         try:
-            manifest = _request("GET", f"{agent['local_url']}/agents.json")
+            manifest = _request(
+                "GET", f"{agent['local_url']}/agents.json", agent.get("headers")
+            )
             if not isinstance(manifest, dict) or not manifest:
                 raise SeedError("agents.json is empty or not an object")
             reachable.append(agent)
@@ -403,7 +468,7 @@ def seed_agents(
     for action, sid, payload in plan_agents(existing, reachable):
         if action == "replace":
             _request("DELETE", f"{url}/{sid}", api)
-        if action in ("create", "replace"):
+        if action in ("create", "replace", "update"):
             _request("PUT", url, api, payload)
         print(f"seed: {action:9} agent {payload['url']}")
     return failures

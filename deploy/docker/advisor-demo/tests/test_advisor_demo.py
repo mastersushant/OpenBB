@@ -21,17 +21,30 @@ from advisor_demo.app import app  # noqa: E402
 from advisor_demo.widgets import REGISTRY  # noqa: E402
 
 ORIGIN = "http://127.0.0.1:1420"
+TOKEN = "test-advisor-token"  # noqa: S105  # nosec B105 - test value
 
 
 @pytest.fixture(autouse=True)
 def _mock_agent_mode(monkeypatch):
     """Run these contract tests against the canned DEMO (mock) assistant."""
     monkeypatch.setenv("ADVISOR_AGENT_MODE", "mock")
+    monkeypatch.delenv("ADVISOR_DEMO_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("ADVISOR_DEMO_TOKEN", TOKEN)
+    monkeypatch.setenv("ADVISOR_DEMO_QUERY_PER_MINUTE", "10000")
 
 
 @pytest.fixture(scope="module")
 def client():
-    return TestClient(app)
+    """Return an authorized client (the token gate itself: test_security.py).
+
+    Module-scoped fixtures (``manifest``) run before the autouse one, so the
+    token is configured here as well.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("ADVISOR_DEMO_TOKEN_FILE", raising=False)
+        mp.setenv("ADVISOR_DEMO_TOKEN", TOKEN)
+        mp.setenv("ADVISOR_DEMO_QUERY_PER_MINUTE", "10000")
+        yield TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
 
 
 @pytest.fixture(scope="module")

@@ -8,6 +8,7 @@ python -m pytest deploy/docker/tests -q
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,102 @@ def test_backup_and_remote_cover_the_feedback_store():
         remote.index("ensure_dirs() {") : remote.index("# Extract a release")
     ]
     assert 'mkdir -p -m 700 "$FEEDBACK"' in ensure
+
+
+def test_pr1491_tokens_are_file_secrets_of_one_service_each():
+    """F1/F2: advisor-demo and siteping each mount only their own token."""
+    compose = (DOCKER_DIR / "compose.yaml").read_text(encoding="utf-8")
+    services = ("siteping", "advisor-demo", "portfolio-api", "import-wizard", "gateway")
+    for name, owner, var in (
+        ("advisor_demo_token", "advisor-demo", "ADVISOR_DEMO_TOKEN_FILE"),
+        ("siteping_reporter_token", "siteping", "SITEPING_REPORTER_TOKEN_FILE"),
+    ):
+        assert f"file: ${{OPENBB_ENV_DIR:?set by compose.sh}}/secrets/{name}" in compose
+        users = [svc for svc in services if f"- {name}" in _service(compose, svc)]
+        assert users == [owner], name
+        assert f"{var}: /run/secrets/{name}" in _service(compose, owner)
+
+
+def test_pr1491_init_secrets_generates_both_tokens(tmp_path, monkeypatch):
+    for name in ("advisor_demo_token", "siteping_reporter_token"):
+        assert init_secrets.ensure_token_file(tmp_path, name)
+        value = (tmp_path / "secrets" / name).read_text(encoding="utf-8")
+        assert len(value) >= 40
+        assert not init_secrets.ensure_token_file(tmp_path, name)
+        assert (tmp_path / "secrets" / name).read_text(encoding="utf-8") == value
+    main = init_secrets.main.__code__.co_names
+    assert "ADVISOR_DEMO_TOKEN_FILE" in main and "SITEPING_REPORTER_TOKEN_FILE" in main
+
+
+def test_pr1491_gateway_strips_reporter_token_and_sets_image_csp():
+    caddyfile = (DOCKER_DIR / "gateway" / "Caddyfile").read_text(encoding="utf-8")
+    advisor = caddyfile.split("handle_path /advisor-demo/* {", 1)[1].split(
+        "\n\t}\n", 1
+    )[0]
+    assert "request_header -X-OpenBB-Feedback-Token" in advisor
+    frontend = caddyfile.rsplit("\thandle {", 1)[1]
+    assert (
+        "header Content-Security-Policy \"img-src 'self' data: blob:; base-uri 'self'\""
+        in frontend
+    )
+    assert "reverse_proxy workspace:80" in frontend
+
+
+def test_pr1491_reporter_token_flows_from_connection_to_widget():
+    overlay = (PATCHES / "overlay" / "src" / "advisor" / "feedback.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert 'REPORTER_HEADER = "X-OpenBB-Feedback-Token"' in overlay
+    assert "reporterToken," in overlay
+    entry = (DOCKER_DIR / "siteping" / "widget-entry.js").read_text(encoding="utf-8")
+    assert "window.__openbbFeedbackHost?.reporterToken?.()" in entry
+    assert entry.count("...reporterHeaders()") == 1
+    assert "headers: reporterHeaders()," in entry
+    server = (DOCKER_DIR / "siteping" / "server.mjs").read_text(encoding="utf-8")
+    assert '(principal.role === "maintainer" || action === "create")' in server
+    assert 'action === "list"' not in server
+
+
+def test_pr1491_no_owner_network_values_in_committed_defaults():
+    """F4: real host values live in the host's generated.env only."""
+    # Split so this file itself stays clean for the same `git grep`.
+    owner_values = [
+        "10\\.0\\.0" + "\\.",
+        "masters" + "lab",
+        "daa" + "ji",
+        "pra" + "joria",
+    ]
+    pattern = re.compile("|".join(owner_values))
+    hits = [
+        f"{path.relative_to(DOCKER_DIR)}:{n}"
+        for path in DOCKER_DIR.rglob("*")
+        if path.is_file()
+        and path.suffix
+        in {
+            ".yaml",
+            ".yml",
+            ".sh",
+            ".py",
+            ".mjs",
+            ".js",
+            ".md",
+            ".tsx",
+            ".ts",
+            ".patch",
+            "",
+        }
+        and "tests" not in path.relative_to(DOCKER_DIR).parts
+        for n, line in enumerate(
+            path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1
+        )
+        if pattern.search(line)
+    ]
+    assert hits == []
+    compose = (DOCKER_DIR / "compose.yaml").read_text(encoding="utf-8")
+    assert "${OPENBB_GITEA_URL:-http://gitea.example:3000}/api/v1" in compose
+    compose_sh = (DOCKER_DIR / "compose.sh").read_text(encoding="utf-8")
+    assert "_envval OPENBB_GITEA_URL" in compose_sh
+    assert "_envval OPENBB_GITEA_FEEDBACK_REPO" in compose_sh
 
 
 def test_inbox_key_generated_and_owner_token_never_overwritten(tmp_path):

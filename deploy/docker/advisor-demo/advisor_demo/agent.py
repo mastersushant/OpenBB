@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
 from . import data, llm, prompts
 from .registry import PARAM_SPECS
+from .safe_markdown import MarkdownSanitizer
 from .widgets import REGISTRY
 
 AGENT_ID = "advisor_demo_agent"
@@ -209,6 +211,13 @@ def _last_human_text(request: dict[str, Any]) -> str:
         if message.get("role") == "human" and isinstance(message.get("content"), str):
             return message["content"]
     return ""
+
+
+def _code_block(text: str, lang: str = "json") -> str:
+    """Fence ``text`` so that no backtick run inside it can close the block."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{lang}\n{text}\n{fence}\n"
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -400,8 +409,7 @@ def _canned_answer(
     }
     lines.append(
         "**Context sent to assistant** (exactly what Workspace sent, values "
-        "included):\n\n"
-        f"```json\n{json.dumps(sent, indent=1, default=str)}\n```\n\n"
+        "included):\n\n" + _code_block(json.dumps(sent, indent=1, default=str)) + "\n"
     )
     tab_prompts = prompts.prompts_for(view.get("app"), view.get("tab"))
     lines.append(
@@ -501,17 +509,19 @@ def _live_answer(
         },
     )
     rewriter = llm.CitationRewriter(list(by_id))
+    # PR #1491 F3: no images, raw HTML or off-site links from the model.
+    sanitizer = MarkdownSanitizer()
     stats = llm.CallStats(model=cfg.model)
     failure = ""
     try:
         for delta in llm.stream_chat(messages, cfg, stats):
-            text = rewriter.feed(delta)
+            text = sanitizer.feed(rewriter.feed(delta))
             if text:
                 yield _sse("copilotMessageChunk", {"delta": text})
     except llm.LLMError as exc:
         failure = llm.redact(str(exc), cfg.api_key)
     stats.log()
-    tail = rewriter.flush()
+    tail = sanitizer.feed(rewriter.flush()) + sanitizer.flush()
     if tail:
         yield _sse("copilotMessageChunk", {"delta": tail})
     if failure:
@@ -528,7 +538,7 @@ def _live_answer(
     footer = "\n\n" + " ".join(f"_{n}_" for n in notes) if notes else ""
     footer += (
         "\n\n**Context sent to assistant** (as sent to the model):\n\n"
-        f"```json\n{json.dumps(context, indent=1, default=str)}\n```\n"
+        + _code_block(json.dumps(context, indent=1, default=str))
     )
     yield _sse("copilotMessageChunk", {"delta": footer})
     if rewriter.order:

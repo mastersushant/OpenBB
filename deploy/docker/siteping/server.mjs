@@ -8,11 +8,17 @@
 // The Gitea issue number is stored back on the report as a team comment,
 // shown in the triage inbox, and in DATA_DIR/gitea-issues.json.
 //
-// Access:
-//   * reporter: a same-origin browser request (the Workspace page): may
-//     create reports and list them (the widget's markers);
+// Access (PR #1491 F2):
+//   * reporter: a same-origin request carrying the reporter token in
+//     X-OpenBB-Feedback-Token. The token is a file secret that
+//     seed_workspace.py stores on the Advisor Demo connection, so only an
+//     authenticated Workspace session can read it; the overlay hands it to
+//     the widget. A reporter may only CREATE reports (and poll the Gitea
+//     issue of one it just sent): it can never list them;
 //   * maintainer: the triage inbox, unlocked with the inbox key (a file
 //     secret, never in the browser bundle): every action.
+// Abuse limits: at most `perIpPerMinute` report POSTs per client address and
+// `globalPerHour` accepted reports per hour (each opens a Gitea issue).
 // The Gitea token is read from a file secret and only ever sent to Gitea.
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -37,6 +43,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const COOKIE = "openbb_feedback";
+const REPORTER_HEADER = "x-openbb-feedback-token";
 const DATE_FIELDS = new Set(["createdAt", "updatedAt", "resolvedAt"]);
 const SECURITY_HEADERS = {
   "Cache-Control": "no-store",
@@ -48,6 +55,31 @@ function equal(left, right) {
   const a = Buffer.from(left);
   const b = Buffer.from(right);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Sliding-window counter: `hit` records one event, false when over `limit`. */
+export function createWindowLimiter(limit, windowMs, now = Date.now) {
+  const hits = new Map(); // key -> timestamps (ms)
+  return {
+    hit(key) {
+      const t = now();
+      const recent = (hits.get(key) ?? []).filter((at) => t - at < windowMs);
+      if (recent.length >= limit) {
+        hits.set(key, recent);
+        return false;
+      }
+      recent.push(t);
+      hits.set(key, recent);
+      if (hits.size > 10_000) {
+        for (const [k, v] of hits) if (!v.some((at) => t - at < windowMs)) hits.delete(k);
+      }
+      return true;
+    },
+    full(key) {
+      const t = now();
+      return (hits.get(key) ?? []).filter((at) => t - at < windowMs).length >= limit;
+    },
+  };
 }
 
 function readSecret(path) {
@@ -113,9 +145,13 @@ function feedbackIdOfBody(body) {
 /**
  * @param {object} options
  * @param {string} options.dataDir
- * @param {string} options.publicOrigin  e.g. https://masterslab.lan
+ * @param {string} options.publicOrigin  e.g. https://docker-host.example
  * @param {string} options.basePath      e.g. /feedback (as the browser sees it)
  * @param {string} options.inboxKey
+ * @param {string} [options.reporterToken]  the Workspace overlay's token; empty
+ *   means no reporter is accepted (fail closed)
+ * @param {{perIpPerMinute?: number, globalPerHour?: number}} [options.limits]
+ * @param {() => number} [options.now]  clock in ms (tests)
  * @param {object|null} options.tracker  a SitePing IssueTracker (Gitea), or null to store only
  * @param {string} [options.release]
  * @param {string} [options.assetsDir]
@@ -129,6 +165,9 @@ export function createApp({
   publicOrigin,
   basePath,
   inboxKey,
+  reporterToken = "",
+  limits = {},
+  now = Date.now,
   tracker,
   release = "",
   assetsDir = join(HERE, "assets"),
@@ -143,6 +182,18 @@ export function createApp({
     if (origin) return origin === publicOrigin;
     return request.headers.get("sec-fetch-site") === "same-origin";
   };
+  // Origin alone is spoofable by a non-browser client: the token is the gate.
+  const isReporter = (request) =>
+    Boolean(reporterToken) &&
+    isSameOrigin(request) &&
+    equal(request.headers.get(REPORTER_HEADER) ?? "", reporterToken);
+  const perIp = createWindowLimiter(limits.perIpPerMinute ?? 10, 60_000, now);
+  const perHour = createWindowLimiter(limits.globalPerHour ?? 30, 3_600_000, now);
+  const tooMany = () =>
+    new Response(JSON.stringify({ error: "Too many feedback reports; try again later." }), {
+      status: 429,
+      headers: { ...SECURITY_HEADERS, "Content-Type": "application/json", "Retry-After": "60" },
+    });
 
   const store = createFileStore(dataDir);
   const contexts = new Map(); // feedbackId -> sanitized context, while its issue is created
@@ -202,11 +253,12 @@ export function createApp({
     access: {
       authenticate: (request) => {
         if (isMaintainer(request)) return { role: "maintainer" };
-        if (isSameOrigin(request)) return { role: "reporter" };
+        if (isReporter(request)) return { role: "reporter" };
         return null;
       },
+      // Reporters create only: listing (every report) is the inbox's.
       authorize: ({ principal, action, projectName }) =>
-        projectName === PROJECT && (principal.role === "maintainer" || action === "create" || action === "list"),
+        projectName === PROJECT && (principal.role === "maintainer" || action === "create"),
       canReadAuthorEmail: () => false,
       canCommentAsTeam: (principal) => principal.role === "maintainer",
     },
@@ -300,7 +352,8 @@ ${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
     return Response.json({ ...record, giteaIssue: tracker ? issueState(record.id) : null }, { status: 201, headers });
   };
 
-  return async function handle(request) {
+  /** @param {Request} request @param {{clientIp?: string}} [info] */
+  return async function handle(request, info = {}) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -316,7 +369,13 @@ ${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
     if (path === "/api") {
       const handler = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"].includes(method) ? api[method] : null;
       if (!handler) return new Response(null, { status: 405, headers: SECURITY_HEADERS });
+      const limited = method === "POST" && !isMaintainer(request);
+      if (limited) {
+        if (!perIp.hit(info.clientIp ?? "unknown")) return tooMany();
+        if (perHour.full("all")) return tooMany();
+      }
       const response = await handler(request);
+      if (limited && response.status === 201) perHour.hit("all");
       for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
       if (method === "POST" && response.status === 201) return withIssueState(response);
       return response;
@@ -324,7 +383,7 @@ ${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
     // The Gitea issue of a report, polled by the widget after a submit.
     const issuePath = /^\/issue\/([^/]+)$/.exec(path);
     if (issuePath && method === "GET") {
-      if (!isSameOrigin(request) && !isMaintainer(request)) {
+      if (!isReporter(request) && !isMaintainer(request)) {
         return new Response(null, { status: 403, headers: SECURITY_HEADERS });
       }
       const id = issuePath[1];
@@ -362,6 +421,15 @@ ${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
   };
 }
 
+/**
+ * The browser's address: the gateway's X-Forwarded-For hop (Caddy replaces
+ * the header for untrusted clients), else the socket peer.
+ */
+export function clientAddress(forwarded, remoteAddress) {
+  const hop = typeof forwarded === "string" ? forwarded.split(",").pop().trim() : "";
+  return hop || remoteAddress || "unknown";
+}
+
 /** Node http server around the Fetch-style app. */
 export function serve(app, port, host = "0.0.0.0") {
   const server = createServer(async (req, res) => {
@@ -376,7 +444,8 @@ export function serve(app, port, host = "0.0.0.0") {
         headers,
         ...(["GET", "HEAD"].includes(method) ? {} : { body: Readable.toWeb(req), duplex: "half" }),
       });
-      const response = await app(request);
+      const clientIp = clientAddress(req.headers["x-forwarded-for"], req.socket.remoteAddress);
+      const response = await app(request, { clientIp });
       const out = {};
       response.headers.forEach((value, name) => {
         out[name] = value;
@@ -409,11 +478,19 @@ function main() {
         })
       : null;
   if (!tracker) console.error("siteping: Gitea not configured; reports are stored only");
+  const reporterFile = env.SITEPING_REPORTER_TOKEN_FILE ?? "/run/secrets/siteping_reporter_token";
+  const reporterToken = existsSync(reporterFile) ? readFileSync(reporterFile, "utf8").trim() : "";
+  if (!reporterToken) console.error("siteping: no reporter token; reports are refused");
   const app = createApp({
     dataDir,
     publicOrigin,
     basePath: env.SITEPING_BASE_PATH ?? "/feedback",
     inboxKey: readSecret(env.SITEPING_INBOX_KEY_FILE ?? "/run/secrets/siteping_inbox_key"),
+    reporterToken,
+    limits: {
+      perIpPerMinute: Number(env.SITEPING_REPORTS_PER_IP_PER_MINUTE) || 10,
+      globalPerHour: Number(env.SITEPING_REPORTS_PER_HOUR) || 30,
+    },
     tracker,
     release: env.OPENBB_RELEASE ?? "",
   });
