@@ -80,6 +80,17 @@ export function createFileStore(dataDir) {
   });
 }
 
+function readIssues(dataDir) {
+  const path = join(dataDir, "gitea-issues.json");
+  try {
+    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  } catch {
+    return {};
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function recordIssue(dataDir, feedbackId, issue) {
   const path = join(dataDir, "gitea-issues.json");
   const links = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
@@ -109,6 +120,9 @@ function feedbackIdOfBody(body) {
  * @param {string} [options.release]
  * @param {string} [options.assetsDir]
  * @param {{error: Function}} [options.logger]
+ * @param {number} [options.issueWaitMs]  how long a report's response waits for
+ *   its Gitea issue; after that the issue is filed in the background and the
+ *   widget polls GET /issue/<id> (Gitea openbb-feedback#2)
  */
 export function createApp({
   dataDir,
@@ -119,6 +133,7 @@ export function createApp({
   release = "",
   assetsDir = join(HERE, "assets"),
   logger = { error: (message) => console.error(message) },
+  issueWaitMs = 3000,
 }) {
   const session = createHmac("sha256", inboxKey).update("openbb-feedback-session").digest("base64url");
   const isMaintainer = (request) =>
@@ -131,6 +146,16 @@ export function createApp({
 
   const store = createFileStore(dataDir);
   const contexts = new Map(); // feedbackId -> sanitized context, while its issue is created
+  const pendingIssues = new Set(); // feedbackIds whose Gitea issue is being created
+  const failedIssues = new Set(); // feedbackIds whose Gitea issue could not be created
+  const reportIds = new Set(); // reports created by this process
+
+  /** What the widget shows after a report: the Gitea issue number, or why there is none. */
+  const issueState = (feedbackId) => {
+    const link = readIssues(dataDir)[feedbackId];
+    if (link && Number.isFinite(link.number)) return { number: link.number, pending: false, failed: false };
+    return { number: null, pending: pendingIssues.has(feedbackId), failed: failedIssues.has(feedbackId) };
+  };
 
   let hooks = null;
   if (tracker) {
@@ -188,13 +213,34 @@ export function createApp({
     beforeCreate: (input) => sanitizeFeedbackInput(input),
     hooks: hooks
       ? {
+          // The report is saved before this runs. The response waits at most
+          // issueWaitMs for the Gitea issue, then the issue is filed in the
+          // background: a slow or unreachable Gitea used to hold the widget's
+          // submit (10 s per Gitea call, after which the widget resent it).
           onCreated: async (feedback, { request }) => {
             contexts.set(feedback.id, parseContextHeader(request.headers.get(CONTEXT_HEADER)));
-            try {
-              await hooks.onCreated(feedback);
-            } finally {
-              contexts.delete(feedback.id);
-            }
+            pendingIssues.add(feedback.id);
+            const filed = Promise.resolve()
+              .then(() => hooks.onCreated(feedback))
+              .then(() => {
+                if (!readIssues(dataDir)[feedback.id]) failedIssues.add(feedback.id);
+              })
+              .catch((error) => {
+                failedIssues.add(feedback.id);
+                logger.error(`siteping: Gitea issue not created ${error?.message ?? ""}`.trim());
+              })
+              .finally(() => {
+                pendingIssues.delete(feedback.id);
+                contexts.delete(feedback.id);
+              });
+            let timer;
+            await Promise.race([
+              filed,
+              new Promise((resolve) => {
+                timer = setTimeout(resolve, issueWaitMs);
+              }),
+            ]);
+            clearTimeout(timer);
           },
           onUpdated: (feedback) => hooks.onUpdated(feedback),
           onDeleting: (target) => hooks.onDeleting(target),
@@ -239,6 +285,21 @@ ${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
 <main id="root" style="height:calc(100vh - 45px)"></main>
 <script type="module" src="${basePath}/inbox.js"></script></body></html>`;
 
+  /** The created report plus `giteaIssue` (its number, or pending / failed). */
+  const withIssueState = async (response) => {
+    let record;
+    try {
+      record = await response.clone().json();
+    } catch {
+      return response;
+    }
+    if (!record || typeof record.id !== "string") return response;
+    reportIds.add(record.id);
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    return Response.json({ ...record, giteaIssue: tracker ? issueState(record.id) : null }, { status: 201, headers });
+  };
+
   return async function handle(request) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -257,7 +318,20 @@ ${failed ? '<p role="alert" style="color:#ff8080">Wrong key.</p>' : ""}
       if (!handler) return new Response(null, { status: 405, headers: SECURITY_HEADERS });
       const response = await handler(request);
       for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.headers.set(name, value);
+      if (method === "POST" && response.status === 201) return withIssueState(response);
       return response;
+    }
+    // The Gitea issue of a report, polled by the widget after a submit.
+    const issuePath = /^\/issue\/([^/]+)$/.exec(path);
+    if (issuePath && method === "GET") {
+      if (!isSameOrigin(request) && !isMaintainer(request)) {
+        return new Response(null, { status: 403, headers: SECURITY_HEADERS });
+      }
+      const id = issuePath[1];
+      const state = UUID.test(id) ? issueState(id) : null;
+      const known = state && (state.number !== null || state.pending || state.failed || reportIds.has(id));
+      if (!known) return new Response(null, { status: 404, headers: SECURITY_HEADERS });
+      return Response.json(state, { headers: SECURITY_HEADERS });
     }
     if (path === "/login" && method === "POST") {
       if (!isSameOrigin(request)) return new Response(null, { status: 403, headers: SECURITY_HEADERS });

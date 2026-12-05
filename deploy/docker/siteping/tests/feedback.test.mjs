@@ -20,6 +20,7 @@ import {
   redactAmounts,
   sanitizeContext,
   sanitizeFeedbackInput,
+  submitStatus,
 } from "../feedback-core.mjs";
 
 const CONTEXT = {
@@ -109,6 +110,31 @@ describe("feedback-core", () => {
     assert.equal(redactAmounts("Total 12,345 shares at 99.5% of 1234567"), "Total [number] shares at [number] of [number]");
     assert.equal(redactAmounts("Positions 2026"), "Positions 2026");
   });
+
+  it("states a terminal result for every submit outcome (Gitea openbb-feedback#2)", () => {
+    assert.deepEqual(submitStatus({ giteaIssue: { number: 7, pending: false, failed: false } }), {
+      done: true,
+      error: false,
+      text: "Feedback sent: Gitea issue #7",
+    });
+    assert.deepEqual(submitStatus({ giteaIssue: { number: null, pending: true, failed: false } }), {
+      done: false,
+      error: false,
+      text: "Feedback sent. Filing the Gitea issue...",
+    });
+    assert.equal(submitStatus({ giteaIssue: { number: null, pending: false, failed: true } }).done, true);
+    assert.match(submitStatus({ giteaIssue: { number: null, pending: false, failed: true } }).text, /could not be filed/);
+    // Gitea not configured: saved, shown in the inbox.
+    assert.deepEqual(submitStatus({ giteaIssue: null }), { done: true, error: false, text: "Feedback sent" });
+    // Still pending after the poll window: a final answer, not a spinner.
+    assert.match(submitStatus({ giteaIssue: { number: null, pending: true, failed: false } }, { final: true }).text, /inbox/);
+    assert.equal(submitStatus({ giteaIssue: { number: null, pending: true } }, { final: true }).done, true);
+    assert.deepEqual(submitStatus(null, { error: new Error("Failed to send feedback") }), {
+      done: true,
+      error: true,
+      text: "Feedback not sent: Failed to send feedback",
+    });
+  });
 });
 
 const bundle = process.env.SITEPING_SERVER_BUNDLE;
@@ -193,6 +219,8 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
     assert.ok(saved.comments.some((c) => c.body === "Gitea issue #41: http://gitea/issues/41"));
     const links = JSON.parse(readFileSync(join(dataDir, "gitea-issues.json"), "utf8"));
     assert.equal(links[record.id].number, 41);
+    // The widget's terminal state names the issue (Gitea openbb-feedback#2).
+    assert.deepEqual(record.giteaIssue, { number: 41, pending: false, failed: false });
   });
 
   it("refuses cross-origin and anonymous writes, and triage by reporters", async () => {
@@ -227,5 +255,73 @@ describe("server", { skip: !bundle && "SITEPING_SERVER_BUNDLE not set" }, async 
     assert.ok((await page.text()).includes("/feedback/inbox.js"));
     const meta = await (await app(new Request("http://siteping:6150/meta"))).json();
     assert.equal(meta.release, "abc");
+  });
+
+  // Gitea openbb-feedback#2: the submit spun because the response waited on
+  // Gitea. The report is answered within a short bound; the issue is filed
+  // after the response and its number is polled from /issue/<id>.
+  const slowApp = (tracker) =>
+    createApp({
+      dataDir: mkdtempSync(join(tmpdir(), "siteping-slow-")),
+      publicOrigin: ORIGIN,
+      basePath: "/feedback",
+      inboxKey: "k".repeat(43),
+      tracker,
+      issueWaitMs: 50,
+    });
+  const fakeTracker = (createIssue) => ({ ...tracker, createIssue });
+  const send = (target, clientId) =>
+    target(
+      new Request("http://siteping:6150/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: ORIGIN },
+        body: JSON.stringify({ ...report, clientId }),
+      }),
+    );
+  const issueState = async (target, id, headers = { Origin: ORIGIN }) => {
+    const response = await target(new Request(`http://siteping:6150/issue/${id}`, { headers }));
+    return { status: response.status, body: response.status === 200 ? await response.json() : null };
+  };
+
+  it("answers a report within the bound while Gitea is slow, then reports the issue number", async () => {
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const target = slowApp(
+      fakeTracker(async () => {
+        await gate;
+        return { key: "7", url: "http://gitea/issues/7" };
+      }),
+    );
+    const started = Date.now();
+    const response = await send(target, "slow-1");
+    assert.ok(Date.now() - started < 2000, "the response must not wait for Gitea");
+    assert.equal(response.status, 201);
+    const record = await response.json();
+    assert.deepEqual(record.giteaIssue, { number: null, pending: true, failed: false });
+    assert.deepEqual((await issueState(target, record.id)).body, { number: null, pending: true, failed: false });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual((await issueState(target, record.id)).body, { number: 7, pending: false, failed: false });
+  });
+
+  it("answers 201 with a clear failed state when Gitea fails", async () => {
+    const target = slowApp(
+      fakeTracker(async () => {
+        throw new Error("gitea down");
+      }),
+    );
+    const response = await send(target, "fail-1");
+    assert.equal(response.status, 201);
+    const record = await response.json();
+    assert.deepEqual(record.giteaIssue, { number: null, pending: false, failed: true });
+    assert.deepEqual((await issueState(target, record.id)).body, { number: null, pending: false, failed: true });
+  });
+
+  it("serves issue state to same-origin pages only, for well-formed ids", async () => {
+    assert.equal((await issueState(app, "00000000-0000-4000-8000-000000000000", { Origin: "https://evil.example" })).status, 403);
+    assert.equal((await issueState(app, "not-an-id")).status, 404);
+    assert.equal((await issueState(app, "00000000-0000-4000-8000-000000000000")).status, 404);
   });
 });

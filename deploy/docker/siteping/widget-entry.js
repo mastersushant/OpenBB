@@ -11,7 +11,14 @@
 // payload and context, and sends only on "Send". The context travels in
 // the X-OpenBB-Feedback-Context header; tokens never reach the browser.
 import { initSiteping } from "@siteping/widget";
-import { encodeContext, PROJECT, redactAmounts, sanitizeContext, sanitizeFeedbackInput } from "./feedback-core.mjs";
+import {
+  encodeContext,
+  PROJECT,
+  redactAmounts,
+  sanitizeContext,
+  sanitizeFeedbackInput,
+  submitStatus,
+} from "./feedback-core.mjs";
 
 const BASE = "/feedback";
 const LABELLED_TAGS = new Set(["BUTTON", "A", "H1", "H2", "H3", "H4", "H5", "H6", "LABEL", "TH", "LEGEND", "SUMMARY"]);
@@ -209,7 +216,74 @@ async function beforeSubmit(payload) {
   const report = sanitizeFeedbackInput(payload);
   if (!(await confirmSend(report, context))) return null;
   pendingContext = context;
+  armWatchdog();
   return report;
+}
+
+// Terminal state of a submit (Gitea openbb-feedback#2): the report's Gitea
+// issue number, or a clear error, always within a few seconds. The server
+// answers within ~3 s and files a slow Gitea issue after the response; the
+// number is then polled from /feedback/issue/<id>.
+const ISSUE_POLL_MS = 1000;
+const ISSUE_POLL_TRIES = 10;
+const WATCHDOG_MS = 15_000;
+let statusTimer = null;
+let watchdog = null;
+
+/** One status line at the bottom left, replaced by the next one. */
+function showStatus({ text, error, done }) {
+  let box = document.querySelector('[data-openbb-feedback="status"]');
+  if (!box) {
+    box = document.createElement("div");
+    box.setAttribute("data-openbb-feedback", "status");
+    box.setAttribute("data-siteping-ignore", "true");
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+    box.style.cssText =
+      "position:fixed;left:16px;bottom:96px;z-index:2147483646;max-width:min(420px,calc(100vw - 32px));padding:10px 14px;border-radius:8px;font:13px system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.4);cursor:pointer";
+    box.addEventListener("click", () => box.remove());
+    document.body.append(box);
+  }
+  box.textContent = text;
+  box.setAttribute("data-state", error ? "error" : done ? "done" : "pending");
+  box.style.background = error ? "#7f1d1d" : "#14532d";
+  box.style.color = "#fff";
+  clearTimeout(statusTimer);
+  if (done) statusTimer = setTimeout(() => box.remove(), error ? 20_000 : 10_000);
+}
+
+function armWatchdog() {
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => {
+    watchdog = null;
+    showStatus({
+      done: true,
+      error: true,
+      text: "No answer from the feedback service yet. Your report may still arrive; check the feedback inbox before sending it again.",
+    });
+  }, WATCHDOG_MS);
+}
+
+function disarmWatchdog() {
+  clearTimeout(watchdog);
+  watchdog = null;
+}
+
+async function followIssue(response) {
+  let status = submitStatus(response);
+  showStatus(status);
+  for (let attempt = 0; !status.done && attempt < ISSUE_POLL_TRIES; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, ISSUE_POLL_MS));
+    try {
+      const reply = await fetch(`${BASE}/issue/${encodeURIComponent(response.id)}`, { cache: "no-store" });
+      if (reply.ok) status = submitStatus({ giteaIssue: await reply.json() });
+    } catch {
+      // keep polling until the window ends
+    }
+    if (status.done) break;
+  }
+  if (!status.done) status = submitStatus(response, { final: true });
+  showStatus(status);
 }
 
 function start() {
@@ -229,8 +303,15 @@ function start() {
     panelActions: [{ id: "inbox", label: "Open feedback inbox", href: `${BASE}/` }],
     headers: () => (pendingContext ? { "X-OpenBB-Feedback-Context": encodeContext(pendingContext) } : {}),
     beforeSubmit,
-    onFeedbackSent: () => {
+    onFeedbackSent: (response) => {
       pendingContext = null;
+      disarmWatchdog();
+      void followIssue(response);
+    },
+    onError: (error) => {
+      pendingContext = null;
+      disarmWatchdog();
+      showStatus(submitStatus(null, { error }));
     },
   });
   return widget;

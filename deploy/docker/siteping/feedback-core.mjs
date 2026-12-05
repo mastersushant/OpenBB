@@ -233,3 +233,33 @@ function toIso(value) {
 export function linkComment(issue) {
   return `Gitea issue #${issue.key}: ${issue.url}`;
 }
+
+/**
+ * What the widget shows after a submit (Gitea openbb-feedback#2): `done`
+ * false only while the Gitea issue is still being filed and the widget keeps
+ * polling; `final` ends that wait with an answer instead of a spinner.
+ * @param {{giteaIssue?: {number: number|null, pending?: boolean, failed?: boolean}|null}|null} response
+ * @param {{final?: boolean, error?: Error|null}} [options]
+ */
+export function submitStatus(response, { final = false, error = null } = {}) {
+  if (error) {
+    const reason = clean(error.message || String(error), 160) || "unknown error";
+    return { done: true, error: true, text: `Feedback not sent: ${reason}` };
+  }
+  const issue = response?.giteaIssue;
+  if (!issue) return { done: true, error: false, text: "Feedback sent" };
+  if (Number.isFinite(issue.number)) {
+    return { done: true, error: false, text: `Feedback sent: Gitea issue #${issue.number}` };
+  }
+  if (issue.failed) {
+    return {
+      done: true,
+      error: true,
+      text: "Feedback saved, but its Gitea issue could not be filed. It is in the feedback inbox.",
+    };
+  }
+  if (final) {
+    return { done: true, error: false, text: "Feedback sent. Its Gitea issue will appear in the feedback inbox." };
+  }
+  return { done: false, error: false, text: "Feedback sent. Filing the Gitea issue..." };
+}

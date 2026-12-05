@@ -145,11 +145,27 @@ def test_widget_entry_disables_capture_and_previews_before_sending():
     assert "Authorization" not in entry and "gitea_feedback_token" not in entry
 
 
+def test_widget_entry_always_reaches_a_terminal_state():
+    """Gitea openbb-feedback#2: success with the issue number, or a clear error."""
+    entry = (DOCKER_DIR / "siteping" / "widget-entry.js").read_text(encoding="utf-8")
+    for wiring in (
+        "void followIssue(response);",
+        "showStatus(submitStatus(null, { error }));",
+        "fetch(`${BASE}/issue/${encodeURIComponent(response.id)}`",
+        "armWatchdog();",
+        "disarmWatchdog();",
+    ):
+        assert wiring in entry, wiring
+    server = (DOCKER_DIR / "siteping" / "server.mjs").read_text(encoding="utf-8")
+    assert "await Promise.race([" in server
+    assert "issueWaitMs = 3000" in server
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_feedback_core_node_suite():
     suite = str(DOCKER_DIR / "siteping" / "tests" / "feedback.test.mjs")
     result = subprocess.run(  # noqa: S603
-        ["node", "--test", suite],  # noqa: S607
+        ["node", "--test", "--test-timeout=30000", suite],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,

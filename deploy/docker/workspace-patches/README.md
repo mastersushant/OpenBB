@@ -31,6 +31,16 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
   `src/components/LayoutAuth/AuthSidebar.tsx`: the "Shared with me" sidebar
   section is not rendered (`SHOW_SHARED_WITH_ME = false`); the self-hosted
   advisor stack has no sharing.
+- `0004-reuse-app-dashboard.patch` (Gitea openbb-feedback#2) touches
+  `src/lib/utils/createTemplates.ts` again (one import, one hunk): when an app
+  is opened with the default "auto" behaviour (the Apps page, an "Open App"
+  toast, the copilot bridge), `createCustomTemplateTab` opens the newest saved
+  dashboard made from that template whose tabs match the template's current
+  tabs (`overlay/src/advisor/appReuse.ts`) instead of creating another
+  "<App> (N)" copy. Upstream reuses only dashboards with no changes, and the
+  context header changes every advisor dashboard, so each open used to add a
+  copy to the sidebar. A dashboard is created only when none of the current
+  layout exists; older-layout dashboards are never reused or modified.
 - `overlay/src/advisor/` holds new files that are copied into `src/advisor/`:
   - `feedback.tsx` (#1490): the **Feedback** button in the context header.
     It loads the SitePing widget from the feedback service
@@ -76,12 +86,18 @@ by `../workspace-frontend.Dockerfile` in the build stage. The pinned submodule
   - `AppSwitcher.tsx` (#1487): App buttons in the header for the three
     advisor apps. It opens the newest dashboard made from the target app's
     template (matched by `templateId` suffix) whose tabs match the app's
-    current template; otherwise it creates a new dashboard from that template
-    (`createCustomTemplateTab`, `dashboardBehavior: "new"`). On a saved
+    current template; only when the app has none does it create one from
+    that template (`createCustomTemplateTab`, `dashboardBehavior: "new"`).
+    While the saved dashboards are still loading, or a create for that app
+    is in flight, a click does nothing, so repeated clicks never add copies
+    (`switchTarget` in `appReuse.ts`, tested by `tests/appReuse.test.mjs`).
+    On a saved
     dashboard with an older layout of the app it shows "Older layout: open
     current". Saved dashboards are never changed or deleted. The header also
     shows a "Group by" control on apps that link a `group_by` group (Portfolio
     Manager), and the Advanced switch only on apps with `pfa-adv-` tabs.
+  - `appReuse.ts` (Gitea openbb-feedback#2): pure helpers that pick the
+    dashboard to reuse (no imports, so `node --test` loads it directly).
   - `store.ts`: the persisted UI state (`advisor-ui` in localStorage).
   - `pdfAnchor.ts`: the `pdf_anchor` parser.
   - `crossBackend.ts`: the cross-backend widget resolver.

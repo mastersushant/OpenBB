@@ -2,53 +2,33 @@
 // App switcher for the three advisor apps (#1487). Workspace has no native
 // link between apps: the Apps page creates a dashboard from an app template,
 // or reuses one. This switcher opens the newest dashboard made from the
-// target app whose tabs match the app's CURRENT template; when none exists it
-// creates one from that template (the Apps page's own createCustomTemplateTab
-// path, always as a new dashboard), so an older saved layout is never reused.
+// target app whose tabs match the app's CURRENT template; only when none
+// exists does it create one from that template (the Apps page's own
+// createCustomTemplateTab path, which the overlay patch also makes reuse a
+// current-layout dashboard: Gitea openbb-feedback#2), so repeated clicks
+// never add copies and an older saved layout is never reused.
 // Saved dashboards are never modified or deleted.
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppStore } from "~/lib/state/app";
 import { useBackendConnectorStore } from "~/lib/state/backendConnector";
 import { createCustomTemplateTab } from "~/lib/utils/createTemplates";
-import { slugify } from "~/lib/utils/utils";
+import {
+  type DashItem,
+  dashboardTabs,
+  isFromApp,
+  newestAppDashboard,
+  switchTarget,
+  templateTabs,
+} from "./appReuse";
+
+export { dashboardTabs, isFromApp, newestAppDashboard, templateTabs };
 
 export const ADVISOR_APPS = [
   "Personal Financial Advisor",
   "Trading Intelligence",
   "Portfolio Manager",
 ] as const;
-
-type DashItem = {
-  index?: string;
-  isFolder?: boolean;
-  created_date?: string;
-  data?: { templateId?: string; widgets?: any[] };
-};
-
-/** True when a dashboard was created from the named app's template. */
-export function isFromApp(item: DashItem | undefined, appName: string): boolean {
-  const templateId = item?.data?.templateId;
-  return (
-    typeof templateId === "string" &&
-    templateId.startsWith("custom-") &&
-    templateId.endsWith(`-${slugify(appName)}`)
-  );
-}
-
-/** Sorted tab ids a saved dashboard holds (navigation widget storage). */
-export function dashboardTabs(item: DashItem | undefined): string {
-  const ids = new Set<string>();
-  for (const w of item?.data?.widgets ?? []) {
-    for (const t of w?.storage?.tabs ?? []) if (t?.id) ids.add(String(t.id));
-  }
-  return [...ids].sort().join("|");
-}
-
-/** Sorted tab ids of an app template from apps.json. */
-export function templateTabs(template: any): string {
-  return Object.keys(template?.tabs ?? {}).sort().join("|");
-}
 
 /** The connected backend source and template that publish the named app. */
 function findTemplate(sources: any[], name: string): { source: any; template: any } | undefined {
@@ -57,23 +37,6 @@ function findTemplate(sources: any[], name: string): { source: any; template: an
     if (template) return { source, template };
   }
   return undefined;
-}
-
-/** Index of the newest dashboard of the app whose tabs match `wanted`. */
-export function newestAppDashboard(
-  items: Record<string, DashItem> | undefined,
-  appName: string,
-  wanted?: string,
-): string | undefined {
-  const hits = Object.values(items ?? {}).filter(
-    (it) =>
-      !it?.isFolder &&
-      it?.index &&
-      isFromApp(it, appName) &&
-      (!wanted || dashboardTabs(it) === wanted),
-  );
-  hits.sort((a, b) => String(b.created_date ?? "").localeCompare(String(a.created_date ?? "")));
-  return hits[0]?.index;
 }
 
 export default function AppSwitcher({ dashboardId }: { dashboardId: string }) {
@@ -90,17 +53,23 @@ export default function AppSwitcher({ dashboardId }: { dashboardId: string }) {
     !!currentFound &&
     dashboardTabs(items?.[dashboardId]) !== templateTabs(currentFound.template);
 
+  // A create runs async (it saves, then navigates): a second click meanwhile
+  // must not start another one.
+  const creating = useRef(new Set<string>());
+
   const open = (name: string) => {
     const found = findTemplate(sources, name);
-    const index = newestAppDashboard(items, name, found ? templateTabs(found.template) : undefined);
-    if (index) {
-      navigate(`/app/${index}`);
+    const target = switchTarget(items, name, found?.template, creating.current.has(name));
+    if (target.kind === "open") {
+      navigate(`/app/${target.index}`);
       return;
     }
-    if (!found) {
+    if (target.kind === "apps") {
       navigate("/app");
       return;
     }
+    if (target.kind !== "create" || !found) return;
+    creating.current.add(name);
     void createCustomTemplateTab({
       addTab,
       navigate,
@@ -109,7 +78,7 @@ export default function AppSwitcher({ dashboardId }: { dashboardId: string }) {
       source: found.source,
       currentDashboard: dashboardId,
       dashboardBehavior: "new",
-    });
+    }).finally(() => creating.current.delete(name));
   };
 
   return (
