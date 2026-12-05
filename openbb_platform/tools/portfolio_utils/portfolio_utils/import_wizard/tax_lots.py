@@ -147,29 +147,48 @@ class OwnerConfig:
         return {sym} | self.identical.get(sym, set())
 
 
+def config_in_force(
+    target: Any, household: str, as_of: date
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Return the owner-config version in force at ``as_of`` and its items.
+
+    An empty ``household`` picks the only household when there is exactly
+    one. Raises when the store cannot be read (callers report "unavailable").
+    """
+    known = config_store.households(target)
+    wanted = household if household in known else ""
+    if not wanted and len(known) == 1 and not household:
+        wanted = known[0]
+    version = (
+        config_store.version_in_force(target, wanted, as_of.isoformat())
+        if wanted
+        else None
+    )
+    items = config_store.items(target, version["id"]) if version else []
+    return version, items
+
+
+def config_status(version: dict[str, Any] | None, as_of: date) -> str:
+    """``ok`` | ``stale`` (past its review interval) | ``unknown`` (none)."""
+    if version is None:
+        return "unknown"
+    age = (as_of - date.fromisoformat(version["as_of"])).days
+    review = version.get("review_every_days")
+    return "stale" if review and age > review else "ok"
+
+
 def load_config(target: Any, household: str, as_of: date) -> OwnerConfig:
     """Gains budget, TLH map and account tax types in force at ``as_of``."""
     cfg = OwnerConfig()
     try:
-        known = config_store.households(target)
-        wanted = household if household in known else ""
-        if not wanted and len(known) == 1 and not household:
-            wanted = known[0]
-        version = (
-            config_store.version_in_force(target, wanted, as_of.isoformat())
-            if wanted
-            else None
-        )
-        items = config_store.items(target, version["id"]) if version else []
+        version, items = config_in_force(target, household, as_of)
     except Exception as exc:  # pylint: disable=broad-except
         LOG.warning("tax: owner config unavailable: %s", type(exc).__name__)
         cfg.status = "unavailable"
         return cfg
     if version is None:
         return cfg
-    age = (as_of - date.fromisoformat(version["as_of"])).days
-    review = version.get("review_every_days")
-    cfg.status = "stale" if review and age > review else "ok"
+    cfg.status = config_status(version, as_of)
     cfg.has_map = "tlh_replacement" in version["kinds"]
     for item in items:
         payload = item["payload"]

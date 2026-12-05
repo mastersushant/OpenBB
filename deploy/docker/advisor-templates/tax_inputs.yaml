@@ -1,0 +1,56 @@
+# Tax inputs template (#1505, AC-14). Synthetic placeholder values only:
+# replace them with your own before importing through Document Import
+# (Owner configuration: household configuration YAML).
+#
+# Uploading this file REPLACES the tax_inputs, tax_profiles and
+# tax_contributions sections of the household configuration, so keep every
+# year you still need (the prior filed year and the current year) in it.
+# Leave a field out when you do not know it: a missing field is shown as
+# "unknown" (never as 0). Enter 0 only when the true value is 0.
+#
+# The estimate built from these inputs is a rough estimate, not tax or
+# filing advice. Brackets and limits come from cited tables in code
+# (portfolio_utils/import_wizard/tax_tables.py); a year without a table is
+# shown as "unavailable". Confirm the table years shown on Tax Year Status.
+schema_version: 1
+household: synthetic-household
+
+# filing_status: single | mfj | mfs | hoh | qss.  state: two-letter code.
+tax_profiles:
+  - {year: 2026, filing_status: mfj, state: TX}
+
+# tax_inputs: [{year, field, value}]
+#   Current year (required): wages (W-2 box 1 YTD), taxable_interest,
+#     ordinary_dividends.  Optional: qualified_dividends, other_income,
+#     adjustments.  Payments: federal_withholding, state_withholding,
+#     estimated_federal_q1..q4, estimated_state_q1..q4.
+#   Prior year filed summary (filed_*): filed_wages, filed_taxable_interest,
+#     filed_ordinary_dividends, filed_qualified_dividends, filed_st_gains,
+#     filed_lt_gains, filed_other_income, filed_adjustments, filed_agi,
+#     filed_deduction, filed_taxable_income, filed_federal_tax,
+#     filed_state_tax, filed_payments.
+#   gains_budget (#1506) is the year's realized-gains budget.
+tax_inputs:
+  - {year: 2026, field: wages, value: 100000}
+  - {year: 2026, field: taxable_interest, value: 500}
+  - {year: 2026, field: ordinary_dividends, value: 1000}
+  - {year: 2026, field: qualified_dividends, value: 800}
+  - {year: 2026, field: other_income, value: 0}
+  - {year: 2026, field: adjustments, value: 0}
+  - {year: 2026, field: federal_withholding, value: 9000}
+  - {year: 2026, field: state_withholding, value: 0}
+  - {year: 2026, field: gains_budget, value: 15000}
+  - {year: 2025, field: filed_wages, value: 95000}
+  - {year: 2025, field: filed_agi, value: 97000}
+  - {year: 2025, field: filed_taxable_income, value: 65500}
+  - {year: 2025, field: filed_federal_tax, value: 7300}
+  - {year: 2025, field: filed_payments, value: 8000}
+
+# tax_contributions: year-to-date contributions per member and plan.
+#   plan: 401k_deferral | ira | hsa.  age_band (catch-up rules):
+#   under_50 | 50_54 | 55_59 | 60_63 | 64_plus.  coverage (HSA only):
+#   self | family.  member_role: a member role (Owner, Spouse, ...).
+tax_contributions:
+  - {year: 2026, member_role: Owner, plan: 401k_deferral, amount: 10000, age_band: under_50}
+  - {year: 2026, member_role: Owner, plan: ira, amount: 0, age_band: under_50}
+  - {year: 2026, member_role: Owner, plan: hsa, amount: 1000, age_band: under_50, coverage: self}

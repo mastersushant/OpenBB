@@ -453,6 +453,12 @@
  ],
  "Document Import": [
   "adv_plan_vesting",
+  "adv_tax_brackets",
+  "adv_tax_compare",
+  "adv_tax_contrib",
+  "adv_tax_kpis",
+  "adv_tax_missing",
+  "adv_tax_payments",
   "import_duplicates",
   "import_history",
   "import_preview",

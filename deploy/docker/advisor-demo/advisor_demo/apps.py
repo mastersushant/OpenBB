@@ -73,6 +73,8 @@ OWNER, ACCOUNT, SNAPSHOT, EP_SYMBOL = "owner", "account", "snapshot_date", "ep_s
 UPLOAD = "upload_id"
 # Owner-config readouts (#1493) take the header's shared params by name.
 CONFIG_PARAMS = ("household_id", "as_of", "group_by")
+# Tax-year widgets (#1505): owner, account, as-of and household.
+TAX_YEAR_PARAMS = (OWNER, ACCOUNT, SNAPSHOT, "household_id")
 
 # Real widgets placed in the app. Sizes come from each backend's widgets.json.
 REAL: dict[str, Real] = {
@@ -154,7 +156,25 @@ REAL: dict[str, Real] = {
     "pm_tx_tlh": Real(
         IMPORT, 40, 7, (OWNER, ACCOUNT, SNAPSHOT, "household_id", "group_by")
     ),
+    # Tax year status, rough estimate and contributions (#1505, AC-14) from the
+    # owner tax inputs, imported realized gains and cited tables in code.
+    "adv_tax_kpis": Real(IMPORT, 28, 5, TAX_YEAR_PARAMS),
+    "adv_tax_compare": Real(IMPORT, 40, 10, TAX_YEAR_PARAMS),
+    "adv_tax_missing": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
+    "adv_tax_brackets": Real(IMPORT, 20, 8, TAX_YEAR_PARAMS),
+    "adv_tax_payments": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
+    "adv_tax_contrib": Real(IMPORT, 20, 7, TAX_YEAR_PARAMS),
 }
+
+# The tax-year widgets (#1505), in their Tax & Retirement order.
+TAX_YEAR_WIDGETS = (
+    "adv_tax_kpis",
+    "adv_tax_compare",
+    "adv_tax_missing",
+    "adv_tax_brackets",
+    "adv_tax_payments",
+    "adv_tax_contrib",
+)
 
 # The owner-config widgets (#1493), in their Profiles & Models order.
 CONFIG_WIDGETS = (

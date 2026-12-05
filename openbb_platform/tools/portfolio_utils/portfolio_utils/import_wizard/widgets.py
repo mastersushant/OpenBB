@@ -24,6 +24,7 @@ from .config_widgets import widgets_manifest_entries as config_widget_entries
 from .fidelity_history import staged_summary as history_summary
 from .importers import DOC_TYPES, FACT_TABLES, HISTORY_TABLES, INSTITUTION_LABELS
 from .service import STEPS
+from .tax_estimate import widgets_manifest_entries as tax_year_entries
 from .tax_lots import widgets_manifest_entries as tax_widget_entries
 
 CATEGORY = "Documents & Review"
@@ -343,6 +344,9 @@ def widgets_manifest() -> dict[str, Any]:
         [OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM, HOUSEHOLD_PARAM, GROUP_BY_PARAM]
     )
     out.update({wid: dict(spec, source="import-wizard") for wid, spec in tax.items()})
+    # Tax year status, estimate and contributions (#1505): advisor widgets.
+    year = tax_year_entries([OWNER_PARAM, ACCOUNT_PARAM, AS_OF_PARAM, HOUSEHOLD_PARAM])
+    out.update({wid: dict(spec, source="import-wizard") for wid, spec in year.items()})
     return out
 
 

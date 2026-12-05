@@ -43,6 +43,7 @@ from portfolio_utils.parse_fidelity_positions import mask_account_number
 
 from .importers import CONFIG_ITEM_TABLE, NOTE, Context, Extraction, StagedRecord
 from .masking import is_masked_ok, mask_label
+from .tax_tables import FILING_STATUSES
 from .validate import Validated, formula_like
 
 SCHEMA_VERSION = 1
@@ -64,6 +65,8 @@ KINDS = (
     "tlh_replacement",
     "obligation",
     "tax_input",
+    "tax_profile",
+    "tax_contribution",
 )
 ROLES = (
     "Owner",
@@ -79,6 +82,10 @@ ROLES = (
 )
 DIMENSIONS = ("goal", "sleeve", "account", "tag")
 TAX_TYPES = ("taxable", "tax_deferred", "tax_free", "hsa", "education", "none")
+# #1505: plans with a contribution limit in tax_tables, and the age bands the
+# catch-up rules need (50+ plans and IRA, 55+ HSA, 60-63 plan super catch-up).
+CONTRIBUTION_PLANS = ("401k_deferral", "ira", "hsa")
+AGE_BANDS = ("under_50", "50_54", "55_59", "60_63", "64_plus")
 
 _ROLE_REF = {"type": "string", "pattern": rf"(?:{'|'.join(ROLES)})(?: [1-9])?"}
 _NAME = {"type": "string", "pattern": r"[\w][\w .,&/()+'%-]{0,63}"}
@@ -211,6 +218,23 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         field=_SLUG,
         value={"type": "number"},
     ),
+    # #1505 (AC-14): filing status and state of residence per tax year.
+    "tax_profile": _obj(
+        ("year", "filing_status", "state"),
+        year={"type": "integer", "minimum": 2000, "maximum": 2100},
+        filing_status={"type": "string", "enum": list(FILING_STATUSES)},
+        state={"type": "string", "pattern": r"[A-Z]{2}"},
+    ),
+    # #1505: year-to-date contributions per member and plan (limits in code).
+    "tax_contribution": _obj(
+        ("year", "member_role", "plan", "amount", "age_band"),
+        year={"type": "integer", "minimum": 2000, "maximum": 2100},
+        member_role=_ROLE_REF,
+        plan={"type": "string", "enum": list(CONTRIBUTION_PLANS)},
+        amount={"type": "number", "minimum": 0},
+        age_band={"type": "string", "enum": list(AGE_BANDS)},
+        coverage={"type": "string", "enum": ["self", "family"]},
+    ),
 }
 
 # YAML section -> kind. ``models`` entries also carry ``weights``.
@@ -228,6 +252,8 @@ SECTIONS: dict[str, str] = {
     "tlh_replacements": "tlh_replacement",
     "obligations": "obligation",
     "tax_inputs": "tax_input",
+    "tax_profiles": "tax_profile",
+    "tax_contributions": "tax_contribution",
 }
 _MODEL_ENTRY = dict(
     KIND_SCHEMAS["model"],
@@ -378,6 +404,8 @@ def item_key(kind: str, p: dict[str, Any]) -> str:
         "watchlist": lambda: p["symbol"],
         "tlh_replacement": lambda: p["symbol"],
         "tax_input": lambda: f"{p['year']}:{p['field']}",
+        "tax_profile": lambda: str(p["year"]),
+        "tax_contribution": lambda: f"{p['year']}:{p['member_role']}:{p['plan']}",
     }
     return str(keys.get(kind, lambda: p["name"])())
 

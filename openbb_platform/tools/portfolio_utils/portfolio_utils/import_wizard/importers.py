@@ -57,7 +57,7 @@ DOC_TYPES: dict[str, dict[str, str]] = {
         "holding_map_csv": "Holding map (CSV)",
         "account_register_csv": "Account register (CSV)",
         "tlh_replacements_csv": "TLH replacements (CSV)",
-        "tax_inputs_csv": "Tax inputs: gains budget (CSV)",
+        "tax_inputs_csv": "Tax inputs: budget, income, payments (CSV)",
     },
 }
 INSTITUTION_LABELS = {
