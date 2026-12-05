@@ -119,3 +119,7 @@ target_bands:
 #                   realized-gains budget, #1506; also tax_inputs.csv)
 # asset_class_overrides: [{symbol, asset_class (equity|bonds|cash|other), note?}]
 # asset_class_targets:   [{asset_class, target_pct, band_pp?}]  (sum to 100)
+# benchmarks:       [{symbol, weight_pct, dimension?, bucket?}]  (#1502, AC-11)
+#                   weights sum to 100 per scope; no dimension/bucket = the
+#                   household blend, both = that Portfolio Manager bucket's own.
+#                   Without any entry the PM benchmark is SPY 60 / AGG 40.

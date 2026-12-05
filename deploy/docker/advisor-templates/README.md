@@ -27,3 +27,11 @@ Asset classes are `equity`, `bonds`, `cash` and `other`. An override wins over
 the fmp_cached fund data; a fund with no class anywhere shows as
 `unclassified`. Targets must sum to 100; a blank `band_pp` means the default
 ±5 pp. Per-bucket targets and bands stay in `target_bands:` (AC-02).
+
+The PM performance widgets (#1502, AC-11: `pm_pf_twr`, `pm_pf_bench`) compare
+each bucket with a benchmark blend. Set it under `benchmarks:` in
+`household_config.yaml`: entries without `dimension`/`bucket` are the household
+blend; entries with both apply to that one bucket. Weights sum to 100 per
+blend. Without any entry the default is SPY 60 / AGG 40 (the owner decision
+between 60/40 and 70/30 is still open). Prices come read-only from the
+fmp_cached `equity_historical` table (`PM_FMP_CACHE_DATABASE`).

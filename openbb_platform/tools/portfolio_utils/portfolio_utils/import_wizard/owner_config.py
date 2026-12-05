@@ -68,6 +68,7 @@ KINDS = (
     "manual_balance",
     "asset_class_override",
     "asset_class_target",
+    "benchmark",
 )
 # Asset classes (#1501, AC-10): the profile mix keys. "unclassified" is never
 # an owner input; it is what the classifier shows when nothing is known.
@@ -253,6 +254,16 @@ KIND_SCHEMAS: dict[str, dict[str, Any]] = {
         target_pct=_PCT,
         band_pp=_PCT,
     ),
+    # Benchmark blend (#1502, AC-11): weights per scope sum to 100. Without
+    # dimension/bucket it is the household default; with both, it is the
+    # benchmark of that one Portfolio Manager bucket.
+    "benchmark": _obj(
+        ("symbol", "weight_pct"),
+        symbol=_SYMBOL,
+        weight_pct=_PCT,
+        dimension={"type": "string", "enum": list(DIMENSIONS)},
+        bucket=_NAME,
+    ),
 }
 MORTGAGE_TERMS = ("loan_amount", "annual_rate_pct", "term_years", "first_payment_date")
 
@@ -274,6 +285,7 @@ SECTIONS: dict[str, str] = {
     "manual_balances": "manual_balance",
     "asset_class_overrides": "asset_class_override",
     "asset_class_targets": "asset_class_target",
+    "benchmarks": "benchmark",
 }
 _MODEL_ENTRY = dict(
     KIND_SCHEMAS["model"],
@@ -434,6 +446,9 @@ def item_key(kind: str, p: dict[str, Any]) -> str:
         "manual_balance": lambda: p["label"],
         "asset_class_override": lambda: p["symbol"],
         "asset_class_target": lambda: p["asset_class"],
+        "benchmark": lambda: (
+            f"{p.get('dimension') or '*'}:{p.get('bucket') or '*'}|{p['symbol']}"
+        ),
     }
     return str(keys.get(kind, lambda: p["name"])())
 
@@ -669,6 +684,15 @@ def check_merged(items: list[dict[str, Any]]) -> str:
     mix = [float(t["target_pct"]) for t in by["asset_class_target"]]
     if mix and not _sums_to_100(mix):
         return "asset class targets: weights do not sum to 100%"
+    blends: dict[tuple[str, str], list[float]] = {}
+    for bench in by["benchmark"]:
+        scope = (bench.get("dimension") or "", bench.get("bucket") or "")
+        if bool(scope[0]) != bool(scope[1]):
+            return "benchmark: dimension and bucket go together"
+        blends.setdefault(scope, []).append(float(bench["weight_pct"]))
+    for n, (_scope, pcts) in enumerate(sorted(blends.items()), start=1):
+        if not _sums_to_100(pcts):
+            return f"benchmark blend #{n}: weights do not sum to 100%"
     return _check_references(by, models) or _check_manual(by["manual_balance"])
 
 
