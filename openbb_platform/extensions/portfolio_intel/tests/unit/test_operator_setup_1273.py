@@ -844,11 +844,32 @@ def test_kill_tree_kills_a_real_grandchild() -> None:
 
 
 def test_default_state_dir_is_per_user_not_shared_temp(monkeypatch, tmp_path) -> None:
+    """The state dir derives from the per-user base, never the shared temp dir.
+
+    Test runs point HOME/APPDATA/LOCALAPPDATA at a temp dir (#1522), so pin
+    the per-user locations to a fake profile that is not under temp.
+    """
     import tempfile  # pylint: disable=import-outside-toplevel
 
+    profile = Path(tmp_path.anchor) / "fake-profiles" / "alice"
+    assert not str(profile).startswith(tempfile.gettempdir())
+    var, base = (
+        ("LOCALAPPDATA", profile / "AppData" / "Local")
+        if os.name == "nt"
+        else ("XDG_STATE_HOME", profile / ".local" / "state")
+    )
+    monkeypatch.setenv(var, str(base))
     path = serve._default_state_dir()
+    assert path == base / "openbb-pi-widget-backend"
     assert not str(path).startswith(tempfile.gettempdir())
+
+    # Without the env var it falls back to the user's home, still not temp.
+    monkeypatch.delenv(var)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+    path = serve._default_state_dir()
+    assert path.parent.is_relative_to(profile)
     assert path.name == "openbb-pi-widget-backend"
+    assert not str(path).startswith(tempfile.gettempdir())
 
 
 class _Stat:

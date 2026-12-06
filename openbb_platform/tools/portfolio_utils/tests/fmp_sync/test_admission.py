@@ -14,12 +14,21 @@ from pathlib import Path
 
 import pytest
 import yaml
-from openbb_agents.hermes_integration.models import FailedLayer
-from openbb_agents.hermes_integration.provenance import GitFacts
 from portfolio_utils.fmp_sync import admission
 from portfolio_utils.fmp_sync.admission import admit, load_map, manifest_digest
 
 from .conftest import DISPOSABLE_DB, FIXTURES_1338
+
+# Admission reuses openbb_agents.hermes_integration (#1338), which is not
+# installed in every unit-test environment (#1522). Skip, with this reason,
+# this module and the fmp_sync modules that import fixtures from it.
+_AGENTS_REASON = "needs openbb-agents (openbb_agents.hermes_integration) installed"
+FailedLayer = pytest.importorskip(
+    "openbb_agents.hermes_integration.models", reason=_AGENTS_REASON
+).FailedLayer
+GitFacts = pytest.importorskip(
+    "openbb_agents.hermes_integration.provenance", reason=_AGENTS_REASON
+).GitFacts
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 SHA = "a" * 40

@@ -2,6 +2,7 @@
 
 import itertools
 import os
+from pathlib import Path
 
 import pytest
 
@@ -109,3 +110,21 @@ def _isolated_prober_registry():
     finally:
         probe._PROBER_REGISTRY.clear()
         probe._PROBER_REGISTRY.update(saved)
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip ``integration`` tests unless a ``-m`` expression selects them (#1522).
+
+    The ``*_fmp_cached_live`` tests need a real fmp_cached and live FMP.
+    A bare ``pytest`` run (no ``-m``) must stay a unit run, so they are
+    skipped with a reason; run them with ``-m integration``.
+    """
+    if "integration" in (config.getoption("markexpr") or ""):
+        return
+    skip = pytest.mark.skip(
+        reason="integration: needs live fmp_cached/FMP; run with -m integration"
+    )
+    here = Path(__file__).resolve().parent
+    for item in items:
+        if item.get_closest_marker("integration") and here in item.path.parents:
+            item.add_marker(skip)

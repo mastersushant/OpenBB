@@ -39,17 +39,31 @@ MANIFESTS = (
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
-def _n03_contracts():
-    # The N03 contracts depend only on pydantic; load them by path so this
-    # suite checks the real schema even where openbb-agents is not installed.
-    spec = importlib.util.spec_from_file_location(
-        "_n03_contracts", MANIFESTS.parent / "contracts.py"
-    )
+def _load_by_path(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     # Pydantic resolves the module's postponed annotations through sys.modules.
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _n03_contracts():
+    # The N03 contracts depend only on pydantic and the stdlib-only
+    # ``openbb_agents._stage_graph``; load both by path so this suite checks
+    # the real schema even where openbb-agents is not installed (#1522).
+    # The stage-graph entry is lent to sys.modules only for the load, so the
+    # ``openbb_agents`` package itself (and its sys.path bootstrap) is never
+    # imported.
+    graph = "openbb_agents._stage_graph"
+    lent = graph not in sys.modules
+    if lent:
+        _load_by_path(graph, MANIFESTS.parents[1] / "_stage_graph.py")
+    try:
+        return _load_by_path("_n03_contracts", MANIFESTS.parent / "contracts.py")
+    finally:
+        if lent:
+            sys.modules.pop(graph, None)
 
 
 ArtifactRef = _n03_contracts().ArtifactRef

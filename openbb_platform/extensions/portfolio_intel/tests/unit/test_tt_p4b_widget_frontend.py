@@ -485,6 +485,12 @@ def test_approve_plan_registers_server_validated_batch(
     store.close()
 
     monkeypatch.setenv("PI_ALLOW_T5_EXECUTE", "true")
+    # ``xlsx_path`` is shown ``~``-relative, or by bare file name outside
+    # home (#1271). Put the output dir under home so the per-plan
+    # ``approval-<hash>/`` directory stays visible whatever HOME the test
+    # run uses (#1522: isolated runs point HOME at an unrelated temp dir).
+    output_home = Path(os.environ["PI_T5_EXECUTE_OUTPUT_DIR"]).parent.resolve()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: output_home))
     execution = _client.post(
         "/tt/execute/write-batch",
         params={
